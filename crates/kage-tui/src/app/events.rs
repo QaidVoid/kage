@@ -290,6 +290,7 @@ impl App {
                 let on = !self.plan_mode();
                 let _ = self.send_request(RunRequest::PlanMode { on });
             }
+            InputAction::CyclePermissionMode => self.cycle_permission_mode(),
             InputAction::OpenHelp => self.open_help(),
             InputAction::OpenJumpPicker => self.open_jump_picker(),
             InputAction::OpenCommandPalette => self.open_command_palette(),

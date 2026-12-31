@@ -41,11 +41,12 @@ use kage_client::wire::{
     BlobContent, ChangedFiles, ClientCapabilities, ClientMeta, ContentBlock,
     EnvironmentNotification, Implementation, KageClientCapabilities, NewSessionKage,
     NewSessionMeta, PermissionOptionKind, PromptDelivery, SessionNotification, SessionOpt,
-    SessionUpdate, SubagentState, TextContent, ToolCallStatus, UnconfiguredTools,
+    SessionUpdate, SubagentState, TextContent, ToolCallStatus,
 };
 use kage_client::{Change, DialogAsk, Frame, PermissionDecision, RequestId, RpcError};
 use kage_core::keymap::{Keymap, MappingData};
 use kage_core::options::{OptionSource, OptionValue, option_from_json};
+use kage_core::permissions::PermissionMode;
 use kage_core::protocol::{
     Delivery, Envelope, HostEvent, ImageAction, NoticeLevel, PermissionGrant, Question,
     QuestionOption, RunOutcome, SessionId, SessionState, SwarmMember,
@@ -148,13 +149,13 @@ impl Transport {
     pub(crate) fn memory(
         model: Option<&str>,
         system: &str,
-        yolo: bool,
+        mode: Option<PermissionMode>,
         events: crossbeam_channel::Sender<Event>,
         sink: kage_plugin::SharedHostLog,
     ) -> Result<Transport, String> {
         let applied = crate::model_refresh::Applied::now();
         let refresh_sink = Arc::clone(&sink);
-        let host = crate::rpc::host::Host::start_with_log(model, system, yolo, sink)?;
+        let host = crate::rpc::host::Host::start_with_log(model, system, mode, sink)?;
         let log: crate::serve::Log = Arc::new(move |line| {
             lock(&refresh_sink).log(kage_plugin::LogLevel::Warn, line);
         });
@@ -868,7 +869,7 @@ fn session_meta(
     registry: &ProviderRegistry,
     model: &str,
     system: &str,
-    yolo: bool,
+    mode: Option<PermissionMode>,
     no_record: bool,
 ) -> NewSessionMeta {
     let store = lock(options);
@@ -909,7 +910,7 @@ fn session_meta(
     NewSessionMeta {
         kage: Some(NewSessionKage {
             background: None,
-            yolo,
+            permission_mode: mode.map(|mode| mode.id().to_owned()),
             no_record,
             system_prompt: (!system.is_empty()).then(|| system.to_owned()),
             opt,
@@ -1199,7 +1200,7 @@ struct Pump {
     /// The error that ended the run being settled.
     run_error: Option<String>,
     /// The run-wide session settings that do not come from options.
-    yolo: bool,
+    mode: Option<PermissionMode>,
     /// Whether the sessions this connection opens are left unrecorded.
     no_record: bool,
     /// Whether the agent serves sessions for this connection without
@@ -1669,9 +1670,6 @@ impl Pump {
                 kage: Some(KageClientCapabilities {
                     services: None,
                     display: None,
-                    // Built-in tools run without asking, like the
-                    // engine path of a default configuration.
-                    unconfigured_tools: Some(UnconfiguredTools::Allow),
                     plugin_host: false,
                     attempt_output: true,
                     // Opening a long session replays its latest items
@@ -2055,7 +2053,7 @@ impl Pump {
             &self.registry,
             &self.model,
             &self.system_prompt,
-            self.yolo,
+            self.mode,
             self.no_record,
         )
     }
@@ -3216,12 +3214,6 @@ impl Pump {
             })
             .unwrap_or_default();
         let mode = option("mode");
-        let permission_mode = mode.as_deref().and_then(|mode| match mode {
-            "allow" => Some(kage_core::permissions::PermissionAction::Allow),
-            "ask" => Some(kage_core::permissions::PermissionAction::Ask),
-            "deny" => Some(kage_core::permissions::PermissionAction::Deny),
-            _ => None,
-        });
         // An external session reports no model option: the status
         // shows the agent pick the session was opened with.
         let model = option("model").unwrap_or_else(|| {
@@ -3264,7 +3256,10 @@ impl Pump {
             thinking_effective,
             thinking_levels,
             input,
-            permission_mode,
+            permission_mode: mode_value
+                .as_deref()
+                .filter(|_| !external)
+                .and_then(|mode| PermissionMode::parse(mode).ok()),
             working: session.running || session.compacting || shells > 0,
             swarm: option("swarm").as_deref() == Some("on"),
             goal: option("goal").filter(|goal| !goal.is_empty()),
@@ -3494,22 +3489,17 @@ impl Pump {
                 self.set_option("thinking", thinking_value(&level));
             }
             RunRequest::SetPermissionMode(mode) => {
-                let value = match mode {
-                    Some(kage_core::permissions::PermissionAction::Ask) => "ask",
-                    Some(kage_core::permissions::PermissionAction::Deny) => "deny",
-                    Some(kage_core::permissions::PermissionAction::Allow) => "allow",
-                    None => "default",
-                };
-                self.store
-                    .client()
-                    .set_config_option(&self.wire, "mode", value);
+                self.set_option("mode", mode.id());
             }
-            RunRequest::PlanMode { on } => {
-                self.store.client().set_config_option(
-                    &self.wire,
-                    "mode",
-                    if on { "plan" } else { "default" },
-                );
+            RunRequest::PlanMode { on: true } => {
+                self.set_option("mode", PermissionMode::Plan.id());
+            }
+            RunRequest::PlanMode { on: false } => {
+                let restore = self.pre_plan_mode.clone().unwrap_or_else(|| {
+                    let start = crate::permissions::starting_mode(self.mode);
+                    crate::permissions::beneath_plan(start).id().to_owned()
+                });
+                self.set_option("mode", &restore);
             }
             // Reached only when the session stopped being external
             // between the App's request and this dispatch.
@@ -4774,7 +4764,7 @@ pub(crate) fn run(
     model: Option<&str>,
     system: &str,
     resume: Option<&Path>,
-    yolo: bool,
+    mode: Option<PermissionMode>,
     no_record: bool,
     upstream: Upstream,
 ) -> ExitCode {
@@ -4875,7 +4865,7 @@ pub(crate) fn run(
         Upstream::Child => Transport::child(frames_tx),
         #[cfg(unix)]
         Upstream::Host(stream) => Transport::host(stream, frames_tx),
-        Upstream::Private => Transport::memory(model, system, yolo, frames_tx, Arc::clone(&sink)),
+        Upstream::Private => Transport::memory(model, system, mode, frames_tx, Arc::clone(&sink)),
         Upstream::Decide { .. } => unreachable!("resolved above"),
     };
     let transport = match transport {
@@ -4944,7 +4934,7 @@ pub(crate) fn run(
         in_turn: false,
         run_error: None,
         external: HashMap::new(),
-        yolo,
+        mode,
         no_record,
         environment,
         system_prompt: system.to_owned(),
@@ -5618,7 +5608,7 @@ mod tests {
             recalls: HashMap::new(),
             in_turn: false,
             run_error: None,
-            yolo: false,
+            mode: None,
             no_record: false,
             environment: false,
             system_prompt: String::new(),
@@ -7684,7 +7674,6 @@ mod tests {
         assert_bootstrap_without_display_details(
             &mut pump,
             &serde_json::json!({
-                "unconfiguredTools": "allow",
                 "attemptOutput": true,
                 "historyWindow": HISTORY_WINDOW,
             }),
@@ -8038,7 +8027,7 @@ mod tests {
     #[test]
     fn a_resumed_session_rides_the_same_meta_a_new_one_does() {
         let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
-        pump.yolo = true;
+        pump.mode = Some(PermissionMode::Bypass);
         pump.open_recorded(Path::new("/sessions/resumed.jsonl"));
         let frames = pump.store.take_outgoing();
         let load = frames
@@ -8047,7 +8036,7 @@ mod tests {
             .expect("the load went out");
         let params = &load.to_value()["params"];
         let kage = &params["_meta"]["kage"];
-        assert_eq!(kage["yolo"], pump.yolo);
+        assert_eq!(kage["permissionMode"], "bypass");
         assert_eq!(params["sessionId"], "resumed");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -8280,18 +8269,18 @@ mod tests {
             )
             .unwrap();
         let registry = ProviderRegistry::default();
-        let meta = session_meta(&options, &registry, "test:model", "", false, false);
+        let meta = session_meta(&options, &registry, "test:model", "", None, false);
         let kage = meta.kage.expect("the settings are set");
         assert_eq!(kage.model.as_deref(), Some("test:model"));
         assert!(
-            session_meta(&options, &registry, "acp:reviewer", "", false, false)
+            session_meta(&options, &registry, "acp:reviewer", "", None, false)
                 .kage
                 .unwrap()
                 .model
                 .is_none(),
             "an external agent pick is not an engine model"
         );
-        assert!(!kage.yolo);
+        assert_eq!(kage.permission_mode, None);
         assert!(kage.system_prompt.is_none(), "an empty system adds nothing");
         let opt = kage.opt.expect("the options are set");
         assert_eq!(opt.compaction_threshold, Some(0.6));
@@ -8304,14 +8293,21 @@ mod tests {
         // A clean store sends nothing, and a system prompt rides along.
         let clean: kage_plugin::SharedOptions =
             Arc::new(Mutex::new(kage_core::options::OptionStore::default()));
-        let meta = session_meta(&clean, &registry, "test:model", "be brief", true, false);
-        let kage = meta.kage.expect("yolo and the system prompt are set");
-        assert!(kage.yolo);
+        let meta = session_meta(
+            &clean,
+            &registry,
+            "test:model",
+            "be brief",
+            Some(PermissionMode::Bypass),
+            false,
+        );
+        let kage = meta.kage.expect("the mode and the system prompt are set");
+        assert_eq!(kage.permission_mode.as_deref(), Some("bypass"));
         assert!(!kage.no_record);
         assert_eq!(kage.system_prompt.as_deref(), Some("be brief"));
         assert!(kage.opt.is_none(), "nothing set sends nothing");
 
-        let meta = session_meta(&clean, &registry, "test:model", "", false, true);
+        let meta = session_meta(&clean, &registry, "test:model", "", None, true);
         assert!(
             meta.kage.expect("no_record is set").no_record,
             "the no-record flag did not reach the meta"
@@ -8326,7 +8322,7 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let options = Arc::new(Mutex::new(store));
         let registry = ProviderRegistry::default();
-        let current = session_meta(&options, &registry, "test:model", "", false, false);
+        let current = session_meta(&options, &registry, "test:model", "", None, false);
         assert_eq!(
             current
                 .kage
@@ -8346,7 +8342,7 @@ mod tests {
                 OptionSource::Runtime,
             )
             .unwrap();
-        let next = session_meta(&options, &registry, "test:model", "", false, false);
+        let next = session_meta(&options, &registry, "test:model", "", None, false);
         let json = serde_json::to_value(&next).unwrap();
         assert_eq!(json["kage"]["opt"]["compactionReserveTokens"], 0);
         assert_eq!(
@@ -8370,7 +8366,7 @@ mod tests {
                 OptionSource::Runtime,
             )
             .unwrap();
-        let meta = session_meta(&clean, &registry, "test:model", "", false, false);
+        let meta = session_meta(&clean, &registry, "test:model", "", None, false);
         let json = serde_json::to_value(meta).unwrap();
         assert!(json["kage"]["opt"].get("compactionReserveTokens").is_none());
     }
@@ -8787,9 +8783,7 @@ mod tests {
             result: serde_json::json!({"sessionId": "ext1", "configOptions": []}),
         });
         pump.handle(RunRequest::CompactNow);
-        pump.handle(RunRequest::SetPermissionMode(Some(
-            kage_core::permissions::PermissionAction::Allow,
-        )));
+        pump.handle(RunRequest::SetPermissionMode(PermissionMode::Bypass));
         let outgoing = pump.store.take_outgoing();
         assert!(
             !has_request(&outgoing, "session/set_config_option")

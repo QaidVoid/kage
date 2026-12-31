@@ -571,7 +571,7 @@ impl ApprovalPanel {
                 .enumerate()
                 .map(|(idx, (key, label))| {
                     let note = if key == 'a' {
-                        "saved to kage.config.stav"
+                        "saved for later sessions"
                     } else {
                         ""
                     };
@@ -700,7 +700,7 @@ mod tests {
         );
         assert_eq!(
             rows[5],
-            "  a  Yes, and always allow shell  saved to kage.config.stav"
+            "  a  Yes, and always allow shell  saved for later sessions"
         );
         assert_eq!(rows[7], "  t  No, and tell kage what to do instead");
         assert!(rows[8].starts_with('\u{2570}'), "{rows:#?}");
@@ -719,7 +719,7 @@ mod tests {
         );
         assert_eq!(
             rows[5],
-            "  a  Yes, and always allow all github tools  saved to kage.config.stav"
+            "  a  Yes, and always allow all github tools  saved for later sessions"
         );
     }
 
@@ -735,7 +735,7 @@ mod tests {
         );
         assert_eq!(
             rows[5],
-            "  a  Yes, and always allow github__create_issue  saved to kage.config.stav"
+            "  a  Yes, and always allow github__create_issue  saved for later sessions"
         );
     }
 
@@ -756,7 +756,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("a  Yes, and always allow all github tools  saved to kage.config.stav"),
+            text.contains("a  Yes, and always allow all github tools  saved for later sessions"),
             "{text}"
         );
     }

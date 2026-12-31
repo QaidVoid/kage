@@ -2,6 +2,7 @@
 //! built-in commands.
 
 use super::*;
+use kage_core::permissions::PermissionMode;
 
 #[test]
 fn goal_command_sets_and_clears_the_goal() {
@@ -263,34 +264,49 @@ fn cancel_command_sends_a_cancel_request() {
 }
 
 #[test]
-fn permission_command_dispatches_mode_override() {
-    let buffer = shared_buffer();
-    let (tx, rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
+fn the_permission_command_takes_a_mode_and_explains_an_old_one() {
+    let (mut app, rx, _events) = app_with_events();
+    for mode in PermissionMode::ALL {
+        app.run_permission_command(mode.id());
+        assert_eq!(rx.try_recv(), Ok(RunRequest::SetPermissionMode(mode)));
+    }
     let registry: Vec<&CommandSpec> = BUILTIN_COMMANDS.iter().collect();
-
-    let result = app.run_command_validated("permission ask", &registry);
-    assert!(matches!(result, CommandResult::Done(None)));
-    match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
-        RunRequest::SetPermissionMode(mode) => {
-            assert_eq!(mode, Some(kage_core::permissions::PermissionAction::Ask));
+    match app.run_command_validated("permission default", &registry) {
+        CommandResult::ValidationError(text) => {
+            assert!(text.contains("use `accept-edits`"), "{text}");
         }
-        other => panic!("expected SetPermissionMode, got {other:?}"),
+        other @ CommandResult::Done(_) => panic!("an old mode name must not run, got {other:?}"),
     }
+    assert!(rx_idle(&rx));
+}
 
-    let _ = app.run_command_validated("permission deny", &registry);
-    match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
-        RunRequest::SetPermissionMode(mode) => {
-            assert_eq!(mode, Some(kage_core::permissions::PermissionAction::Deny));
+/// Bypass joins the cycle only after it was in use, so nobody lands on it
+/// by pressing the key once too often.
+#[test]
+fn the_cycle_key_offers_bypass_only_after_it_was_used() {
+    let (mut app, rx, _events) = app_with_events();
+    let press = |app: &mut App, from: PermissionMode| {
+        lock(app.session_usage.as_ref().unwrap()).permission_mode = Some(from);
+        app.dispatch_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        match rx.try_recv() {
+            Ok(RunRequest::SetPermissionMode(mode)) => mode,
+            other => panic!("expected a mode, got {other:?}"),
         }
-        other => panic!("expected SetPermissionMode, got {other:?}"),
-    }
-
-    let _ = app.run_command_validated("permission default", &registry);
-    match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
-        RunRequest::SetPermissionMode(mode) => assert_eq!(mode, None),
-        other => panic!("expected SetPermissionMode, got {other:?}"),
-    }
+    };
+    assert_eq!(
+        press(&mut app, PermissionMode::Ask),
+        PermissionMode::AcceptEdits
+    );
+    assert_eq!(
+        press(&mut app, PermissionMode::AcceptEdits),
+        PermissionMode::Plan
+    );
+    assert_eq!(press(&mut app, PermissionMode::Plan), PermissionMode::Ask);
+    assert_eq!(press(&mut app, PermissionMode::Bypass), PermissionMode::Ask);
+    assert_eq!(
+        press(&mut app, PermissionMode::Plan),
+        PermissionMode::Bypass
+    );
 }
 
 #[test]
@@ -312,27 +328,11 @@ fn permission_command_rejects_unknown_mode_without_request() {
 }
 
 #[test]
-fn permission_command_without_a_session_reports_the_default() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer.clone(), tx);
-    let registry: Vec<&CommandSpec> = BUILTIN_COMMANDS.iter().collect();
-
-    let result = app.run_command_validated("permission", &registry);
-    assert!(matches!(result, CommandResult::Done(None)));
-    let buf = buffer.lock().unwrap();
-    let rendered = match buf.blocks().last().map(Arc::as_ref) {
-        Some(crate::buffer::Block::Custom { text, .. }) => text.clone(),
-        other => panic!("expected a custom block, got {other:?}"),
-    };
-    assert!(rendered.contains("permission mode: default"), "{rendered}");
-}
-
-#[test]
 fn a_bare_permission_opens_the_engine_permission_picker() {
     let (mut app, rx, _events) = app_with_events();
     let registry: Vec<&CommandSpec> = BUILTIN_COMMANDS.iter().collect();
 
+    lock(app.session_usage.as_ref().unwrap()).permission_mode = Some(PermissionMode::AcceptEdits);
     let result = app.run_command_validated("permission", &registry);
     assert!(matches!(result, CommandResult::Done(None)), "{result:?}");
     assert_eq!(app.ivy_surface, Some(IvySurface::Permission));
@@ -340,38 +340,37 @@ fn a_bare_permission_opens_the_engine_permission_picker() {
     let rows = rendered(&mut app, 120, 24);
     let starred: Vec<_> = rows.iter().filter(|row| row.contains(" * ")).collect();
     assert_eq!(starred.len(), 1, "{rows:#?}");
-    assert!(starred[0].contains("Default"), "{rows:#?}");
+    assert!(starred[0].contains("Accept Edits"), "{rows:#?}");
+    assert!(starred[0].contains('\u{203a}'), "{rows:#?}");
     assert!(
         rows.iter().any(|row| row.contains("Permission Mode")),
         "{rows:#?}"
     );
 }
 
-/// Picking Default clears the override and sends the engine's own
-/// permission mode.
 #[test]
-fn the_permission_picker_resolves_into_a_permission_override() {
+fn the_permission_picker_sets_the_picked_mode() {
     let (mut app, rx, _events) = app_with_events();
     {
         let mut usage = lock(app.session_usage.as_ref().unwrap());
-        usage.permission_mode = Some(kage_core::permissions::PermissionAction::Ask);
+        usage.permission_mode = Some(PermissionMode::Ask);
     }
     app.run_permission_command("");
     assert_eq!(app.ivy_surface, Some(IvySurface::Permission));
     let rows = rendered(&mut app, 120, 24);
     let starred: Vec<_> = rows.iter().filter(|row| row.contains(" * ")).collect();
     assert_eq!(starred.len(), 1, "{rows:#?}");
-    assert!(starred[0].contains("Ask"), "{rows:#?}");
-    let default = app
+    assert!(starred[0].contains("Ask First"), "{rows:#?}");
+    let bypass = app
         .ivy_values()
         .iter()
-        .position(|value| value == "default")
-        .expect("the permission list offers Default");
-    app.ivy.as_mut().unwrap().select_index(default);
+        .position(|value| value == "bypass")
+        .expect("the permission list offers Bypass");
+    app.ivy.as_mut().unwrap().select_index(bypass);
     app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(
-        matches!(rx.try_recv(), Ok(RunRequest::SetPermissionMode(None))),
-        "picking Default sends the engine's own mode"
+    assert_eq!(
+        rx.try_recv(),
+        Ok(RunRequest::SetPermissionMode(PermissionMode::Bypass))
     );
 }
 
@@ -516,7 +515,7 @@ fn typing_a_permission_argument_completes_the_agents_modes() {
     assert_eq!(
         values,
         ["ask"],
-        "the agent's own modes replace the static four"
+        "the agent's own modes replace the static set"
     );
 }
 
@@ -533,7 +532,7 @@ fn typing_a_permission_argument_completes_the_engine_modes_without_agent_modes()
         .items()
         .to_vec();
     let values: Vec<&str> = items.iter().map(|item| item.value.as_str()).collect();
-    assert_eq!(values, ["allow", "ask"], "the static set stays");
+    assert_eq!(values, ["ask", "accept-edits"], "the static set stays");
 }
 
 fn builtin_registry() -> Vec<&'static CommandSpec> {

@@ -83,7 +83,7 @@ fn read_subjects(workdir: &Path, requested: &str, path: &Path, is_dir: bool) -> 
 fn read_denied(permissions: &PermissionsConfig, subjects: &[String]) -> bool {
     subjects
         .iter()
-        .any(|subject| permissions.check(READ_RULE, subject) == PermissionAction::Deny)
+        .any(|subject| permissions.check(READ_RULE, subject) == Some(PermissionAction::Deny))
 }
 
 /// Lists `root` as a subtree of `workdir`, parents directly before

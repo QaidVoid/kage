@@ -68,6 +68,7 @@ use kage_core::agents::AgentDefs;
 use kage_core::config::Config;
 use kage_core::environment::Environment;
 use kage_core::options::{OptionStore, OptionValue};
+use kage_core::permissions::PermissionMode;
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, Command, CommandKind, Delivery, EXIT_PLAN_TOOL, HostEvent, NoticeLevel,
     PermissionDecision, RequestId, RunOutcome, SessionState, Usage,
@@ -127,6 +128,10 @@ const PER_RUN_TOOLS: [&str; 5] = [
 pub(crate) use image_tool::GENERATE_IMAGE_TOOL;
 pub(crate) use music_tool::GENERATE_MUSIC_TOOL;
 pub(crate) use speech_tool::GENERATE_SPEECH_TOOL;
+
+/// The tools that only start or message agents, whose own calls pass the
+/// permission gate.
+pub(crate) const DELEGATION_TOOLS: [&str; 3] = [AGENT_TOOL, SWARM_TOOL, MAILBOX_TOOL];
 
 /// Media tools whose endpoint credentials can be saved by name.
 pub(crate) const MEDIA_TOOLS: &[&str] = &[
@@ -711,11 +716,12 @@ struct Session {
 }
 
 impl Session {
-    /// Copy the swarm and plan modes and the background shell count
-    /// into the state snapshot clients see, right before one is
+    /// Copy the permission and swarm modes and the background shell
+    /// count into the state snapshot clients see, right before one is
     /// published.
     fn sync_state(&mut self) {
         self.state.swarm = self.swarm_mode;
+        self.state.permission_mode = Some(self.gate.mode());
         self.state.plan = self.gate.plan();
         self.state.shells = u32::try_from(self.shells.len()).unwrap_or(u32::MAX);
     }
@@ -913,7 +919,7 @@ impl Dispatcher {
         let mut state = SessionState {
             model: kage_core::canonical_model(model),
             thinking: cx.thinking_level,
-            permission_mode: gate.mode(),
+            permission_mode: Some(gate.mode()),
             ..SessionState::default()
         };
         fit_to_model(&mut state, &self.registry);
@@ -1164,22 +1170,12 @@ impl Dispatcher {
             } => self.media(id, action, sha256.as_deref(), path.as_deref()),
             CommandKind::SetModel { model } => self.set_model(id, &model),
             CommandKind::SetThinking { level } => self.set_thinking(id, level),
-            CommandKind::SetPermissionMode { mode } => self.update_state(id, |s| {
-                s.gate.set_mode(mode);
-                s.state.permission_mode = mode;
-            }),
+            CommandKind::SetPermissionMode { mode } => self.set_permission_mode(id, mode),
             CommandKind::RestartMcp { server } => self.restart_mcp(id, server),
             CommandKind::ReloadPluginTools => self.apply_plugin_tools(id),
             CommandKind::Close => self.close(id),
             CommandKind::SwarmMode { on } => self.set_swarm_mode(id, on),
             CommandKind::SetGoal { goal } => self.set_goal(id, goal),
-            CommandKind::PlanMode { on } => {
-                let session = self.sessions.get_mut(&id).expect("session checked");
-                if session.gate.plan() != on {
-                    session.gate.set_plan(on);
-                    self.plan_mode_changed(id, on, true);
-                }
-            }
             CommandKind::Shutdown
             | CommandKind::ResolvePermission { .. }
             | CommandKind::AnswerQuestion { .. } => {}
@@ -1370,6 +1366,19 @@ impl Dispatcher {
         self.start_run(id, Work::Prompt(prompt));
     }
 
+    /// Apply a permission mode, which turns plan mode on or off as well.
+    fn set_permission_mode(&mut self, id: SessionId, mode: PermissionMode) {
+        let session = self.sessions.get_mut(&id).expect("session checked");
+        let planned = session.gate.plan();
+        session.gate.set_mode(mode);
+        let plans = session.gate.plan();
+        if plans == planned {
+            self.update_state(id, Session::sync_state);
+        } else {
+            self.plan_mode_changed(id, plans, true);
+        }
+    }
+
     /// Announce and persist a plan mode change the gate already holds.
     /// `remind` injects the reminder for the model as a user message;
     /// an approved plan skips it, since `exit_plan`'s result tells the
@@ -1403,9 +1412,9 @@ impl Dispatcher {
             on,
         );
         let text = match (on, remind) {
-            (true, _) => "plan mode on: nothing changes until you approve a plan",
-            (false, true) => "plan mode off",
-            (false, false) => "plan approved; plan mode off",
+            (true, _) => "Plan mode is on. Nothing changes until you approve a plan.",
+            (false, true) => "Plan mode is off.",
+            (false, false) => "Plan approved. Plan mode is off.",
         };
         notice(&self.bus, id, NoticeLevel::Info, text.to_owned());
     }

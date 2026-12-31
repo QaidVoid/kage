@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use kage_core::Content;
 use kage_core::agent_report::{AgentLimit, AgentMail, AgentReport, ReportState};
 use kage_core::agents::{AgentDefs, Isolation};
-use kage_core::permissions::{PermissionAction, PermissionsConfig};
+use kage_core::permissions::{PermissionAction, PermissionMode, PermissionsConfig};
 use kage_core::protocol::{EXIT_PLAN_TOOL, Envelope, Event, RunOutcome};
 use kage_core::{LoopError, LoopEvent, StopReason, TokenUsage, ToolCallId, ToolOutput};
 use kage_plugin::{PendingSessionOp, SessionOpDecision};
@@ -1086,11 +1086,11 @@ fn undo_skips_engine_notes_and_keeps_the_permission_mode() {
     h.engine.send(Command::to(
         id,
         CommandKind::SetPermissionMode {
-            mode: Some(PermissionAction::Allow),
+            mode: PermissionMode::Bypass,
         },
     ));
     wait_for(&h.events, |e| {
-        state_of(e).is_some_and(|s| s.permission_mode == Some(PermissionAction::Allow))
+        state_of(e).is_some_and(|s| s.permission_mode == Some(PermissionMode::Bypass))
     });
 
     h.engine.send(Command::to(id, CommandKind::Undo));
@@ -1118,7 +1118,7 @@ fn undo_skips_engine_notes_and_keeps_the_permission_mode() {
         .rev()
         .find_map(state_of)
         .map(|state| state.permission_mode);
-    assert_eq!(mode, Some(Some(PermissionAction::Allow)));
+    assert_eq!(mode, Some(Some(PermissionMode::Bypass)));
 }
 
 #[test]
@@ -1958,7 +1958,7 @@ fn state_of(envelope: &Envelope) -> Option<&SessionState> {
 }
 
 #[test]
-fn switching_sessions_drops_the_permission_mode() {
+fn switching_sessions_returns_to_the_starting_mode() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(MockProvider::replaying(text_turn("hello")));
     let id = SessionId::new();
@@ -1971,7 +1971,7 @@ fn switching_sessions_drops_the_permission_mode() {
     h.engine.send(Command::to(
         id,
         CommandKind::SetPermissionMode {
-            mode: Some(PermissionAction::Ask),
+            mode: PermissionMode::Ask,
         },
     ));
     h.engine.send(Command::to(id, CommandKind::Clone));
@@ -1980,14 +1980,14 @@ fn switching_sessions_drops_the_permission_mode() {
         before
             .iter()
             .filter_map(state_of)
-            .any(|s| s.permission_mode == Some(PermissionAction::Ask))
+            .any(|s| s.permission_mode == Some(PermissionMode::Ask))
     );
     let after = wait_for(&h.events, |e| state_of(e).is_some());
     assert_eq!(
         state_of(after.last().unwrap()).unwrap().permission_mode,
-        None
+        Some(PermissionMode::AcceptEdits)
     );
-    assert_eq!(gate.mode(), None);
+    assert_eq!(gate.mode(), PermissionMode::AcceptEdits);
 }
 
 fn set_model(engine: &Engine, id: SessionId, model: &str) {
@@ -6320,7 +6320,7 @@ fn plan_turn(plan: &str) -> Vec<Result<ProviderEvent, ProviderError>> {
 }
 
 /// Open `id` with a write stub and a command stub next to the harness
-/// tools, and turn plan mode on.
+/// tools, and turn plan mode on over bypass.
 fn open_planning(h: &Harness, id: SessionId, recorder: Option<Recorder>) {
     let mut tools = h.tools.clone();
     tools.register(Arc::new(Stub {
@@ -6336,8 +6336,10 @@ fn open_planning(h: &Harness, id: SessionId, recorder: Option<Recorder>) {
         tools,
         ..h.spec(id)
     });
-    h.engine
-        .send(Command::to(id, CommandKind::PlanMode { on: true }));
+    for mode in [PermissionMode::Bypass, PermissionMode::Plan] {
+        h.engine
+            .send(Command::to(id, CommandKind::SetPermissionMode { mode }));
+    }
 }
 
 fn tool_outputs(events: &[Envelope]) -> Vec<ToolOutput> {
@@ -6376,14 +6378,6 @@ fn plan_mode_refuses_writes_and_asks_before_commands() {
     let h = harness_on(ProviderRegistry::new().with(Arc::new(mock.clone())));
     let id = SessionId::new();
     open_planning(&h, id, None);
-    h.engine.send(Command::to(
-        id,
-        CommandKind::SetPermissionMode {
-            mode: Some(PermissionAction::Allow),
-        },
-    ));
-    h.engine
-        .send(Command::to(id, CommandKind::PlanMode { on: true }));
     prompt(&h.engine, id, "plan it", Delivery::Steer);
 
     let seen = wait_for(&h.events, |e| {
@@ -6396,7 +6390,7 @@ fn plan_mode_refuses_writes_and_asks_before_commands() {
         _ => None,
     });
     let (request_id, tool) = asked.unwrap();
-    assert_eq!(tool, "exec_stub", "commands ask even in allow mode");
+    assert_eq!(tool, "exec_stub", "commands ask even over bypass");
     h.engine.send(Command::to(
         id,
         CommandKind::ResolvePermission {
@@ -6482,7 +6476,7 @@ fn an_approved_plan_turns_plan_mode_off_and_the_run_goes_on() {
     assert!(
         notices(&events)
             .iter()
-            .any(|n| n == "plan approved; plan mode off"),
+            .any(|n| n == "Plan approved. Plan mode is off."),
         "{:?}",
         notices(&events)
     );
@@ -6517,11 +6511,15 @@ fn a_plan_that_is_not_approved_ends_the_run_and_keeps_plan_mode() {
     assert_eq!(mock.requests().len(), 1, "the run ends at the refusal");
     assert!(matches!(outcomes(&events)[..], [RunOutcome::Completed]));
 
-    h.engine
-        .send(Command::to(id, CommandKind::PlanMode { on: false }));
+    h.engine.send(Command::to(
+        id,
+        CommandKind::SetPermissionMode {
+            mode: PermissionMode::AcceptEdits,
+        },
+    ));
     let seen = wait_for(
         &h.events,
-        |e| matches!(&e.event, Event::Host(HostEvent::Notice { text, .. }) if text == "plan mode off"),
+        |e| matches!(&e.event, Event::Host(HostEvent::Notice { text, .. }) if text == "Plan mode is off."),
     );
     assert_eq!(last_plan_state(&seen), Some(false));
 }

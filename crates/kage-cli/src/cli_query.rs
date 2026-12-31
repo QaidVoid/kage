@@ -46,7 +46,7 @@ pub(crate) fn run_resume(
             model_override,
             DEFAULT_SYSTEM,
             Some(&path),
-            flags.yolo,
+            flags.mode,
             standalone,
             flags.no_session,
         );
@@ -110,7 +110,7 @@ pub(crate) fn run_resume(
         crate::packages::print_runtime(&workdir),
         Some(mcp_manager),
         json,
-        flags.yolo,
+        flags.mode,
         plan,
         replay.title.is_some(),
     );

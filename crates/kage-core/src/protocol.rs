@@ -25,7 +25,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
-use crate::permissions::PermissionAction;
+use crate::permissions::PermissionMode;
 use crate::{
     Content, CostStatus, LoopError, LoopEvent, Message, Modalities, ThinkingLevel, TokenUsage,
     ToolCallId,
@@ -502,10 +502,10 @@ pub struct SessionState {
     /// Modalities the model accepts. Empty when unknown.
     #[serde(default, skip_serializing_if = "Modalities::is_empty")]
     pub input: Modalities,
-    /// Session permission override. `None` means the configured rules
-    /// decide.
+    /// The session's permission mode. `None` for an external agent's
+    /// session, which names its modes in [`Self::modes`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<PermissionAction>,
+    pub permission_mode: Option<PermissionMode>,
     /// `true` while a run is in flight.
     pub working: bool,
     /// Whether the session's swarm mode is on. The statusline shows a
@@ -788,12 +788,11 @@ pub enum CommandKind {
         #[serde(default)]
         level: Option<ThinkingLevel>,
     },
-    /// Override the configured permission rules for this session. `None`
-    /// restores the configured rules.
+    /// Change the session's permission mode. Plan mode keeps the mode it
+    /// replaces, which returns once a plan is approved.
     SetPermissionMode {
-        /// Override to apply.
-        #[serde(default)]
-        mode: Option<PermissionAction>,
+        /// The mode to apply.
+        mode: PermissionMode,
     },
     /// Compact the conversation now.
     Compact,
@@ -912,13 +911,6 @@ pub enum CommandKind {
         #[serde(default)]
         goal: Option<String>,
     },
-    /// Turn the session's plan mode on or off. Like
-    /// [`CommandKind::SwarmMode`], a change injects a short note into
-    /// the context once and a set that changes nothing injects nothing.
-    PlanMode {
-        /// Whether the session plans before it changes anything.
-        on: bool,
-    },
     /// Register the session's plugin tools again, after its plugins
     /// reloaded. A run in flight keeps the tools it started with; the
     /// next run uses the new ones.
@@ -1003,7 +995,7 @@ mod tests {
                 state: SessionState {
                     model: "mock:m".into(),
                     thinking: Some(ThinkingLevel::High),
-                    permission_mode: Some(PermissionAction::Ask),
+                    permission_mode: Some(PermissionMode::Ask),
                     working: true,
                     ..SessionState::default()
                 },
@@ -1254,7 +1246,7 @@ mod tests {
                     thinking_effective: Some(ThinkingLevel::Medium),
                     thinking_levels: vec![ThinkingLevel::Low, ThinkingLevel::High],
                     input: Modalities::of(&[crate::Modality::Text, crate::Modality::Image]),
-                    permission_mode: Some(PermissionAction::Deny),
+                    permission_mode: Some(PermissionMode::Plan),
                     working: true,
                     swarm: true,
                     goal: Some("ship it".into()),
@@ -1423,7 +1415,9 @@ mod tests {
             CommandKind::SetThinking {
                 level: Some(ThinkingLevel::Off),
             },
-            CommandKind::SetPermissionMode { mode: None },
+            CommandKind::SetPermissionMode {
+                mode: PermissionMode::DontAsk,
+            },
             CommandKind::Compact,
             CommandKind::SetTitle { title: "t".into() },
             CommandKind::Shell {
@@ -1462,7 +1456,6 @@ mod tests {
             CommandKind::SetGoal {
                 goal: Some("g".into()),
             },
-            CommandKind::PlanMode { on: false },
             CommandKind::Close,
             CommandKind::Shutdown,
         ];

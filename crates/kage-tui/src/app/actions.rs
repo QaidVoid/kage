@@ -1,6 +1,7 @@
 //! Command validation, builtin dispatch, selection, and info screens.
 
 use base64::Engine as _;
+use kage_core::permissions::PermissionMode;
 use kage_core::protocol::ImageAction;
 
 use super::*;
@@ -92,7 +93,12 @@ impl App {
                     // `/permission` itself: its mode ids are not the
                     // engine's static set.
                     if spec.name != "permission" || !self.has_agent_modes() {
-                        return CommandResult::ValidationError(e.to_string());
+                        let old_name = (spec.name == "permission")
+                            .then(|| PermissionMode::parse(rest).err())
+                            .flatten();
+                        return CommandResult::ValidationError(
+                            old_name.unwrap_or_else(|| e.to_string()),
+                        );
                     }
                     crate::command::ParsedArgs::new()
                 }
@@ -530,7 +536,7 @@ impl App {
 
     /// Handle `:permission [mode]`: dispatch the override request. A
     /// bare `/permission` opens the session's picker: the agent's own
-    /// modes on an external session, allow/ask/deny/default otherwise.
+    /// modes on an external session, kage's otherwise.
     /// With an argument on an agent session, the argument is that
     /// agent's mode id.
     pub(crate) fn run_permission_command(&mut self, rest: &str) {
@@ -564,27 +570,41 @@ impl App {
             }
             return;
         }
-        let mode = match arg {
-            "" => {
-                if self.session_usage.is_some() {
-                    self.open_permission_picker();
-                } else {
-                    self.push_info("permission mode: default (configured rules)".to_owned());
-                }
-                return;
-            }
-            "allow" => Some(kage_core::permissions::PermissionAction::Allow),
-            "default" => None,
-            "ask" => Some(kage_core::permissions::PermissionAction::Ask),
-            "deny" => Some(kage_core::permissions::PermissionAction::Deny),
-            other => {
-                self.push_error(format!(
-                    "permission: unknown mode `{other}` (try allow, ask, deny or default)"
-                ));
-                return;
-            }
-        };
+        if arg.is_empty() {
+            self.open_permission_picker();
+            return;
+        }
+        match PermissionMode::parse(arg) {
+            Ok(mode) => self.set_permission_mode(mode),
+            Err(error) => self.push_error(error),
+        }
+    }
+
+    /// Ask for `mode` in the session on screen. Bypass joins the cycle of
+    /// [`Self::cycle_permission_mode`] once it was in use.
+    pub(crate) fn set_permission_mode(&mut self, mode: PermissionMode) {
+        self.bypass_used |= mode == PermissionMode::Bypass
+            || self.permission_mode() == Some(PermissionMode::Bypass);
         let _ = self.send_request(RunRequest::SetPermissionMode(mode));
+    }
+
+    /// Move to the next permission mode. An external agent's session has
+    /// modes of its own, so there the key turns the agent's plan mode on
+    /// or off.
+    pub(crate) fn cycle_permission_mode(&mut self) {
+        let Some(mode) = self.permission_mode() else {
+            let on = !self.plan_mode();
+            let _ = self.send_request(RunRequest::PlanMode { on });
+            return;
+        };
+        let bypass = self.bypass_used || mode == PermissionMode::Bypass;
+        self.set_permission_mode(mode.next(bypass));
+    }
+
+    /// The permission mode of the session, `None` for an external agent's.
+    fn permission_mode(&self) -> Option<PermissionMode> {
+        let usage = lock(self.session_usage.as_ref()?);
+        usage.permission_mode
     }
 
     /// Handle `/swarm [on|off|task]`: flip the session's swarm mode,

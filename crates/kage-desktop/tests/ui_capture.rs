@@ -80,13 +80,13 @@ fn fixture_store() -> Store {
             "title": "Refactor the workbench tabs",
             "configOptions": [
                 {
-                    "id": "mode", "name": "Mode", "type": "select", "currentValue": "default",
+                    "id": "mode", "name": "Mode", "type": "select", "currentValue": "accept-edits",
                     "options": [
-                        {"value": "default", "name": "Default", "description": "The configured permission rules decide"},
-                        {"value": "plan", "name": "Plan"},
-                        {"value": "ask", "name": "Ask", "description": "Ask before every tool call"},
-                        {"value": "allow", "name": "Allow", "description": "Run every tool call without asking"},
-                        {"value": "deny", "name": "Deny", "description": "Refuse every tool call"}
+                        {"value": "ask", "name": "Ask First", "description": "Reads and searches run; edits, commands and MCP tools ask first"},
+                        {"value": "accept-edits", "name": "Accept Edits", "description": "Edits inside the project run; commands and MCP tools ask first"},
+                        {"value": "plan", "name": "Plan", "description": "Explores and proposes a plan; edits are refused and commands ask first"},
+                        {"value": "dont-ask", "name": "Don't Ask", "description": "Refuses whatever would ask first, for scripts and CI"},
+                        {"value": "bypass", "name": "Bypass Permissions", "description": "Everything runs without asking; deny rules still refuse"}
                     ]
                 },
                 {
@@ -833,7 +833,7 @@ fn capture_all_states() {
 #[ignore]
 fn capture_hover_cursors() {
     let (mut app, _state) = shell();
-    let pill = center(bounds_of(&app, "Default"));
+    let pill = center(bounds_of(&app, "Accept Edits"));
     let row = center(bounds_of(&app, "Session 4"));
     let cases: [(&str, (f32, f32), Cursor); 3] = [
         ("mode pill", pill, Cursor::Pointer),

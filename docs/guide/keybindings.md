@@ -31,7 +31,7 @@ switch modes or panes.
 | `alt+p` / `alt+n` | Jump to the previous / next block          |
 | `ctrl+n`         | Jump to the next block                      |
 | `ctrl+o`         | Toggle fold on the focused block            |
-| `shift+tab`      | Toggle [plan mode](/guide/plan-mode)        |
+| `shift+tab`      | Next [permission mode](/guide/permissions)  |
 | `alt+t`          | Cycle the thinking level                    |
 | `ctrl+v`         | Attach an image from the clipboard          |
 | `ctrl+g`         | Edit the prompt draft in `$VISUAL`/`$EDITOR` |
@@ -41,8 +41,8 @@ switch modes or panes.
 `ctrl+o` also expands a collapsed bracketed paste if one is present
 in the input. When no paste is collapsed, it toggles the fold.
 
-Terminals that do not send `shift+tab` can run `/plan` instead, or
-bind `action:TogglePlanMode` to another key.
+Terminals that do not send `shift+tab` can run `/permission` instead, or
+bind `action:CyclePermissionMode` to another key.
 
 The command palette lists every command and action with the key that
 runs it, those of your packages included. A command that needs an
@@ -83,7 +83,7 @@ the buffer navigation keys above work without any mode switching.
 | `pageup` / `pagedown` | Scroll the conversation buffer 10 lines |
 | `ctrl+w` | Kill the previous word |
 | `ctrl+g` | Edit the prompt draft in `$VISUAL`/`$EDITOR` |
-| `shift+tab` | Toggle [plan mode](/guide/plan-mode) |
+| `shift+tab` | Next [permission mode](/guide/permissions) |
 | `alt+t` | Cycle the thinking level |
 | `!`   | Switch to shell mode (empty prompt only) |
 | `?`   | Open the keyboard reference (empty prompt only) |
@@ -580,6 +580,7 @@ These action names work after `action:`:
 | misc       | `EnterVisual`          | start a visual selection          |
 | misc       | `AttachClipboardImage` | attach an image from the clipboard |
 | misc       | `CycleThinkingLevel`   | step the thinking level           |
+| misc       | `CyclePermissionMode`  | step to the next [permission mode](/guide/permissions) |
 | misc       | `TogglePlanMode`       | turn [plan mode](/guide/plan-mode) on or off |
 | misc       | `QueuePrompt`          | queue the prompt until the run ends (does nothing while idle) |
 | misc       | `SteerNow`             | stop the run and send the prompt at once (does nothing while idle) |

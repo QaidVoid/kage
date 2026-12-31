@@ -125,13 +125,16 @@ fn sparse_maps_merge_and_lists_replace_without_losing_permission_defaults() {
     );
     assert_eq!(
         cfg.permissions.check("shell", "show all"),
-        PermissionAction::Ask
+        Some(PermissionAction::Ask)
     );
     assert_eq!(
         cfg.permissions.check("shell", "stop now"),
-        PermissionAction::Deny
+        Some(PermissionAction::Deny)
     );
-    assert_eq!(cfg.permissions.mcp_action("new"), PermissionAction::Deny);
+    assert_eq!(
+        cfg.permissions.mcp_action("new"),
+        Some(PermissionAction::Deny)
+    );
     assert_eq!(
         resolved.origin(&["permissions", "tools", "shell", "allow"]),
         Origin::Managed

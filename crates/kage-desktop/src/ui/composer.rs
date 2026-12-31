@@ -25,11 +25,11 @@ use super::brand;
 use super::bridge::AppState;
 use super::detail::{TodoRow, TodoState, todos_of_call, todos_of_plan};
 use super::kage_palette::{
-    KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_COMPOSER_BG,
-    KAGE_COMPOSER_FOCUS_LINE, KAGE_COMPOSER_LINE, KAGE_DONE, KAGE_DONE_BD, KAGE_DONE_SOFT,
-    KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE,
-    KAGE_LINE_STRONG, KAGE_MUTED, KAGE_OK, KAGE_RAISED, KAGE_SEND_BG, KAGE_SEND_BG_OFF,
-    KAGE_SEND_ICON, KAGE_SEND_ICON_OFF, KAGE_SUBTLE, KAGE_WARN, KAGE_WARN_SOFT,
+    KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_BG, KAGE_COMPOSER_BG, KAGE_COMPOSER_FOCUS_LINE,
+    KAGE_COMPOSER_LINE, KAGE_DONE, KAGE_DONE_BD, KAGE_DONE_SOFT, KAGE_FAINT, KAGE_FILL,
+    KAGE_FILL_HOVER, KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_LINE_STRONG,
+    KAGE_MUTED, KAGE_OK, KAGE_RAISED, KAGE_SEND_BG, KAGE_SEND_BG_OFF, KAGE_SEND_ICON,
+    KAGE_SEND_ICON_OFF, KAGE_SUBTLE, KAGE_WARN, KAGE_WARN_SOFT,
 };
 use super::pickers::{
     PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
@@ -57,8 +57,6 @@ pub const COMPACT_AT: f64 = 0.8;
 pub const COMPACT_LABEL: &str = "Compact now";
 /// The note under the compact button.
 pub const COMPACT_NOTE: &str = "The engine compacts on its own at 80%, summarizing older turns.";
-/// The label of a chip while plan mode is on.
-pub const PLAN_CHIP: &str = "Plan";
 /// The label of a chip while swarm mode is on.
 pub const SWARM_CHIP: &str = "Swarm";
 
@@ -1559,16 +1557,6 @@ pub fn progress_chip_text(done: usize, total: usize) -> Option<String> {
     (total > 0).then(|| format!("Progress {done}/{total}"))
 }
 
-/// The word the left toolbar pill shows: the active permission mode.
-#[must_use]
-pub fn mode_dropdown_label(current: Option<&str>) -> String {
-    current
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("Default")
-        .to_owned()
-}
-
 /// The model name beside the gauge, empty when the store names none.
 #[must_use]
 pub fn model_name_label(current: Option<&str>) -> String {
@@ -1895,7 +1883,7 @@ pub fn compact_pill_label() -> &'static str {
 }
 
 /// The chips above the composer: a compact pill once the context is high,
-/// then Plan and Swarm while those modes are active.
+/// then Swarm while that mode is active.
 #[must_use]
 pub fn active_chips(
     state: &AppState,
@@ -1904,7 +1892,7 @@ pub fn active_chips(
     let store = Rc::clone(&state.store);
     let refresh = rows.clone();
 
-    // The store has no signal for plan or swarm, so the transcript rows
+    // The store has no signal for swarm, so the transcript rows
     // signal is the refresh tick: every mutation that can change a chip
     // refreshes it, and the condition below re-reads the store on that tick.
     let condition_store = Rc::clone(&store);
@@ -1918,7 +1906,7 @@ pub fn active_chips(
         let running = data
             .active_session()
             .is_some_and(|session| session.running || session.in_turn);
-        compact_visible(fill, running) || data.plan_on() || data.swarm_on()
+        compact_visible(fill, running) || data.swarm_on()
     };
     let build_store = Rc::clone(&store);
     let build = move || {
@@ -1929,7 +1917,6 @@ pub fn active_chips(
         let running = data
             .active_session()
             .is_some_and(|session| session.running || session.in_turn);
-        let plan = data.plan_on();
         let swarm = data.swarm_on();
         drop(data);
 
@@ -1948,19 +1935,6 @@ pub fn active_chips(
                 },
                 KAGE_WARN,
                 KAGE_WARN_SOFT,
-            ));
-        }
-        if plan {
-            let plan_store = Rc::clone(&build_store);
-            line = line.child(mode_chip(
-                PLAN_CHIP,
-                "pen-line",
-                "Turn plan mode off",
-                move || {
-                    plan_store.borrow_mut().exit_plan();
-                },
-                KAGE_ACCENT,
-                KAGE_ACCENT_SOFT,
             ));
         }
         if swarm {

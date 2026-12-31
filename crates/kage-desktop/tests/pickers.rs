@@ -7,15 +7,14 @@
 use kage_client::wire::{
     ModelEntry, ModelProvider, SessionConfigKind, SessionConfigOption, SessionConfigSelectOption,
 };
+use kage_core::permissions::PermissionMode;
 use kage_desktop::ui::detail::fold_icon_name;
 use kage_desktop::ui::pickers::{
     CACHE_NOTE, PICKER_MODE, PICKER_MODEL, PICKER_PLUS, POLICY_NOTE, attachment_labels,
-    attachment_rows, level_label, mode_icon_name, mode_pill_label, mode_rows, mode_token,
-    mode_value_at, model_pill_label, model_rows, model_short_id, picker_query, plus_mode_labels,
-    plus_mode_rows, policy_grid, provider_tile, star_label, step_highlight, toggle_label,
-    toggle_picker,
+    attachment_rows, level_label, mode_pill_label, mode_rows, mode_value_at, model_pill_label,
+    model_rows, model_short_id, picker_query, plus_mode_labels, plus_mode_rows, policy_grid,
+    provider_tile, star_label, step_highlight, toggle_label, toggle_picker,
 };
-use smudge::core::theme::ColorToken;
 
 /// One select option with `value` and `name`, no description.
 fn choice(value: &str, name: &str) -> SessionConfigSelectOption {
@@ -57,33 +56,18 @@ fn entry(id: &str, name: &str) -> ModelEntry {
 fn mode_fixture() -> SessionConfigOption {
     option(
         "mode",
-        "default",
-        vec![
-            choice("default", "Default"),
-            choice("plan", "Plan"),
-            choice("ask", "Ask"),
-            choice("allow", "Allow all"),
-        ],
+        "accept-edits",
+        PermissionMode::ALL
+            .map(|mode| choice(mode.id(), mode.label()))
+            .to_vec(),
     )
-}
-
-#[test]
-fn mode_option_rows_come_from_the_fixture_without_plan() {
-    let option = mode_fixture();
-    let rows = mode_rows(&option.options, "");
-    let values: Vec<&str> = rows.iter().map(|row| row.value.as_str()).collect();
-    assert_eq!(values, ["default", "ask", "allow"]);
-    assert!(
-        !values.contains(&"plan"),
-        "plan mode has its own chip in the plus menu"
-    );
 }
 
 #[test]
 fn mode_rows_narrow_on_a_query_over_name_and_description() {
     let mut options = mode_fixture();
-    options.options[2].description = Some("Ask before every write".to_owned());
-    let asked = mode_rows(&options.options, "ASK");
+    options.options[0].description = Some("Ask before every write".to_owned());
+    let asked = mode_rows(&options.options, "ASK FIRST");
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].value, "ask");
     let described = mode_rows(&options.options, "write");
@@ -211,33 +195,23 @@ fn plus_mode_rows_have_the_new_labels_and_descriptions() {
 }
 
 #[test]
-fn mode_icons_and_tokens_name_the_reference_glyphs() {
-    assert_eq!(mode_icon_name("default"), "shield");
-    assert_eq!(mode_icon_name("ask"), "hand");
-    assert_eq!(mode_icon_name("allow"), "shield-alert");
-    assert_eq!(mode_icon_name("deny"), "eye");
-    assert_eq!(mode_token("default"), ColorToken::SUCCESS);
-    assert_eq!(mode_token("allow"), ColorToken::SUCCESS);
-    assert_eq!(mode_token("ask"), ColorToken::WARNING);
-    assert_eq!(mode_token("deny"), ColorToken::ERROR);
-}
-
-#[test]
-fn policy_grid_names_three_columns_of_two_with_the_reference_words() {
-    let default = policy_grid("default");
-    assert_eq!(default.len(), 6);
-    assert_eq!(default[0].0, "READ AND SEARCH");
-    assert_eq!(default[0].1, "runs");
-    assert_eq!(default[1].0, "EDITS AND WRITES");
-    assert_eq!(default[3].0, "WEB FETCH");
-    assert_eq!(default[5].0, "MCP TOOLS");
-    assert_eq!(default[5].1, "asks first");
-    let deny = policy_grid("deny");
-    assert_eq!(deny[1].1, "refused");
-    assert_eq!(deny[1].2, ColorToken::ERROR);
-    let allow = policy_grid("allow");
-    assert!(allow.iter().all(|(_, word, _)| *word == "runs"));
-    assert!(policy_grid("unknown").is_empty());
+fn the_policy_grid_says_what_each_mode_does_with_each_kind_of_call() {
+    let words = |mode: &str| {
+        policy_grid(mode)
+            .into_iter()
+            .map(|(_, word, _)| word)
+            .collect::<Vec<_>>()
+    };
+    let [runs, asks, refused] = ["runs", "asks first", "refused"];
+    assert_eq!(words("ask"), [runs, asks, asks, runs, runs, asks]);
+    assert_eq!(words("accept-edits"), [runs, runs, asks, runs, runs, asks]);
+    assert_eq!(words("plan"), [runs, refused, asks, runs, asks, asks]);
+    assert_eq!(
+        words("dont-ask"),
+        [runs, runs, refused, runs, runs, refused]
+    );
+    assert_eq!(words("bypass"), [runs; 6]);
+    assert!(words("an-agents-own-mode").is_empty());
     assert_eq!(
         POLICY_NOTE,
         "Rules in kage.config.stav still apply on top, and a configured deny refuses in every mode."
@@ -287,9 +261,9 @@ fn highlighted_row_steps_and_clamps() {
 fn permission_value_extraction_names_the_selected_row() {
     let option = mode_fixture();
     let rows = mode_rows(&option.options, "");
-    assert_eq!(mode_value_at(&rows, 0), Some("default"));
-    assert_eq!(mode_value_at(&rows, 2), Some("allow"));
-    assert_eq!(mode_value_at(&rows, 3), None, "past the end is no value");
+    assert_eq!(mode_value_at(&rows, 0), Some("ask"));
+    assert_eq!(mode_value_at(&rows, 2), Some("plan"));
+    assert_eq!(mode_value_at(&rows, 5), None, "past the end is no value");
     assert_eq!(mode_value_at(&[], 0), None);
 }
 
@@ -314,9 +288,9 @@ fn fold_icon_name_maps_open_state_to_a_chevron() {
 #[test]
 fn mode_and_model_pills_read_the_active_values() {
     let mode = mode_fixture();
-    assert_eq!(mode_pill_label(Some(&mode), Some("ask")), "Ask");
+    assert_eq!(mode_pill_label(Some(&mode), Some("ask")), "Ask First");
     assert_eq!(mode_pill_label(Some(&mode), Some("other")), "other");
-    assert_eq!(mode_pill_label(None, None), "Default");
+    assert_eq!(mode_pill_label(None, None), "Accept Edits");
 
     let model = option(
         "model",

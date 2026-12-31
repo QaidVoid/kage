@@ -184,7 +184,7 @@ another group, and `groups` can replace them like any other:
 | Group | Default link | Colors |
 | --- | --- | --- |
 | `KageWorking` | `KageMuted` | what the run is doing, on the input box |
-| `KagePlan` | `KageInputBorderInsert` | the `plan` chip on the input box while [plan mode](/guide/plan-mode) is on |
+| `KagePlan` | `KageInputBorderInsert` | the word `Plan` on the input box while [plan mode](/guide/plan-mode) is on |
 | `KageInputCommand` | `KageInputGlyph` | a command that opens the draft, such as `/model` |
 | `KageApproval` | `KageWarning` | approval panel frame, title and option keys, and the mark of a tool call waiting for approval |
 | `KageDiffAdd` | `KageSuccess` | `+` lines in edit rows and approvals |

@@ -16,12 +16,12 @@ session opens with, so a client can show the default model, thinking
 level and mode before it opens one. `_meta.kage.externalSessions` is
 `true` when the server runs external sessions, which it does on Linux.
 
-A client may send `_meta.kage.unconfiguredTools: "allow"` in its
-`clientCapabilities` to get the TUI's permission rules: tools without
-a config rule run instead of asking. A client that cannot answer any
-permission request starts `kage rpc --yolo` instead, which opens every
-session in allow mode. Advertising `subagents` (any
-value but `false`) turns on `subagent_update` and child sessions.
+A client that cannot answer any permission request starts
+`kage rpc --permission-mode bypass`, or sends the mode of one session as
+`permissionMode` in `_meta.kage` of `session/new`.
+
+Advertising `subagents` (any value but `false`) turns on
+`subagent_update` and child sessions.
 
 A client that can retract interrupted provider output advertises
 `clientCapabilities._meta.kage.attemptOutput: true`. It then receives

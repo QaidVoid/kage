@@ -35,15 +35,6 @@ pub(super) fn chrome_style(span: &kage_plugin::ChromeSpan, base: Style) -> Style
     .fold(style, |style, (_, modifier)| style.add_modifier(modifier))
 }
 
-/// Lowercase label for a permission override pill.
-pub(super) fn mode_label(mode: kage_core::permissions::PermissionAction) -> &'static str {
-    match mode {
-        kage_core::permissions::PermissionAction::Allow => "allow",
-        kage_core::permissions::PermissionAction::Ask => "ask",
-        kage_core::permissions::PermissionAction::Deny => "read-only",
-    }
-}
-
 /// Whether anything on the screen moves by the clock, from `ui.motion`.
 static MOTION: AtomicBool = AtomicBool::new(true);
 

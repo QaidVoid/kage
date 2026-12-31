@@ -684,7 +684,7 @@ impl Bridge {
                 SessionUpdate::ConfigOptionUpdate(update),
             );
         }
-        let mode = settings.mode_id();
+        let mode = settings.mode.id();
         let last = self.modes.insert(session, mode.to_owned());
         if last.is_some_and(|last| last != mode) {
             self.send(

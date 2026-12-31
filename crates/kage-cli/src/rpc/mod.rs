@@ -111,7 +111,7 @@ pub(crate) fn environment_vars() -> BTreeMap<String, String> {
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .collect()
 }
-use kage_core::permissions::PermissionAction;
+use kage_core::permissions::PermissionMode;
 use kage_core::protocol::{AgentTree, Command, CommandKind, Delivery, RunOutcome};
 use kage_core::sync::lock;
 use kage_core::{Content, LoopError, SessionId, StopReason as CoreStopReason, ThinkingLevel};
@@ -123,8 +123,8 @@ use content::prompt_content;
 use host::Host;
 use live::Seed;
 use mcp::editor_servers;
+pub(crate) use options::offered_modes;
 use options::{Changed, Settings, Shown, config_options};
-pub(crate) use options::{MODES, PLAN_MODE, PermissionMode, offered_modes};
 use sessions::list_page;
 
 use crate::engine::{AUTO_THINKING, Background, Recorder, SessionSpec, SubscriptionId};
@@ -143,8 +143,9 @@ pub(crate) struct SessionSettings {
     /// How the session treats a background agent's result while it is
     /// idle.
     background: Option<Background>,
-    /// The session opens in allow mode: tools run without asking.
-    yolo: bool,
+    /// The permission mode the session starts in, instead of the
+    /// configured one.
+    mode: Option<PermissionMode>,
     /// The session is left unrecorded.
     no_record: bool,
     /// Loop settings and the thinking level, from the client's option
@@ -170,6 +171,11 @@ impl SessionSettings {
         if let Some(opt) = &opt {
             validate_opt(opt)?;
         }
+        let mode = kage
+            .and_then(|kage| kage.permission_mode.as_deref())
+            .map(PermissionMode::parse)
+            .transpose()
+            .map_err(|error| RpcError::new(-32602, error))?;
         Ok(Self {
             system_prompt: kage.and_then(|kage| kage.system_prompt.clone()),
             background: kage
@@ -179,7 +185,7 @@ impl SessionSettings {
                     SessionBackground::Hold => Background::Hold,
                 })
                 .or(defaults.background),
-            yolo: kage.is_some_and(|kage| kage.yolo),
+            mode,
             no_record: kage.is_some_and(|kage| kage.no_record),
             opt,
             max_output_tokens: kage.and_then(|kage| kage.max_output_tokens),
@@ -201,14 +207,14 @@ impl SessionSettings {
     }
 
     /// Applies what acts on the built spec: the background agents, the
-    /// allow mode, the loop settings, the thinking level and the
+    /// permission mode, the loop settings, the thinking level and the
     /// output limit. The system prompt rode along into the spec build.
     fn apply(&self, spec: &mut SessionSpec) {
         if let Some(agents) = spec.agents.as_mut() {
             agents.background = self.background.unwrap_or(Background::Hold);
         }
-        if self.yolo {
-            spec.gate.set_mode(Some(PermissionAction::Allow));
+        if let Some(mode) = self.mode {
+            spec.gate.start_in(mode);
         }
         if let Some(opt) = &self.opt {
             if let Some(threshold) = opt.compaction_threshold {
@@ -319,7 +325,7 @@ pub(crate) fn run(
     model_override: Option<&str>,
     system_role: &str,
     system_file: Option<&Path>,
-    yolo: bool,
+    mode: Option<PermissionMode>,
 ) -> ExitCode {
     let system_role = match resolve_system(system_role, system_file) {
         Ok(system_role) => system_role,
@@ -330,7 +336,7 @@ pub(crate) fn run(
     };
     kage_core::reaper::start();
     let applied = crate::model_refresh::Applied::now();
-    let served = Host::start(model_override, &system_role, yolo)
+    let served = Host::start(model_override, &system_role, mode)
         .map_err(|e| format!("rpc: {e}"))
         .and_then(|host| {
             crate::model_refresh::spawn_host(
@@ -608,9 +614,6 @@ struct CliAcpAgent {
     deferred: Deferred,
     shown: ShownBySession,
     subagents: Arc<AtomicBool>,
-    /// Whether the client asked for tools without a `permissions`
-    /// rule to run, as in the TUI, instead of asking first.
-    unconfigured_run: AtomicBool,
     /// Whether the client is a kage client, which shows runs it did not
     /// prompt, so an idle session wakes for a background agent's result.
     kage_client: Arc<AtomicBool>,
@@ -705,7 +708,6 @@ impl CliAcpAgent {
             deferred,
             shown,
             subagents,
-            unconfigured_run: AtomicBool::new(false),
             kage_client,
             attempt_output,
             history_window,
@@ -730,16 +732,15 @@ impl CliAcpAgent {
     }
 
     /// The config options a new session opens with: the default model,
-    /// its automatic thinking level and no permission mode.
+    /// its automatic thinking level and the configured permission mode.
     fn default_options(&self) -> Vec<SessionConfigOption> {
         let providers = self.host.providers();
-        let settings = Settings::fresh(&providers.default_model, &providers.registry);
+        let settings = Settings::fresh(&providers);
         config_options(&providers.models, &settings)
     }
 
-    /// What a session of this connection runs with: the host's spec,
-    /// with the permission fallback the client asked for at
-    /// `initialize`, and the settings its `session/new` asked for.
+    /// What a session of this connection runs with: the host's spec and
+    /// the settings its `session/new` asked for.
     /// Agents the session starts inherit its gate.
     fn session_spec(
         &self,
@@ -760,9 +761,6 @@ impl CliAcpAgent {
             &env,
             settings.system_prompt.as_deref(),
         )?;
-        if self.unconfigured_run.load(Ordering::SeqCst) {
-            spec.gate = spec.gate.with_fallback(PermissionAction::Allow);
-        }
         settings.apply(&mut spec);
         Ok((spec, runtime))
     }
@@ -1079,10 +1077,6 @@ impl Agent for CliAcpAgent {
     fn initialize(&self, req: InitializeRequest) -> InitializeResponse {
         self.subagents.store(
             req.client_capabilities.supports_subagents(),
-            Ordering::SeqCst,
-        );
-        self.unconfigured_run.store(
-            req.client_capabilities.unconfigured_tools_run(),
             Ordering::SeqCst,
         );
         self.kage_client.store(

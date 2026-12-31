@@ -156,8 +156,8 @@ instance lock.
 - it gets `--standalone`, or `KAGE_STANDALONE` is set to anything but
   empty, `0`, `false`, `no` or `off`;
 - the user config sets `host.share = false`;
-- it gets `-m`, `--system`, `--system-file` or `--yolo`, which change
-  the engine for one client only;
+- it gets `-m`, `--system`, `--system-file`, `--permission-mode` or
+  `--yolo`, which change the engine for one client only;
 - its environment carries `KAGE_*` variables that change the
   configuration, such as `KAGE_PERMISSIONS__TOOLS__READ__DEFAULT`. A
   host reads its own process environment once at startup, so it could

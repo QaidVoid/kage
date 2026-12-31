@@ -309,7 +309,7 @@ impl super::CliAcpAgent {
         let replay = replay_native(path)?;
         let providers = self.host.providers();
         let usage = held_usage(&replay, &providers.registry);
-        let settings = super::options::Settings::recorded(&replay, &providers.registry);
+        let settings = super::options::Settings::recorded(&replay, &providers);
         let limit = self.history_window.load(Ordering::SeqCst);
         let start = replay.timeline.len() - window(&replay.timeline, limit).0.len();
         let notice = SessionUpdate::Notice(NoticeUpdate {
@@ -933,8 +933,9 @@ impl Followed {
         self.bytes = bytes;
         self.records = timeline.len();
         self.last = timeline.last().cloned();
-        let registry = &host.providers().registry;
-        let settings = super::options::Settings::recorded(&replay, registry);
+        let providers = host.providers();
+        let registry = &providers.registry;
+        let settings = super::options::Settings::recorded(&replay, &providers);
         if settings != self.settings {
             fresh.push(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
                 config_options: config_options(&host.models(), &settings),

@@ -71,7 +71,7 @@ pub struct SessionUsage {
     /// Session permission mode override. `None` hides the pill (the
     /// configured `permissions` rules decide); the renderer draws
     /// `perm:ask` / `perm:deny` for the matching override.
-    pub permission_mode: Option<kage_core::permissions::PermissionAction>,
+    pub permission_mode: Option<kage_core::permissions::PermissionMode>,
     /// Whether the session's swarm mode is on.
     pub swarm: bool,
     /// Whether the session's plan mode is on.

@@ -1567,14 +1567,7 @@ impl ShortcutState {
             }
             "quit" => smudge::commands::close(),
             "cycle-mode" => {
-                let mut store = self.store.borrow_mut();
-                let current = store.permission_mode().unwrap_or_default();
-                let next = store
-                    .active_session()
-                    .and_then(|session| crate::modes::next_mode_value(session, &current));
-                if let Some(next) = next {
-                    store.set_permission(&next);
-                }
+                self.store.borrow_mut().cycle_permission();
             }
             "close" => {
                 self.settings_open.set(false);

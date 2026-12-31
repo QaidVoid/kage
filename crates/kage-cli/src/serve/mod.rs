@@ -161,7 +161,7 @@ pub(crate) fn run(
     kage_core::reaper::start();
     let log: Log = Arc::new(|line| eprintln!("kage serve: {line}"));
     let applied = crate::model_refresh::Applied::now();
-    let host = match Host::start(model, system_role, false) {
+    let host = match Host::start(model, system_role, None) {
         Ok(host) => host,
         Err(e) => {
             eprintln!("kage: serve: {e}");

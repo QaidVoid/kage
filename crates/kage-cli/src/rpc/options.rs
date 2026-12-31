@@ -4,11 +4,12 @@ use kage_acp::acp::{
     SessionConfigCategory, SessionConfigKind, SessionConfigOption, SessionConfigSelectOption,
 };
 use kage_core::ThinkingLevel;
-use kage_core::permissions::PermissionAction;
+use kage_core::permissions::PermissionMode;
 use kage_core::protocol::{CommandKind, SessionState};
 use kage_jsonrpc::RpcError;
 use kage_provider::ProviderRegistry;
 
+use super::host::ProviderSnapshot;
 use crate::engine::{AUTO_THINKING, SessionSpec};
 
 /// How many reported states a catch-up may swallow before the filter
@@ -73,7 +74,6 @@ impl Shown {
 pub(super) struct Changed {
     model: bool,
     thinking: bool,
-    /// The permission mode and plan mode, which are set together.
     mode: bool,
     swarm: bool,
     goal: bool,
@@ -86,9 +86,7 @@ impl Changed {
             match command {
                 CommandKind::SetModel { .. } => self.model = true,
                 CommandKind::SetThinking { .. } => self.thinking = true,
-                CommandKind::SetPermissionMode { .. } | CommandKind::PlanMode { .. } => {
-                    self.mode = true;
-                }
+                CommandKind::SetPermissionMode { .. } => self.mode = true,
                 CommandKind::SwarmMode { .. } => self.swarm = true,
                 CommandKind::SetGoal { .. } => self.goal = true,
                 _ => {}
@@ -101,7 +99,7 @@ impl Changed {
     fn agree(&self, settings: &Settings, requested: &Settings) -> bool {
         (self.model || settings.model == requested.model)
             && (self.thinking || settings.thinking == requested.thinking)
-            && (self.mode || (settings.mode == requested.mode && settings.plan == requested.plan))
+            && (self.mode || settings.mode == requested.mode)
             && (self.swarm || settings.swarm == requested.swarm)
             && (self.goal || settings.goal == requested.goal)
     }
@@ -115,10 +113,7 @@ pub(super) struct Settings {
     pub(super) thinking: Option<ThinkingLevel>,
     /// Levels the model accepts, the other `thinking` choices.
     pub(super) levels: Vec<ThinkingLevel>,
-    pub(super) mode: Option<PermissionAction>,
-    /// Whether the session plans before it changes anything, which
-    /// rides above the permission mode.
-    pub(super) plan: bool,
+    pub(super) mode: PermissionMode,
     /// Whether the session delegates repeated work through `swarm`.
     pub(super) swarm: bool,
     /// The goal the session works toward, if set.
@@ -130,31 +125,37 @@ impl Settings {
         let mut state = SessionState {
             model: spec.model.clone(),
             thinking: spec.cx.thinking_level,
-            permission_mode: spec.gate.mode(),
+            permission_mode: Some(spec.gate.mode()),
             ..SessionState::default()
         };
         crate::engine::fit_to_model(&mut state, registry);
         Self::from(&state)
     }
 
-    /// The settings a new session on `model` opens with.
-    pub(super) fn fresh(model: &str, registry: &ProviderRegistry) -> Self {
+    /// The settings a new session opens with.
+    pub(super) fn fresh(providers: &ProviderSnapshot) -> Self {
         Self::fitted(
             SessionState {
-                model: model.to_owned(),
+                model: providers.default_model.clone(),
+                permission_mode: Some(providers.mode),
                 ..SessionState::default()
             },
-            registry,
+            &providers.registry,
         )
     }
 
     /// The settings the recorded session `replay` ended with: its model,
-    /// thinking level, plan mode and swarm. The permission mode and the
-    /// goal are not recorded, so they show the defaults.
+    /// thinking level, plan mode and swarm. Any other permission mode and
+    /// the goal are not recorded, so they show what a new session has.
     pub(super) fn recorded(
         replay: &kage_session::ReplayResult,
-        registry: &ProviderRegistry,
+        providers: &ProviderSnapshot,
     ) -> Self {
+        let mode = if replay.plan_mode.unwrap_or(false) {
+            PermissionMode::Plan
+        } else {
+            providers.mode
+        };
         Self::fitted(
             SessionState {
                 model: replay.model.clone(),
@@ -162,11 +163,11 @@ impl Settings {
                     .thinking_level
                     .as_deref()
                     .and_then(ThinkingLevel::parse),
-                plan: replay.plan_mode.unwrap_or(false),
+                permission_mode: Some(mode),
                 swarm: replay.swarm_mode.unwrap_or(false),
                 ..SessionState::default()
             },
-            registry,
+            &providers.registry,
         )
     }
 
@@ -238,20 +239,9 @@ impl Settings {
                 Ok(vec![CommandKind::SetThinking { level }])
             }
             "mode" => {
-                let mut commands = Vec::new();
-                if value == PLAN_MODE {
-                    self.plan = true;
-                    commands.push(CommandKind::PlanMode { on: true });
-                    return Ok(commands);
-                }
-                let (_, mode, ..) = MODES.iter().find(|m| m.0 == value).ok_or_else(invalid)?;
-                if self.plan {
-                    self.plan = false;
-                    commands.push(CommandKind::PlanMode { on: false });
-                }
-                self.mode = *mode;
-                commands.push(CommandKind::SetPermissionMode { mode: *mode });
-                Ok(commands)
+                self.mode =
+                    PermissionMode::parse(value).map_err(|error| RpcError::new(-32602, error))?;
+                Ok(vec![CommandKind::SetPermissionMode { mode: self.mode }])
             }
             "swarm" => {
                 let on = match value {
@@ -276,19 +266,6 @@ impl Settings {
             _ => Err(RpcError::new(-32602, format!("unknown config option {id}"))),
         }
     }
-
-    /// The mode id a `current_mode_update` names: `plan` while the
-    /// session plans, else the permission mode's id.
-    pub(super) fn mode_id(&self) -> &'static str {
-        if self.plan {
-            PLAN_MODE
-        } else {
-            MODES
-                .iter()
-                .find(|m| m.1 == self.mode)
-                .map_or("default", |m| m.0)
-        }
-    }
 }
 
 impl From<&SessionState> for Settings {
@@ -297,55 +274,12 @@ impl From<&SessionState> for Settings {
             model: state.model.clone(),
             thinking: state.thinking,
             levels: state.thinking_levels.clone(),
-            mode: state.permission_mode,
-            plan: state.plan,
+            mode: state.permission_mode.unwrap_or_default(),
             swarm: state.swarm,
             goal: state.goal.clone(),
         }
     }
 }
-
-/// A permission mode: its value in the `mode` option, the override it
-/// applies, a label and a description.
-pub(crate) type PermissionMode = (
-    &'static str,
-    Option<PermissionAction>,
-    &'static str,
-    &'static str,
-);
-
-/// The permission modes of the `mode` option, named as `/permission`
-/// names them.
-pub(crate) const MODES: [PermissionMode; 4] = [
-    (
-        "default",
-        None,
-        "Ask When Needed",
-        "Built-in tools run unless a config rule says otherwise; MCP tools ask",
-    ),
-    (
-        "ask",
-        Some(PermissionAction::Ask),
-        "Always Ask",
-        "Every tool call needs your approval first, reads included",
-    ),
-    (
-        "allow",
-        Some(PermissionAction::Allow),
-        "Never Ask",
-        "Everything runs without asking; only configured denies refuse",
-    ),
-    (
-        "deny",
-        Some(PermissionAction::Deny),
-        "Read Only",
-        "Reads, searches and fetches run; edits, commands and agents are refused",
-    ),
-];
-
-/// The id of plan mode in the `mode` option and on
-/// `current_mode_update`.
-pub(crate) const PLAN_MODE: &str = "plan";
 
 /// The id of every mode [`config_options`] offers: each value of a list
 /// of modes, and the option itself for one that switches on and off.
@@ -383,14 +317,8 @@ pub(super) fn config_options(
         .levels
         .iter()
         .map(|level| choice(level.as_str(), level.label(), None));
-    let mode_values = MODES
-        .iter()
-        .map(|(value, _, name, description)| choice(value, name, Some(description)))
-        .chain(std::iter::once(choice(
-            PLAN_MODE,
-            "Plan",
-            Some("Read-only until the agent presents a plan"),
-        )));
+    let mode_values =
+        PermissionMode::ALL.map(|mode| choice(mode.id(), mode.label(), Some(mode.description())));
     vec![
         select(
             "model",
@@ -412,8 +340,8 @@ pub(super) fn config_options(
             "mode",
             "Mode",
             SessionConfigCategory::Mode,
-            settings.mode_id(),
-            mode_values.collect(),
+            settings.mode.id(),
+            mode_values.into(),
         ),
         select(
             "swarm",

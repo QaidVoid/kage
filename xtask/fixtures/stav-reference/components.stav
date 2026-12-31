@@ -35,9 +35,22 @@ type PermissionAction =
     ## It is refused.
     | deny
 
+## How a session treats the calls no rule covers.
+type PermissionMode =
+    ## Reads run, the rest asks.
+    | ask
+    ## Edits inside the project run too.
+    | accept_edits
+    ## Edits are refused and commands ask until a plan is approved.
+    | plan
+    ## What would ask is refused.
+    | dont_ask
+    ## Everything runs.
+    | bypass
+
 ## The permission rules of one tool.
 struct ToolRules {
-    ## What happens when no pattern matches. Unset means `allow`.
+    ## What happens when no pattern matches. Unset leaves it to the permission mode.
     default: Option<PermissionAction>
     ## Glob patterns of calls that run without a prompt.
     allow: List<Str> = []
@@ -47,6 +60,8 @@ struct ToolRules {
 
 ## The rules that judge tool calls.
 struct Permissions {
+    ## The mode new sessions start in. Unset means `accept_edits`.
+    mode: Option<PermissionMode>
     ## Rules by the real name of a tool.
     tools: Map<Str, ToolRules>
     ## What happens to the tools of an MCP server, by server name or `*` for all.
@@ -544,6 +559,7 @@ struct Agent {
 struct Components {
     ## Decides whether a tool call runs, asks the user or is refused.
     host_approval: Permissions as "host:approval" = Permissions {
+        mode = none
         tools = {}
         mcp = {}
         extra_dirs = []
@@ -796,7 +812,7 @@ struct Components {
     command_permission: Command as "command:permission" = Command {
         aliases = ["perm"]
         args = [
-            choice(name = "mode", optional = true, values = ["allow", "ask", "deny", "default"])
+            choice(name = "mode", optional = true, values = ["ask", "accept-edits", "plan", "dont-ask", "bypass"])
         ]
         subcommands = []
     }
@@ -1018,6 +1034,10 @@ struct Components {
     }
     ## Turn plan mode on or off.
     action_TogglePlanMode: Action as "action:TogglePlanMode" = Action { takes_integer = false }
+    ## Move to the next permission mode.
+    action_CyclePermissionMode: Action as "action:CyclePermissionMode" = Action {
+        takes_integer = false
+    }
     ## Toggle focus between the input and the conversation.
     action_CyclePane: Action as "action:CyclePane" = Action { takes_integer = false }
     ## Focus the previous foldable block.
@@ -1105,7 +1125,6 @@ struct Components {
     slot_input_status: Slot as "slot:input_status" = Slot {
         left = [
             segment(name = "permission")
-            segment(name = "plan")
             segment(name = "swarm")
             segment(name = "agents")
             segment(name = "tasks")
@@ -1273,16 +1292,16 @@ struct Components {
             budget = 0
         }
     }
-    ## Applies configured rules and session approvals. Plan mode adds its own limits.
-    mode_default: NoSettings as "mode:default" = NoSettings {}
-    ## Asks before calls not yet approved for the session. Configured denies refuse.
+    ## Reads and searches run; edits, commands and MCP tools ask first
     mode_ask: NoSettings as "mode:ask" = NoSettings {}
-    ## Skips prompts, but configured denies and the limits of plan mode still apply.
-    mode_allow: NoSettings as "mode:allow" = NoSettings {}
-    ## Runs only questions, reads, searches and fetches that no configured rule denies.
-    mode_deny: NoSettings as "mode:deny" = NoSettings {}
-    ## Refuses write tools. Asks before commands, which can change things if approved.
+    ## Edits inside the project run; commands and MCP tools ask first
+    mode_accept_edits: NoSettings as "mode:accept-edits" = NoSettings {}
+    ## Explores and proposes a plan; edits are refused and commands ask first
     mode_plan: NoSettings as "mode:plan" = NoSettings {}
+    ## Refuses whatever would ask first, for scripts and CI
+    mode_dont_ask: NoSettings as "mode:dont-ask" = NoSettings {}
+    ## Everything runs without asking; deny rules still refuse
+    mode_bypass: NoSettings as "mode:bypass" = NoSettings {}
     ## Adds a prompt that asks the model to split work early and delegate it.
     mode_swarm: NoSettings as "mode:swarm" = NoSettings {}
     ## Splits history into turns to summarize and recent ones to keep.

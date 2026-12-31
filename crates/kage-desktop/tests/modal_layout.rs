@@ -340,7 +340,7 @@ fn swarm_actions_fit_when_the_dialog_offers_a_permission_change() {
             "configOptions": [{
                 "id": "mode", "name": "Mode", "category": "mode",
                 "type": "select", "currentValue": "ask",
-                "options": [{"value": "default", "name": "Default"}, {"value": "ask", "name": "Ask"}]
+                "options": [{"value": "ask", "name": "Ask First"}, {"value": "accept-edits", "name": "Accept Edits"}]
             }]
         }}),
     });
@@ -348,7 +348,7 @@ fn swarm_actions_fit_when_the_dialog_offers_a_permission_change() {
     state.swarm_dialog_open.set(true);
     let (mut app, state) = mount(state, 310.0, 350.0, |state| swarm_dialog(state).into_any());
     let cancel = bounds(&app, "Cancel");
-    let with_default = bounds(&app, "Enable with Default");
+    let with_default = bounds(&app, "Enable with Accept Edits");
     let enable = bounds(&app, "Enable swarm");
     for bounds in [cancel, with_default, enable] {
         assert!(

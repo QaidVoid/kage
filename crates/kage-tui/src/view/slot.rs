@@ -7,10 +7,11 @@
 //! `working`, which is a lead-in indicator followed by one space.
 
 use super::*;
+use kage_core::permissions::PermissionMode;
 
 use kage_plugin::{SlotItem, SlotName, SlotSpec};
 
-use super::modeline::{mode_label, spinner_frame};
+use super::modeline::spinner_frame;
 use crate::usage::format_tokens;
 
 /// Styles one slot paints with.
@@ -510,13 +511,8 @@ fn labeled(name: &str, src: &Sources<'_>) -> (&'static str, String, Option<Strin
             None,
         ),
         "permission" => {
-            let text = match src.usage.and_then(|u| u.permission_mode) {
-                Some(mode) => format!("{} mode for this session", mode_label(mode)),
-                None => status
-                    .start
-                    .map(|s| s.permissions.clone())
-                    .unwrap_or_default(),
-            };
+            let mode = src.usage.and_then(permission_label);
+            let text = mode.map_or_else(String::new, |(label, _)| label.to_owned());
             (
                 "permissions",
                 text,
@@ -1067,20 +1063,12 @@ fn push_usage(name: &str, u: &SessionUsage, styles: &Styles, out: &mut Vec<Span<
             ));
         }
         "permission" => {
-            let theme = crate::theme::current();
-            let color = match u.permission_mode {
-                Some(kage_core::permissions::PermissionAction::Allow) => theme.success_fg,
-                Some(kage_core::permissions::PermissionAction::Deny) => theme.tool_error_fg,
-                _ => theme.warning_fg,
-            };
-            let text = match u.permission_mode {
-                Some(mode) => format!("{} mode", mode_label(mode)),
-                None => "ask when needed".to_owned(),
-            };
-            out.push(Span::styled(
-                format!(" {text}"),
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ));
+            if let Some((label, style)) = permission_label(u) {
+                out.push(Span::styled(
+                    format!(" {label}"),
+                    style.add_modifier(Modifier::BOLD),
+                ));
+            }
         }
         "plan" | "swarm" => push_session_mode(name, u, out),
         "tasks" if u.shells > 0 => {
@@ -1097,6 +1085,26 @@ fn push_usage(name: &str, u: &SessionUsage, styles: &Styles, out: &mut Vec<Span<
         }
         _ => {}
     }
+}
+
+/// The name of the session's permission mode and how it is drawn, so that
+/// Bypass stands out. An external agent's session shows the name the
+/// agent gives its mode.
+fn permission_label(u: &SessionUsage) -> Option<(&str, Style)> {
+    let theme = crate::theme::current();
+    let Some(mode) = u.permission_mode else {
+        let current = u.mode_value.as_ref()?;
+        let mode = u.modes.iter().find(|mode| mode.value == *current)?;
+        return Some((&mode.name, Style::default().fg(theme.muted_fg)));
+    };
+    let style = match mode {
+        PermissionMode::Ask => Style::default().fg(theme.muted_fg),
+        PermissionMode::AcceptEdits => Style::default().fg(theme.success_fg),
+        PermissionMode::Plan => theme.group_style("KagePlan"),
+        PermissionMode::DontAsk => Style::default().fg(theme.warning_fg),
+        PermissionMode::Bypass => Style::default().fg(theme.tool_error_fg),
+    };
+    Some((mode.label(), style))
 }
 
 /// The chip of a session mode that is on: `plan` in the plan group,
@@ -1126,7 +1134,7 @@ mod tests {
             input_tokens: 10,
             context_window: 10,
             thinking_level: Some(kage_core::ThinkingLevel::High),
-            permission_mode: Some(kage_core::permissions::PermissionAction::Ask),
+            permission_mode: Some(PermissionMode::Ask),
             swarm: true,
             plan: true,
             shells: 1,
@@ -1234,7 +1242,7 @@ mod tests {
             context_window: 200_000,
             total_cost: 0.02,
             thinking_level: Some(kage_core::ThinkingLevel::High),
-            permission_mode: Some(kage_core::permissions::PermissionAction::Ask),
+            permission_mode: Some(PermissionMode::Ask),
             ..SessionUsage::default()
         };
         let input = InputState::new();
@@ -1246,7 +1254,7 @@ mod tests {
         assert_eq!(painted("context", &estimated, &input), "~12% of 200k");
         assert_eq!(painted("tokens", &usage, &input), "in 12k out 2k $0.02");
         assert_eq!(painted("thinking", &usage, &input), "thinking high");
-        assert_eq!(painted("permission", &usage, &input), " ask mode");
+        assert_eq!(painted("permission", &usage, &input), " Ask First");
         assert_eq!(painted("model", &usage, &input), "fake:m");
         let quiet = SessionUsage {
             model: "fake:m".into(),
@@ -1255,7 +1263,7 @@ mod tests {
         };
         assert_eq!(painted("thinking", &quiet, &input), "");
         assert_eq!(painted("tokens", &quiet, &input), "");
-        assert_eq!(painted("permission", &quiet, &input), " ask when needed");
+        assert_eq!(painted("permission", &quiet, &input), "");
     }
 
     #[test]

@@ -19,7 +19,7 @@ use kage_core::config::{
     SpeechToolConfig, ToolToggle, WebFetchToolConfig, WebSearchConfig,
 };
 use kage_core::keymap::{ACTIONS, ActionDef};
-use kage_core::permissions::{PermissionAction, PermissionsConfig};
+use kage_core::permissions::{PermissionMode, PermissionsConfig};
 use kage_loop::compact::CompactionStage;
 use kage_mcp::McpManager;
 use kage_plugin::slots::{BUILTIN_COMPONENTS, default_spec};
@@ -36,7 +36,7 @@ use super::{
 };
 use crate::auth::AuthStore;
 use crate::providers::{KnownProvider, known_providers};
-use crate::rpc::{MODES, PLAN_MODE, PermissionMode, offered_modes};
+use crate::rpc::offered_modes;
 
 pub(crate) mod reference;
 #[cfg(test)]
@@ -330,17 +330,12 @@ pub(crate) struct HookId(&'static (&'static str, &'static str, &'static str));
 /// ([`kage_core::keymap::Mode`]) are contexts of the editor and not
 /// session modes.
 ///
-/// The three kinds are independent flags. Plan mode rides above the
-/// permission mode, which returns when planning ends, and swarm mode
-/// combines with either.
+/// Swarm mode combines with every permission mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ModeId {
-    /// A permission mode, held as its entry in [`MODES`]. `--yolo`
-    /// opens sessions in the one that allows, so it has no identity of
-    /// its own.
-    Permission(&'static PermissionMode),
-    /// Plan mode.
-    Plan,
+    /// A permission mode. `--yolo` starts sessions in one of them, so it
+    /// has no identity of its own.
+    Permission(PermissionMode),
     /// Swarm mode.
     Swarm,
 }
@@ -349,8 +344,7 @@ impl ModeId {
     /// The id clients know the mode by.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Permission(mode) => mode.0,
-            Self::Plan => PLAN_MODE,
+            Self::Permission(mode) => mode.id(),
             Self::Swarm => "swarm",
         }
     }
@@ -598,30 +592,9 @@ impl Component {
         Some(Self::open(ComponentId::Agent(def), &[], note))
     }
 
-    /// The descriptions in [`MODES`] are short labels for a client's
-    /// picker. These notes also name the limits that outlast a mode.
     fn mode(id: ModeId) -> Self {
         let (requires, note): (&'static [ComponentId], _) = match id {
-            ModeId::Permission((_, None, ..)) => (
-                GATED,
-                "Applies configured rules and session approvals. Plan mode adds its own limits.",
-            ),
-            ModeId::Permission((_, Some(PermissionAction::Ask), ..)) => (
-                GATED,
-                "Asks before calls not yet approved for the session. Configured denies refuse.",
-            ),
-            ModeId::Permission((_, Some(PermissionAction::Allow), ..)) => (
-                GATED,
-                "Skips prompts, but configured denies and the limits of plan mode still apply.",
-            ),
-            ModeId::Permission((_, Some(PermissionAction::Deny), ..)) => (
-                GATED,
-                "Runs only questions, reads, searches and fetches that no configured rule denies.",
-            ),
-            ModeId::Plan => (
-                GATED,
-                "Refuses write tools. Asks before commands, which can change things if approved.",
-            ),
+            ModeId::Permission(mode) => (GATED, mode.description()),
             ModeId::Swarm => (
                 &[],
                 "Adds a prompt that asks the model to split work early and delegate it.",
@@ -709,7 +682,7 @@ impl Component {
 
 const GATED: &[ComponentId] = &[ComponentId::Approval];
 const RECORDED: &[ComponentId] = &[ComponentId::Persistence];
-const PLANNING: &[ComponentId] = &[ComponentId::Mode(ModeId::Plan)];
+const PLANNING: &[ComponentId] = &[ComponentId::Mode(ModeId::Permission(PermissionMode::Plan))];
 const ON_START: &[ComponentId] = &[ComponentId::Slot(SlotName::Start)];
 
 /// The protected services and the built-in tools. Commands come from
@@ -844,6 +817,7 @@ const COMMAND_REQUIRES: Requirements = &[
 const ACTION_REQUIRES: Requirements = &[
     ("OpenSessionPicker", RECORDED),
     ("TogglePlanMode", PLANNING),
+    ("CyclePermissionMode", GATED),
 ];
 
 /// Requirements of status segments. Most paint in any slot.
@@ -938,8 +912,8 @@ pub(crate) struct Catalog {
 impl Catalog {
     /// Every protected service and built-in item.
     pub(crate) fn builtin() -> Self {
-        let modes = MODES.iter().map(ModeId::Permission);
-        let modes = modes.chain([ModeId::Plan, ModeId::Swarm]);
+        let modes = PermissionMode::ALL.into_iter().map(ModeId::Permission);
+        let modes = modes.chain([ModeId::Swarm]);
 
         let mut components = SERVICES_AND_TOOLS.to_vec();
         components.extend(BUILTIN_COMMANDS.iter().map(Component::command));

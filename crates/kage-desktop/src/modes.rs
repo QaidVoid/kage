@@ -1,12 +1,12 @@
 //! The session mode helpers the store and the composer share.
 //!
-//! The mode is one select config option, with plan mode sitting apart
-//! from the permission modes. The store reads it to decide whether
-//! plan mode is on, and Shift+Tab in the composer cycles through the
-//! permission values.
+//! The mode is one select config option. The store reads it to decide
+//! whether plan mode is on, and Shift+Tab in the composer cycles through
+//! its values.
 
 use kage_client::Session;
-use kage_client::wire::{SessionConfigKind, SessionConfigOption, SessionConfigSelectOption};
+use kage_client::wire::{SessionConfigKind, SessionConfigOption};
+use kage_core::permissions::PermissionMode;
 
 /// The select config option `id` of a session, when the agent
 /// advertised it as a select.
@@ -28,45 +28,39 @@ pub(crate) fn active_mode(session: &Session) -> Option<String> {
         .or_else(|| select_option(session, "mode").map(|option| option.current_value.clone()))
 }
 
-/// The value of the mode option that is plan mode rather than a
-/// permission mode.
+/// The value of the mode option that is plan mode.
 pub(crate) const PLAN_MODE: &str = "plan";
 
-/// The permission modes the mode option advertises, in its order: every
-/// value but plan mode, which the toolbar shows as its own chip.
+/// The mode Shift+Tab moves to from `current`. The modes of kage follow
+/// their own cycle, which offers Bypass Permissions only once `bypass`
+/// says it was used. The modes of an external agent follow the order it
+/// lists them in. An option without values cycles nowhere.
 #[must_use]
-pub(crate) fn permission_values(session: &Session) -> Vec<&SessionConfigSelectOption> {
-    select_option(session, "mode")
-        .map(|option| {
-            option
-                .options
-                .iter()
-                .filter(|value| value.value != PLAN_MODE)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The permission mode Shift+Tab cycles to from `current`: the next
-/// advertised one, wrapping around. No option or an empty list cycles
-/// nowhere.
-#[must_use]
-pub(crate) fn next_mode_value(session: &Session, current: &str) -> Option<String> {
-    let values = permission_values(session);
-    if values.is_empty() {
-        return None;
+pub(crate) fn next_mode_value(
+    option: &SessionConfigOption,
+    current: &str,
+    bypass: bool,
+) -> Option<String> {
+    let values = &option.options;
+    let offered = |id: &str| values.iter().any(|value| value.value == id);
+    if let Ok(mode) = PermissionMode::parse(current)
+        && PermissionMode::ALL.iter().all(|mode| offered(mode.id()))
+    {
+        return Some(mode.next(bypass).id().to_owned());
     }
     let index = values
         .iter()
         .position(|value| value.value == current)
         .map_or(0, |index| (index + 1) % values.len());
-    Some(values[index].value.clone())
+    values.get(index).map(|value| value.value.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use kage_client::Session;
     use kage_client::wire::{SessionConfigKind, SessionConfigOption, SessionConfigSelectOption};
+
+    use kage_core::permissions::PermissionMode;
 
     use super::{active_mode, next_mode_value, select_option};
 
@@ -93,43 +87,37 @@ mod tests {
     }
 
     #[test]
-    fn mode_cycles_exactly_the_advertised_values() {
-        let values = ["default", "ask", "allow", "deny", "plan"];
-        let session = mode_session("default", None, &values);
+    fn the_cycle_offers_bypass_once_used_and_never_dont_ask() {
+        let session = mode_session("ask", None, &PermissionMode::ALL.map(PermissionMode::id));
+        let option = select_option(&session, "mode").unwrap();
+        let next = |current, bypass| next_mode_value(option, current, bypass).unwrap();
+        assert_eq!(next("ask", false), "accept-edits");
+        assert_eq!(next("accept-edits", false), "plan");
+        assert_eq!(next("plan", false), "ask");
+        assert_eq!(next("plan", true), "bypass");
+        assert_eq!(next("bypass", true), "ask");
+        assert_eq!(next("dont-ask", true), "ask");
+    }
+
+    #[test]
+    fn an_external_agent_cycles_through_the_modes_it_lists() {
+        let session = mode_session("code", Some("ask"), &["ask", "code", "plan"]);
+        let option = select_option(&session, "mode").unwrap();
+        let next = |current| next_mode_value(option, current, false);
+        assert_eq!(next("code").as_deref(), Some("plan"));
+        assert_eq!(next("plan").as_deref(), Some("ask"));
         assert_eq!(
-            next_mode_value(&session, "default").as_deref(),
+            next("mystery").as_deref(),
             Some("ask"),
-            "the cycle follows the option's order"
+            "an unknown mode starts the cycle"
         );
         assert_eq!(
-            next_mode_value(&session, "deny").as_deref(),
-            Some("default"),
-            "plan mode is not a permission mode"
-        );
-        assert_eq!(
-            next_mode_value(&session, "mystery").as_deref(),
-            Some("default"),
-            "an unknown current starts the cycle"
-        );
-        let session = mode_session("ask", Some("deny"), &values);
-        let bare = Session::new("s1");
-        assert_eq!(
-            next_mode_value(&bare, "default"),
-            None,
-            "no option, no cycle"
-        );
-        let empty = mode_session("default", None, &[]);
-        assert_eq!(
-            next_mode_value(&empty, "default"),
-            None,
-            "no values, no cycle"
-        );
-        assert_eq!(
-            active_mode(&session),
-            Some("deny".to_owned()),
+            active_mode(&session).as_deref(),
+            Some("ask"),
             "the mark wins over the option value"
         );
-        assert!(select_option(&session, "mode").is_some());
-        assert!(select_option(&session, "goal").is_none());
+        let empty = mode_session("ask", None, &[]);
+        let option = select_option(&empty, "mode").unwrap();
+        assert_eq!(next_mode_value(option, "ask", false), None);
     }
 }

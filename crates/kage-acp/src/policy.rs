@@ -176,8 +176,9 @@ impl Subject {
 
     /// Whether the user's rules deny kage's own tools the same thing.
     fn denied_by(&self, own: &PermissionsConfig, kind: ToolKind) -> bool {
-        let denies =
-            |tool: &str, input: Value| own.check_input(tool, &input) == PermissionAction::Deny;
+        let denies = |tool: &str, input: Value| {
+            own.check_input(tool, &input) == Some(PermissionAction::Deny)
+        };
         match self {
             Self::Command(text) => denies("shell", json!({ "command": text })),
             Self::Address(text) => denies("web_fetch", json!({ "url": text })),

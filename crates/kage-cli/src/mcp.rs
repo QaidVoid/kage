@@ -116,6 +116,8 @@ fn serve_registry(
 
 /// The serve gate's answer for one call: `permissions.tools.<name>`
 /// decides, and `ask` is refused since `kage mcp serve` cannot prompt.
+/// Permission modes do not apply: the user names the served tools with
+/// `--tools`, and the client that calls them asks for its own approval.
 /// So is a `write` or `edit` outside `workdir`, which asks in a session,
 /// unless the tool's entry writes out `default = "allow"`.
 fn serve_verdict(
@@ -124,7 +126,8 @@ fn serve_verdict(
     name: &str,
     input: &serde_json::Value,
 ) -> Option<String> {
-    match permissions.check_input(name, input) {
+    let action = permissions.check_input(name, input);
+    match action.unwrap_or(PermissionAction::Allow) {
         PermissionAction::Allow
             if !permissions.allows_by_default(name)
                 && crate::permissions::writes_outside(

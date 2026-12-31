@@ -21,9 +21,10 @@ use kage_client::{
     Change, Client, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
     TranscriptItem,
 };
+use kage_core::permissions::PermissionMode;
 
 use crate::gate::{self, Report};
-use crate::modes::{PLAN_MODE, active_mode};
+use crate::modes::{PLAN_MODE, active_mode, next_mode_value};
 use crate::package_dialog::PackageDialog;
 use crate::prefs::{HostPrefs, Prefs, PrefsChange};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -244,6 +245,8 @@ pub struct Store {
     /// Plan mode chosen on the welcome pane. It is held apart from the
     /// permission mode, which plan mode returns to.
     held_plan: bool,
+    /// Whether Bypass Permissions was in use, which adds it to the cycle.
+    bypass_used: bool,
     /// The main session the welcome template last came from, whose
     /// commands the welcome slash menu offers.
     template_session: Option<String>,
@@ -386,6 +389,7 @@ impl Store {
             returned_prompt: None,
             held_options: Vec::new(),
             held_plan: false,
+            bypass_used: false,
             template_session: None,
             permissions: HashMap::new(),
             prefs: Prefs::default(),
@@ -1472,13 +1476,10 @@ impl Store {
         self.client.initialize(
             kage_client::wire::ClientCapabilities {
                 subagents: Some(serde_json::json!({})),
-                // The app runs routine work like the TUI: tools without
-                // a rule run, and configured asks and MCP tools ask.
                 meta: Some(kage_client::wire::ClientMeta {
                     kage: Some(kage_client::wire::KageClientCapabilities {
                         services: None,
                         display: None,
-                        unconfigured_tools: Some(kage_client::wire::UnconfiguredTools::Allow),
                         plugin_host: false,
                         attempt_output: true,
                         history_window: Some(HISTORY_WINDOW),
@@ -2201,7 +2202,7 @@ impl Store {
                     .permissions
                     .get(id)
                     .cloned()
-                    .unwrap_or_else(|| "default".to_owned());
+                    .unwrap_or_else(|| PermissionMode::default().id().to_owned());
             }
         }
         self.template_session = Some(id.to_owned());
@@ -2617,12 +2618,25 @@ impl Store {
             .is_some_and(|option| option.current_value == "on")
     }
 
-    /// The permission mode of the active session: its mode, or under
-    /// plan mode the mode plan mode will return to.
+    /// The permission mode of the active session, or the one the welcome
+    /// screen holds for the next session.
     #[must_use]
     pub fn permission_mode(&self) -> Option<String> {
-        let Some(session) = self.active_session() else {
-            return self
+        if self.plan_on() {
+            return Some(PLAN_MODE.to_owned());
+        }
+        match self.active_session() {
+            Some(session) => active_mode(session),
+            None => self.mode_under_plan(),
+        }
+    }
+
+    /// The mode plan mode returns to: the last other mode of the active
+    /// session, or the one the welcome screen holds.
+    fn mode_under_plan(&self) -> Option<String> {
+        match &self.active {
+            Some(id) => self.permissions.get(id).cloned(),
+            None => self
                 .held_options
                 .iter()
                 .find(|(option, _)| option == "mode")
@@ -2630,33 +2644,30 @@ impl Store {
                 .or_else(|| {
                     self.composer_option("mode")
                         .map(|option| option.current_value)
-                });
-        };
-        let mode = active_mode(session)?;
-        if mode != PLAN_MODE {
-            return Some(mode);
+                }),
         }
-        Some(
-            self.permissions
-                .get(&session.id)
-                .cloned()
-                .unwrap_or_else(|| "default".to_owned()),
-        )
     }
 
-    /// Sets the permission mode of the active session. Under plan mode
-    /// the choice waits for plan mode to end, as the engine keeps one
-    /// mode on the wire.
+    /// Sets the permission mode of the active session, or of the session
+    /// the welcome prompt opens.
     pub fn set_permission(&mut self, value: &str) -> bool {
-        let Some(id) = self.active.clone() else {
+        self.bypass_used |= value == PermissionMode::Bypass.id();
+        if self.active.is_none() {
+            self.held_plan = false;
             self.hold_option("mode", value);
-            return true;
-        };
-        if self.plan_on() {
-            self.permissions.insert(id, value.to_owned());
             return true;
         }
         self.set_option("mode", value)
+    }
+
+    /// Moves to the next permission mode of the cycle.
+    pub fn cycle_permission(&mut self) -> bool {
+        let current = self.permission_mode().unwrap_or_default();
+        self.bypass_used |= current == PermissionMode::Bypass.id();
+        let next = self
+            .composer_option("mode")
+            .and_then(|option| next_mode_value(&option, &current, self.bypass_used));
+        next.is_some_and(|next| self.set_permission(&next))
     }
 
     /// Turns plan mode on for the active session.
@@ -2681,8 +2692,8 @@ impl Store {
             return true;
         }
         let mode = self
-            .permission_mode()
-            .unwrap_or_else(|| "default".to_owned());
+            .mode_under_plan()
+            .unwrap_or_else(|| PermissionMode::default().id().to_owned());
         self.set_option("mode", &mode)
     }
 
@@ -2793,7 +2804,6 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::{Command, Store};
-    use crate::modes::next_mode_value;
     use crate::prefs::{Prefs, PrefsChange};
     use crate::transport::State;
     use kage_client::wire::NoticeTone;
@@ -3132,7 +3142,7 @@ mod tests {
 
         assert_eq!(store.active_external_agent(), Some("claude"));
         store.take_notes();
-        assert!(!store.set_option("mode", "default"));
+        assert!(!store.set_option("mode", "accept-edits"));
         assert!(!store.fork(None));
         assert!(!store.compact());
         assert!(!store.export());
@@ -3790,13 +3800,13 @@ mod tests {
                     "sessionUpdate": "config_option_update",
                     "configOptions": [{
                         "id": "mode", "name": "Mode", "category": "mode",
-                        "type": "select", "currentValue": "default",
+                        "type": "select", "currentValue": "accept-edits",
                         "options": [
-                            {"value": "default", "name": "Default"},
-                            {"value": "ask", "name": "Ask"},
-                            {"value": "allow", "name": "Allow"},
-                            {"value": "deny", "name": "Deny"},
-                            {"value": "plan", "name": "Plan"}
+                            {"value": "ask", "name": "Ask First"},
+                            {"value": "accept-edits", "name": "Accept Edits"},
+                            {"value": "plan", "name": "Plan"},
+                            {"value": "dont-ask", "name": "Don't Ask"},
+                            {"value": "bypass", "name": "Bypass Permissions"}
                         ]
                     }]
                 },
@@ -3818,33 +3828,22 @@ mod tests {
                 })
                 .collect()
         };
-        // Shift+Tab walks the permission modes; plan mode is its own chip.
-        for expected in ["ask", "allow", "deny", "default", "ask"] {
-            let current = store.permission_mode().unwrap();
-            let next = next_mode_value(store.active_session().unwrap(), &current);
-            assert_eq!(next.as_deref(), Some(expected));
-            assert!(store.set_permission(expected));
+        for expected in ["plan", "ask", "accept-edits"] {
+            assert!(store.cycle_permission());
             assert_eq!(sent_mode(&mut store), [expected], "one frame per step");
         }
-
+        assert!(store.set_permission("bypass"));
         assert!(store.enter_plan());
-        assert_eq!(sent_mode(&mut store), ["plan"]);
-        assert!(store.plan_on());
-        assert_eq!(
-            store.permission_mode().as_deref(),
-            Some("ask"),
-            "kept under plan"
-        );
-        assert!(store.set_permission("allow"));
-        assert!(
-            sent_mode(&mut store).is_empty(),
-            "a choice under plan waits"
-        );
+        assert_eq!(sent_mode(&mut store), ["bypass", "plan"]);
+        assert_eq!(store.permission_mode().as_deref(), Some("plan"));
         assert!(store.exit_plan());
+        assert_eq!(sent_mode(&mut store), ["bypass"], "back to the mode before");
+        assert!(store.enter_plan());
+        assert!(store.cycle_permission());
         assert_eq!(
             sent_mode(&mut store),
-            ["allow"],
-            "plan ends on the waiting choice"
+            ["plan", "bypass"],
+            "bypass joins the cycle once it was used"
         );
     }
 
@@ -3931,7 +3930,6 @@ mod tests {
         assert_eq!(
             params["clientCapabilities"]["_meta"]["kage"],
             serde_json::json!({
-                "unconfiguredTools": "allow",
                 "attemptOutput": true,
                 "historyWindow": super::HISTORY_WINDOW,
             })
@@ -4968,10 +4966,10 @@ mod tests {
         store.set_permission("accept-edits");
         assert!(store.enter_plan());
         assert!(store.plan_on());
-        assert_eq!(store.permission_mode().as_deref(), Some("accept-edits"));
+        assert_eq!(store.permission_mode().as_deref(), Some("plan"));
         assert_eq!(store.held_options, [("mode".into(), "accept-edits".into())]);
         assert!(store.exit_plan());
-        assert!(!store.plan_on());
+        assert_eq!(store.permission_mode().as_deref(), Some("accept-edits"));
         store.enter_plan();
 
         store.new_session();
@@ -4981,9 +4979,9 @@ mod tests {
             result: serde_json::json!({
                 "sessionId": "s1",
                 "configOptions": [
-                    {"id": "mode", "name": "Mode", "type": "select", "currentValue": "default",
-                     "options": [{"value": "default", "name": "Default"},
-                                 {"value": "accept-edits", "name": "Accept edits"},
+                    {"id": "mode", "name": "Mode", "type": "select", "currentValue": "ask",
+                     "options": [{"value": "ask", "name": "Ask First"},
+                                 {"value": "accept-edits", "name": "Accept Edits"},
                                  {"value": "plan", "name": "Plan"}]},
                 ],
             }),

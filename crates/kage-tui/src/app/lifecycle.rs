@@ -424,12 +424,12 @@ impl App {
         let start_keys = self.start_keys();
         let agents_listed = self.ivy_surface == Some(IvySurface::Agents) && self.ivy_open();
         let agents_key = self.key_label("OpenAgents").filter(|_| !agents_listed);
-        let plan_placeholder = self
-            .plan_mode()
-            .then(|| match self.key_label("TogglePlanMode") {
-                Some(key) => format!("Describe what to plan ({key} leaves plan mode)"),
-                None => "Describe what to plan".to_owned(),
-            });
+        let plan_placeholder =
+            self.plan_mode()
+                .then(|| match self.key_label("CyclePermissionMode") {
+                    Some(key) => format!("Describe what to plan ({key} leaves plan mode)"),
+                    None => "Describe what to plan".to_owned(),
+                });
         self.refresh_agents_list();
         self.refresh_usage_list();
         if self.todo_list_overlay.is_some() {

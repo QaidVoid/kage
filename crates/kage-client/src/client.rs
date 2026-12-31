@@ -3428,7 +3428,7 @@ mod tests {
         let mut client = Client::new();
         let meta = NewSessionMeta {
             kage: Some(kage_acp_wire::NewSessionKage {
-                yolo: true,
+                permission_mode: Some("bypass".to_owned()),
                 ..kage_acp_wire::NewSessionKage::default()
             }),
         };
@@ -3441,7 +3441,7 @@ mod tests {
                 "sessionId": "s1",
                 "cwd": "/project",
                 "mcpServers": [],
-                "_meta": { "kage": { "yolo": true } },
+                "_meta": { "kage": { "permissionMode": "bypass" } },
             })
         );
         // A load without a meta sends none, so agents that do not

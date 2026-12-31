@@ -52,8 +52,7 @@ The empty prompt shows `Ask kage anything`. The left side of the
 footer below the box always says what the next keys do, such as
 `? for shortcuts` and `/ for commands` on an idle, empty prompt.
 While a picker, dialog or popup is open, it shows that layer's
-keys instead. The right side shows the model, the permission mode when
-you changed it for the session, the context use, the tokens and the
+keys instead. The right side shows the context use, the tokens and the
 cost. These prefixes work on an empty prompt:
 
 - `/` runs a command instead of sending a prompt: `/swarm on`,
@@ -84,9 +83,11 @@ kills (`ctrl+u` to the line start, `ctrl+k` to the line end, `ctrl+w`
 for the previous word). `ctrl+g` opens the whole draft in an external
 editor (`$VISUAL` or `$EDITOR`) for longer prompts.
 `alt+t` cycles through the thinking levels the model accepts, and
-`shift+tab` toggles [plan mode](/guide/plan-mode) (terminals that do
-not send `shift+tab` can use `/plan`): the agent investigates and
-presents a plan, and nothing changes until you approve it.
+`shift+tab` steps through the [permission modes](/guide/permissions):
+Ask First, Accept Edits and Plan. In [plan mode](/guide/plan-mode) the
+agent investigates and presents a plan, and nothing changes until you
+approve it. Terminals that do not send `shift+tab` can use
+`/permission`.
 
 Prefer vim? Set `editor = "vim"` under `ui` in kage.config.stav (or
 toggle it in `/settings`) to get normal/insert/visual modes with
@@ -155,9 +156,9 @@ how to write your own.
 
 ## approving tool calls
 
-By default built-in tools run without asking. When a call needs your
-approval (MCP tools, `/permission ask`, or an `ask` rule), a panel
-replaces the input box:
+By default kage reads, searches and edits files in your project on its
+own, and asks before it runs a command or an MCP tool. When a call needs
+your approval, a panel replaces the input box:
 
 ```text
 ╭─── ▐▌ ▐▌  Run this command? ──────────────────────────────────╮
@@ -165,7 +166,7 @@ replaces the input box:
 │                                                               │
 │ › y  Yes                                                      │
 │   s  Yes, and allow shell for the rest of this session        │
-│   a  Yes, and always allow shell  saved to kage.config.stav   │
+│   a  Yes, and always allow shell  saved for later sessions    │
 │   n  No                                                       │
 │   t  No, and tell kage what to do instead                     │
 ╰───────────────────────────────────────────────────────────────╯
@@ -205,7 +206,7 @@ or ending a run moves nothing. One footer row sits below the box.
 | header, right | the match count while a search is active, such as `match 2/5` |
 | upper edge, left | the eyes of the kage cat, which look around while a run is in flight. Then `NORMAL`, `INSERT` or `VISUAL` in vim mode, or `shell` while shell mode is armed. Then what the run is doing and for how long, such as `Running cargo test (14s, esc to interrupt)` |
 | upper edge, right | the answer to what you just did, for five seconds |
-| lower edge, left | the permission mode, `plan` and `swarm` while those modes are on, the live agents, such as `3 agents (2 bg)`, and the `!` commands still running, such as `1 shell` |
+| lower edge, left | the permission mode, `swarm` while that mode is on, the live agents, such as `3 agents (2 bg)`, and the `!` commands still running, such as `1 shell` |
 | lower edge, middle | a meter that fills as the context window does |
 | lower edge, right | the thinking level the next run sends, hidden when off, the active model, and how much of the context window is in use, such as `12% of 200k`. While a long draft scrolls, the count of hidden lines |
 | footer, left | what the next keys do, such as `? for shortcuts` or the keys of an open picker |

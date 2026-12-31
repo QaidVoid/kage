@@ -74,9 +74,9 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
     EmbeddedDefault {
         mode: Mode::Global,
         lhs: "<S-Tab>",
-        action: "TogglePlanMode",
+        action: "CyclePermissionMode",
         count: None,
-        desc: "toggle plan mode",
+        desc: "next permission mode",
         group: "general",
     },
     EmbeddedDefault {

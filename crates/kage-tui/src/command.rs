@@ -452,7 +452,7 @@ pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
         category: CommandCategory::Both,
         args: &[ArgSpec::Choice {
             name: "mode",
-            values: &["allow", "ask", "deny", "default"],
+            values: &["ask", "accept-edits", "plan", "dont-ask", "bypass"],
             optional: true,
         }],
         subcommands: &[],

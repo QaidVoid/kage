@@ -242,6 +242,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("shell", "program")
         | ("sessions", "group" | "title_instructions")
         | ("host", "bind")
+        | ("permissions", "mode")
         | ("desktop", "theme" | "channel")
         | ("strings", _)
         | ("rule", "default")

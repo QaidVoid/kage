@@ -51,13 +51,12 @@ entries.
 
 Some categories have a neighbor that is easy to confuse with them.
 
-- **Modes.** The permission modes, plan mode and swarm mode are session
-  modes. Plan mode rides above the permission mode, and swarm mode is
-  switched separately from both. Plan mode refuses write tools and asks
-  before each command, even in the `allow` permission mode. An approved
-  command can still change things while plan mode is on. Swarm mode only
+- **Modes.** The permission modes and swarm mode are session modes, and
+  swarm mode is switched separately. Plan is a permission mode that
+  refuses write tools and asks before each command. An approved
+  command can still change things while it is on. Swarm mode only
   adds a prompt for the model, so it does not require the `swarm` tool.
-  `--yolo` opens a session in the `allow` permission mode, so it has no
+  `--yolo` opens a session in the `bypass` permission mode, so it has no
   entry of its own. The normal, buffer, insert, visual and global modes
   of the keymap select key mappings and are not session modes.
 - **Compaction stages.** A pass splits history, serializes the older

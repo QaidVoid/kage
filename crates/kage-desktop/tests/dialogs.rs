@@ -8,7 +8,7 @@ use kage_client::wire::{
 use kage_client::{ToolCallItem, TranscriptItem};
 use kage_desktop::store::Store;
 use kage_desktop::ui::composer::{
-    COMPACT_CELL, COMPACT_LABEL, COMPACT_NOTE, GAUGE_CELLS, PLAN_CHIP, SWARM_CHIP, compact_visible,
+    COMPACT_CELL, COMPACT_LABEL, COMPACT_NOTE, GAUGE_CELLS, SWARM_CHIP, compact_visible,
     compacts_soon, cost_gauge_label, fill_fraction, fill_percent, gauge_cells, gauge_stats, tokens,
 };
 use kage_desktop::ui::dialogs::{
@@ -312,7 +312,6 @@ fn tokens_use_short_units_only_above_a_thousand() {
 
 #[test]
 fn chip_and_action_labels_are_the_source_words() {
-    assert_eq!(PLAN_CHIP, "Plan");
     assert_eq!(SWARM_CHIP, "Swarm");
     assert_eq!(
         user_action_labels(),

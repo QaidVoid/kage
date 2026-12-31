@@ -11,8 +11,7 @@ use kage_client::wire::{
     ContentBlock, DiffContent, MessageChunk, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use kage_desktop::ui::composer::{
-    COMPOSER_HINT, COMPOSER_PLACEHOLDER, cost_gauge_label, mode_dropdown_label, model_name_label,
-    progress_chip_text,
+    COMPOSER_HINT, COMPOSER_PLACEHOLDER, cost_gauge_label, model_name_label, progress_chip_text,
 };
 use kage_desktop::ui::transcript::{
     Meta, USER_BUBBLE_BACKGROUND, meta_chips, thinking_label, tool_card_title, user_bubble_align,
@@ -180,9 +179,6 @@ fn composer_placeholder_matches_the_reference() {
 
 #[test]
 fn model_and_cost_labels_follow_the_store() {
-    assert_eq!(mode_dropdown_label(None), "Default");
-    assert_eq!(mode_dropdown_label(Some("GLM 4.7")), "GLM 4.7");
-    assert_eq!(mode_dropdown_label(Some("  ")), "Default");
     assert_eq!(model_name_label(None), "");
     assert_eq!(model_name_label(Some("GLM 4.7")), "GLM 4.7");
     assert_eq!(cost_gauge_label(0.06), "6%");

@@ -10,6 +10,7 @@
 use std::rc::Rc;
 
 use kage_client::{TranscriptItem, unquote_and_trim};
+use kage_core::permissions::PermissionMode;
 use smudge::core::geometry::Corners;
 use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::core::style::Edges;
@@ -30,10 +31,10 @@ use crate::package_dialog::{DialogBody, PackageDialog};
 pub const GOAL_W: f32 = 480.0;
 /// The swarm confirmation's card width.
 pub const SWARM_W: f32 = 460.0;
-/// The permission mode that asks before every tool call.
-pub const ASK_MODE: &str = "ask";
+/// The permission mode that asks before every edit.
+pub const ASK_MODE: PermissionMode = PermissionMode::Ask;
 /// The permission mode the swarm dialog suggests instead of ask.
-pub const DEFAULT_MODE: &str = "default";
+pub const DEFAULT_MODE: PermissionMode = PermissionMode::AcceptEdits;
 
 /// The rewind confirmation's card width.
 pub const REWIND_W: f32 = 560.0;
@@ -423,27 +424,7 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
         // In ask mode every worker edit would stop for approval, so the
         // dialog says so and offers to relax the mode first.
         let data = store.borrow();
-        let asks_always = data.permission_mode().as_deref() == Some(ASK_MODE);
-        let default_name = data
-            .composer_option("mode")
-            .and_then(|option| {
-                option
-                    .options
-                    .iter()
-                    .find(|choice| choice.value == DEFAULT_MODE)
-                    .map(|choice| choice.name.clone())
-            })
-            .unwrap_or_else(|| DEFAULT_MODE.to_owned());
-        let ask_name = data
-            .composer_option("mode")
-            .and_then(|option| {
-                option
-                    .options
-                    .iter()
-                    .find(|choice| choice.value == ASK_MODE)
-                    .map(|choice| choice.name.clone())
-            })
-            .unwrap_or_else(|| ASK_MODE.to_owned());
+        let asks_edits = data.permission_mode().as_deref() == Some(ASK_MODE.id());
         drop(data);
 
         let mut body = card(
@@ -457,10 +438,12 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
             )
             .text_size(13.0),
         );
-        if asks_always {
+        if asks_edits {
             body = body.child(
                 label(format!(
-                    "You are in {ask_name}. Every worker edit would stop for approval, so swarms work best with {default_name}."
+                    "You are in {}. Every worker edit would stop for approval, so swarms work best with {}.",
+                    ASK_MODE.label(),
+                    DEFAULT_MODE.label()
                 ))
                 .text_size(13.0)
                 .text_color(KAGE_MUTED)
@@ -490,20 +473,22 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
                     let close = close.clone();
                     move || close.set(false)
                 }))
-                .child(show(move || asks_always, {
+                .child(show(move || asks_edits, {
                     let close = close.clone();
                     let store = Rc::clone(&store);
-                    let name = default_name.clone();
                     move || {
                         let close = close.clone();
                         let store = Rc::clone(&store);
-                        let name = name.clone();
-                        foot_button(format!("Enable with {name}"), false, move || {
-                            let mut data = store.borrow_mut();
-                            data.set_permission(DEFAULT_MODE);
-                            data.set_option("swarm", "on");
-                            close.set(false);
-                        })
+                        foot_button(
+                            format!("Enable with {}", DEFAULT_MODE.label()),
+                            false,
+                            move || {
+                                let mut data = store.borrow_mut();
+                                data.set_permission(DEFAULT_MODE.id());
+                                data.set_option("swarm", "on");
+                                close.set(false);
+                            },
+                        )
                         .max_width(pct(100.0))
                     }
                 }))

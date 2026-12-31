@@ -4,7 +4,7 @@
 .SH NAME
 kage \- A fast, hackable coding agent for your terminal, editor and browser
 .SH SYNOPSIS
-\fBkage\fR [\fB\-p\fR|\fB\-\-print\fR] [\fB\-m\fR|\fB\-\-model\fR] [\fB\-\-system\fR] [\fB\-\-no\-session\fR] [\fB\-\-yolo\fR] [\fB\-\-standalone\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+\fBkage\fR [\fB\-p\fR|\fB\-\-print\fR] [\fB\-m\fR|\fB\-\-model\fR] [\fB\-\-system\fR] [\fB\-\-no\-session\fR] [\fB\-\-permission\-mode\fR] [\fB\-\-yolo\fR] [\fB\-\-standalone\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
 .SH DESCRIPTION
 With no command and no \fB\-p\fR, kage opens its interactive TUI in the current directory. Type a prompt and press enter to send it. On an empty prompt, \fB?\fR shows the keys and a prompt starting with \fB/\fR runs a command. \fBctrl+q\fR quits.
 .PP
@@ -23,8 +23,11 @@ System prompt to prepend
 \fB\-\-no\-session\fR
 Disable session recording. By default every run writes a JSONL session file under `$XDG_DATA_HOME/kage/sessions/`, in a directory for its project: `<project>/<session\-id>.jsonl`
 .TP
+\fB\-\-permission\-mode\fR \fI<MODE>\fR
+Permission mode the session starts in: `ask`, `accept\-edits`, `plan`, `dont\-ask` or `bypass`. Without it, `permissions.mode` in the config decides, else `accept\-edits`
+.TP
 \fB\-\-yolo\fR
-Start the session in allow mode: every tool call runs without asking, MCP servers included. A configured deny still denies. Same effect as `/permission allow`, applied at startup
+Short for `\-\-permission\-mode bypass`: every tool call runs without asking, MCP servers included. A deny rule still refuses
 .TP
 \fB\-\-standalone\fR
 Run a private host inside this process instead of sharing the per\-user host. A private host also runs when `host.share = false`, or where the shared host cannot run on this platform
@@ -135,11 +138,14 @@ System\-prompt role override forwarded to the agent loop
 \fB\-\-system\-file\fR\fI <PATH>\fR
 A file whose contents are appended to the system prompt
 .TP
+\fB\-\-permission\-mode\fR\fI <MODE>\fR
+Permission mode every session starts in: `ask`, `accept\-edits`, `plan`, `dont\-ask` or `bypass`. A client may still change it
+.TP
 \fB\-\-yolo\fR
-Start every session in allow mode: every tool call runs without asking, MCP servers included. A configured deny still denies, and a client may still change the mode
+Short for `\-\-permission\-mode bypass`: every tool call runs without asking, MCP servers included. A deny rule still refuses
 .TP
 \fB\-\-standalone\fR
-Run a private engine instead of sharing the per\-user host. Implied by `\-m`, `\-\-system`, `\-\-system\-file` and `\-\-yolo`, which configure an engine, and by `KAGE_STANDALONE=1`
+Run a private engine instead of sharing the per\-user host. Implied by `\-m`, `\-\-system`, `\-\-system\-file`, `\-\-permission\-mode` and `\-\-yolo`, which configure an engine, and by `KAGE_STANDALONE=1`
 .TP
 \fBkage serve\fR
 Serve the Agent Client Protocol over WebSocket so remote editors and ACP clients can drive kage over the network. One endpoint (`/acp`) behind a bearer token; every connection shares one engine. The same listener serves the web client bundle at `/`, so a browser needs only the page URL and the token. The startup output names the private `connect.txt` file that holds the connect URL; the token is never logged

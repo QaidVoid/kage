@@ -32,11 +32,13 @@ fn conversation(prefs: Prefs) -> (App, Rc<AppState>) {
             "sessionId": "test",
             "configOptions": [
                 {
-                    "id": "mode", "name": "Mode", "type": "select", "currentValue": "default",
+                    "id": "mode", "name": "Mode", "type": "select", "currentValue": "accept-edits",
                     "options": [
-                        {"value": "default", "name": "Default"},
-                        {"value": "ask", "name": "Ask"},
-                        {"value": "allow", "name": "Allow all"}
+                        {"value": "ask", "name": "Ask First"},
+                        {"value": "accept-edits", "name": "Accept Edits"},
+                        {"value": "plan", "name": "Plan"},
+                        {"value": "dont-ask", "name": "Don't Ask"},
+                        {"value": "bypass", "name": "Bypass Permissions"}
                     ]
                 },
                 {
@@ -145,7 +147,7 @@ fn shift_tab_cycles_mode_without_leaving_the_composer() {
     assert!(
         frames.iter().any(
             |frame| matches!(frame, Frame::Request { method, params, .. }
-        if method == "session/set_config_option" && params["value"] == "ask")
+        if method == "session/set_config_option" && params["value"] == "plan")
         ),
         "{frames:?}"
     );

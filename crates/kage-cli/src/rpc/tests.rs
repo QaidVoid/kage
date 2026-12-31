@@ -14,7 +14,9 @@ use kage_client::wire::{READ_ONLY_NOTICE_KIND, RELEASED_NOTICE_KIND};
 use kage_core::agents::AgentDefs;
 use kage_core::config::McpServer as McpSpec;
 use kage_core::environment::Environment;
-use kage_core::permissions::{PermissionAction, PermissionsConfig, ToolPermissionRules};
+use kage_core::permissions::{
+    PermissionAction, PermissionMode, PermissionsConfig, ToolPermissionRules,
+};
 use kage_core::protocol::{HostEvent, McpServerInfo, McpServerStatus, Usage};
 use kage_core::{
     Content, LoopEvent, MediaSource, Message, MessageId, Modalities, Modality, Role, ThinkingLevel,
@@ -359,7 +361,6 @@ fn serve_on_titled(
         sessions.to_path_buf(),
         mcp,
         agents,
-        PermissionAction::Allow,
         titled,
     );
     serve_on_host(mock, host, SessionId::new(), sessions, record)
@@ -437,15 +438,7 @@ fn test_host(
     mcp: bool,
     titled: bool,
 ) -> Arc<Host> {
-    test_host_agents(
-        provider,
-        workdir,
-        sessions,
-        mcp,
-        default_agents(),
-        PermissionAction::Allow,
-        titled,
-    )
+    test_host_agents(provider, workdir, sessions, mcp, default_agents(), titled)
 }
 
 /// The agent setup every non-swarm test runs with.
@@ -473,23 +466,18 @@ fn test_host_agents(
     sessions: PathBuf,
     mcp: bool,
     agents: AgentSetup,
-    fallback: PermissionAction,
     titled: bool,
 ) -> Arc<Host> {
-    test_host_with_plugins(
-        provider, workdir, sessions, mcp, agents, fallback, None, titled,
-    )
+    test_host_with_plugins(provider, workdir, sessions, mcp, agents, None, titled)
 }
 
 /// [`test_host_agents`] whose sessions run with `plugins`.
-#[expect(clippy::too_many_arguments, reason = "a flat test fixture")]
 fn test_host_with_plugins(
     provider: Arc<dyn kage_provider::Provider>,
     workdir: PathBuf,
     sessions: PathBuf,
     mcp: bool,
     agents: AgentSetup,
-    fallback: PermissionAction,
     plugins: Option<Arc<dyn kage_plugin::session_plugins::SessionPlugins>>,
     titled: bool,
 ) -> Arc<Host> {
@@ -506,6 +494,13 @@ fn test_host_with_plugins(
             let agents = Arc::clone(&agents);
             let mut rules = PermissionsConfig::default();
             rules.tools.insert(
+                "shell".into(),
+                ToolPermissionRules {
+                    default: Some(PermissionAction::Allow),
+                    ..ToolPermissionRules::default()
+                },
+            );
+            rules.tools.insert(
                 "ls".into(),
                 ToolPermissionRules {
                     default: Some(PermissionAction::Ask),
@@ -516,9 +511,8 @@ fn test_host_with_plugins(
             let mut tools = builtin_registry();
             let mcp = mcp_manager(&mut tools, servers, mcp);
             let names = mcp.iter().flat_map(kage_mcp::McpManager::server_names);
-            let gate = PermissionGate::new(rules)
-                .with_fallback(fallback)
-                .with_mcp_servers(names.map(str::to_owned).collect());
+            let gate =
+                PermissionGate::new(rules).with_mcp_servers(names.map(str::to_owned).collect());
             Ok((
                 SessionSpec {
                     checkpoints: None,
@@ -749,72 +743,6 @@ fn agent_asks_and_progress_reach_the_root_session() {
     );
     assert!(contents_of(&updates, "call_child").is_empty());
     assert!(progress[4].contains("child done"), "{progress:?}");
-}
-
-/// A client that asks for the TUI's rules runs tools that have no rule
-/// without a round-trip, and its agents inherit that; a client that
-/// does not ask gets the editor default and is asked.
-#[test]
-fn a_client_asking_for_tui_rules_runs_unconfigured_tools() {
-    for tui_rules in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().display().to_string();
-        let mock = MockProvider::sequence(vec![
-            tool_turn(
-                "call_find",
-                "find",
-                serde_json::json!({ "pattern": "*.rs", "path": path }),
-            ),
-            text_turn("done"),
-            text_turn("title"),
-        ]);
-        let provider = Listed {
-            mock: mock.clone(),
-            input: Modalities::default(),
-        };
-        let host = test_host_agents(
-            Arc::new(provider),
-            dir.path().to_path_buf(),
-            dir.path().to_path_buf(),
-            false,
-            default_agents(),
-            PermissionAction::Ask,
-            false,
-        );
-        let (srv_r, cli_w) = std::io::pipe().unwrap();
-        let (cli_r, srv_w) = std::io::pipe().unwrap();
-        std::thread::spawn(move || {
-            host.serve_with(BufReader::new(srv_r), srv_w, |_| {})
-                .unwrap();
-        });
-        let (client, inbox, _reader) = kage_jsonrpc::connect(BufReader::new(cli_r), cli_w);
-        let mut capabilities = serde_json::json!({});
-        if tui_rules {
-            capabilities["_meta"] = serde_json::json!({"kage": {"unconfiguredTools": "allow"}});
-        }
-        let params = serde_json::json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "clientCapabilities": capabilities,
-        });
-        client.request("initialize", params).unwrap();
-        let params = serde_json::json!({ "cwd": path, "mcpServers": [] });
-        let created = client.request("session/new", params).unwrap();
-        let session = created["sessionId"].as_str().unwrap().to_owned();
-        let end = prompt_async(&client, &session, "find the sources");
-        if !tui_rules {
-            let (ask, params) = until_ask(&inbox, &mut Vec::new());
-            assert_eq!(params["toolCall"]["title"], "find");
-            allow(&client, &ask);
-        }
-        let response = end.recv_timeout(WAIT).unwrap().unwrap();
-        assert_eq!(response["stopReason"], "end_turn");
-        if tui_rules {
-            let asked = inbox
-                .try_iter()
-                .any(|message| matches!(message, Inbound::Request { .. }));
-            assert!(!asked, "a tool without a rule ran without asking");
-        }
-    }
 }
 
 /// Initializes as a client that advertises subagents.
@@ -2060,7 +1988,7 @@ fn initialize_advertises_image_audio_and_embedded_context() {
             .map(|option| option["currentValue"].clone())
     };
     assert_eq!(current("model"), Some(serde_json::json!("mock/m")));
-    assert_eq!(current("mode"), Some(serde_json::json!("default")));
+    assert_eq!(current("mode"), Some(serde_json::json!("accept-edits")));
 }
 
 #[test]
@@ -2302,15 +2230,15 @@ fn plan_mode_refuses_a_write_and_announces_entry_and_exit() {
     );
     assert!(!file.exists(), "the write must not execute");
 
-    let set = set_option(&h, "mode", "default").unwrap();
+    let set = set_option(&h, "mode", "accept-edits").unwrap();
     assert_eq!(
         current_values(&set),
-        ["mock/m", "default", "default", "off", ""]
+        ["mock/m", "default", "accept-edits", "off", ""]
     );
     let updates = updates_until(&h.inbox, &h.session, "current_mode_update");
     assert_eq!(
         updates.last().unwrap()["update"]["currentModeId"],
-        "default"
+        "accept-edits"
     );
 }
 
@@ -2375,7 +2303,7 @@ fn a_plan_review_offers_three_options_and_approve_resumes_the_run() {
         .filter(|p| p["update"]["sessionUpdate"] == "current_mode_update")
         .filter_map(|p| p["update"]["currentModeId"].as_str())
         .collect();
-    assert_eq!(modes, ["default"], "plan mode ends with the approval");
+    assert_eq!(modes, ["accept-edits"], "plan mode ends with the approval");
 }
 
 #[test]
@@ -2945,7 +2873,7 @@ fn a_session_load_meta_sets_the_session_up_like_a_new_ones() {
         "cwd": cwd,
         "mcpServers": [],
         "_meta": { "kage": {
-            "yolo": true,
+            "permissionMode": "bypass",
             "opt": { "thinkingLevel": "high" },
         }},
     });
@@ -2959,7 +2887,11 @@ fn a_session_load_meta_sets_the_session_up_like_a_new_ones() {
             .unwrap_or_else(|| panic!("{id} option in {result}"))["currentValue"]
             .clone()
     };
-    assert_eq!(values(&loaded, "mode"), "allow", "yolo survives a load");
+    assert_eq!(
+        values(&loaded, "mode"),
+        "bypass",
+        "the mode survives a load"
+    );
     assert_eq!(values(&loaded, "thinking"), "high");
 
     // The same ask rides `session/resume`.
@@ -2975,7 +2907,11 @@ fn a_session_load_meta_sets_the_session_up_like_a_new_ones() {
             }),
         )
         .unwrap();
-    assert_eq!(values(&resumed, "mode"), "allow", "yolo survives a resume");
+    assert_eq!(
+        values(&resumed, "mode"),
+        "bypass",
+        "the mode survives a resume"
+    );
     assert_eq!(values(&resumed, "thinking"), "high");
 }
 
@@ -3040,7 +2976,7 @@ fn session_load_replays_the_whole_transcript_and_restores_the_session() {
     let loaded = h.client.request("session/load", params).unwrap();
     assert_eq!(
         current_values(&loaded),
-        ["mock/recorded", "high", "default", "off", ""]
+        ["mock/recorded", "high", "accept-edits", "off", ""]
     );
     let updates = updates_until(&h.inbox, &session, "usage_update");
     assert_eq!(
@@ -3186,7 +3122,7 @@ fn session_resume_skips_the_replay_and_continues_the_history() {
     let resumed = h.client.request("session/resume", params).unwrap();
     assert_eq!(
         current_values(&resumed),
-        ["mock/m", "default", "default", "off", ""]
+        ["mock/m", "default", "accept-edits", "off", ""]
     );
     assert_eq!(
         prompt(&h.client, &session, "next")["stopReason"],
@@ -3321,7 +3257,7 @@ fn a_new_session_lists_model_thinking_and_mode() {
     let created = h.client.request("session/new", params).unwrap();
     assert_eq!(
         current_values(&created),
-        ["mock/m", "default", "default", "off", ""]
+        ["mock/m", "default", "accept-edits", "off", ""]
     );
     let options = created["configOptions"].as_array().unwrap();
     let ids: Vec<_> = options.iter().map(|o| o["id"].as_str().unwrap()).collect();
@@ -3355,7 +3291,7 @@ fn a_new_session_lists_model_thinking_and_mode() {
     );
     assert_eq!(
         values_of(&options[2], "value"),
-        ["default", "ask", "allow", "deny", "plan"]
+        ["ask", "accept-edits", "plan", "dont-ask", "bypass"]
     );
 }
 
@@ -3407,8 +3343,7 @@ fn switching_the_model_offers_the_new_models_thinking_levels() {
         model: "mock/max".into(),
         thinking: None,
         levels: vec![ThinkingLevel::Max],
-        mode: None,
-        plan: false,
+        mode: PermissionMode::AcceptEdits,
         swarm: false,
         goal: None,
     };
@@ -3451,8 +3386,7 @@ fn the_thinking_option_offers_default_and_the_model_levels() {
         model: "m".into(),
         thinking: None,
         levels: vec![Low, High],
-        mode: None,
-        plan: false,
+        mode: PermissionMode::AcceptEdits,
         swarm: false,
         goal: None,
     };
@@ -3479,38 +3413,18 @@ fn the_thinking_option_offers_default_and_the_model_levels() {
 }
 
 #[test]
-fn the_mode_option_selects_and_leaves_plan_mode() {
-    use PermissionAction::Allow;
-    let mut settings = Settings {
-        model: "m".into(),
-        thinking: None,
-        levels: Vec::new(),
-        mode: None,
-        plan: false,
-        swarm: false,
-        goal: None,
-    };
-    assert_eq!(settings.mode_id(), "default");
+fn the_mode_option_takes_every_mode_and_names_the_replacement_of_an_old_one() {
+    let mut settings = Settings::from(&kage_core::protocol::SessionState::default());
     let empty = ProviderRegistry::new();
-    assert_eq!(
-        settings.apply(&[], &empty, "mode", "plan").unwrap(),
-        [CommandKind::PlanMode { on: true }]
-    );
-    assert_eq!(settings.mode_id(), "plan");
-    assert_eq!(
-        settings.apply(&[], &empty, "mode", "allow").unwrap(),
-        [
-            CommandKind::PlanMode { on: false },
-            CommandKind::SetPermissionMode { mode: Some(Allow) },
-        ]
-    );
-    assert_eq!(settings.mode_id(), "allow");
-    assert_eq!(
-        settings.apply(&[], &empty, "mode", "default").unwrap(),
-        [CommandKind::SetPermissionMode { mode: None }]
-    );
-    assert_eq!(settings.mode_id(), "default");
-    assert!(settings.apply(&[], &empty, "mode", "yolo").is_err());
+    for mode in PermissionMode::ALL {
+        assert_eq!(
+            settings.apply(&[], &empty, "mode", mode.id()).unwrap(),
+            [CommandKind::SetPermissionMode { mode }]
+        );
+        assert_eq!(settings.mode, mode);
+    }
+    let error = settings.apply(&[], &empty, "mode", "allow").unwrap_err();
+    assert!(error.message.contains("bypass"), "{}", error.message);
 }
 
 #[test]
@@ -3527,7 +3441,7 @@ fn every_offered_mode_applies_and_leaves_swarm_alone() {
         settings.apply(&[], &empty, "mode", id).unwrap();
         assert!(settings.swarm, "{id}");
         settings.apply(&[], &empty, "swarm", "off").unwrap();
-        assert_eq!(settings.mode_id(), id);
+        assert_eq!(settings.mode.id(), id);
     }
 }
 
@@ -3539,7 +3453,7 @@ fn setting_options_changes_the_next_turn() {
     let set = set_option(&h, "thinking", "high").unwrap();
     assert_eq!(
         current_values(&set),
-        ["mock/m", "high", "default", "off", ""]
+        ["mock/m", "high", "accept-edits", "off", ""]
     );
     set_option(&h, "model", "mock/other").unwrap();
     let set = set_option(&h, "mode", "ask").unwrap();
@@ -3599,7 +3513,7 @@ fn a_change_the_client_did_not_make_sends_config_option_update() {
     let update = &updates.last().unwrap()["update"];
     assert_eq!(
         current_values(update),
-        ["mock/other", "default", "default", "off", ""]
+        ["mock/other", "default", "accept-edits", "off", ""]
     );
 
     h.command(model("mock/other"));
@@ -3611,7 +3525,7 @@ fn a_change_the_client_did_not_make_sends_config_option_update() {
     let update = &updates[0]["update"];
     assert_eq!(
         current_values(update),
-        ["mock/other", "low", "default", "off", ""]
+        ["mock/other", "low", "accept-edits", "off", ""]
     );
 }
 
@@ -3622,8 +3536,7 @@ fn states_older_than_a_client_change_are_not_sent_back() {
         model: model.into(),
         thinking: Some(thinking),
         levels: Vec::new(),
-        mode: None,
-        plan: false,
+        mode: PermissionMode::AcceptEdits,
         swarm: false,
         goal: None,
     };
@@ -3658,8 +3571,7 @@ fn catching_up_on_model() -> (Shown, Settings) {
         model: "mock/other".into(),
         thinking: Some(ThinkingLevel::High),
         levels: Vec::new(),
-        mode: None,
-        plan: false,
+        mode: PermissionMode::AcceptEdits,
         swarm: false,
         goal: Some("ship it".into()),
     };
@@ -3733,7 +3645,7 @@ fn a_whitespace_goal_converges_instead_of_wedging() {
     let update = updates.last().unwrap()["update"].clone();
     assert_eq!(
         current_values(&update),
-        ["mock/other", "default", "default", "off", ""]
+        ["mock/other", "default", "accept-edits", "off", ""]
     );
 }
 
@@ -6343,7 +6255,7 @@ fn a_second_connection_attaches_to_an_open_session() {
     let loaded = c2.client.request("session/load", params).unwrap();
     assert_eq!(
         current_values(&loaded),
-        ["mock/m", "default", "default", "off", ""]
+        ["mock/m", "default", "accept-edits", "off", ""]
     );
 
     let prompt_end = prompt_async(&h.client, &session, "hello");
@@ -8303,7 +8215,6 @@ fn a_kage_client_session_wakes_for_a_background_result() {
         dir.path().to_path_buf(),
         false,
         default_agents(),
-        PermissionAction::Allow,
         false,
     );
     let (srv_r, cli_w) = std::io::pipe().unwrap();
@@ -8401,7 +8312,6 @@ fn a_plain_client_that_asks_to_wake_hears_every_run_begin_and_end() {
         dir.path().to_path_buf(),
         false,
         default_agents(),
-        PermissionAction::Allow,
         false,
     );
     let (srv_r, cli_w) = std::io::pipe().unwrap();
@@ -9610,7 +9520,6 @@ fn a_plugin_renamed_tool_renders_as_the_real_one() {
         dir.path().to_path_buf(),
         false,
         default_agents(),
-        PermissionAction::Allow,
         Some(runtime),
         false,
     );
@@ -10114,7 +10023,7 @@ fn session_meta_settings_reach_the_spec() {
     let meta = NewSessionMeta {
         kage: Some(NewSessionKage {
             background: Some(SessionBackground::Wake),
-            yolo: true,
+            permission_mode: Some("bypass".into()),
             no_record: false,
             system_prompt: Some("be terse".into()),
             opt: Some(SessionOpt {
@@ -10132,7 +10041,7 @@ fn session_meta_settings_reach_the_spec() {
     assert_eq!(settings.system_prompt.as_deref(), Some("be terse"));
     let mut spec = default_spec();
     settings.apply(&mut spec);
-    assert_eq!(spec.gate.mode(), Some(PermissionAction::Allow));
+    assert_eq!(spec.gate.mode(), PermissionMode::Bypass);
     assert!((spec.loop_cfg.compaction_threshold - 0.5).abs() < f32::EPSILON);
     assert_eq!(spec.loop_cfg.compaction_reserve_tokens, 12_000);
     assert_eq!(spec.loop_cfg.max_provider_retries, 2);
@@ -10180,7 +10089,7 @@ fn a_session_without_meta_keeps_the_host_defaults() {
     let settings = SessionSettings::of(None, false).unwrap();
     let mut spec = default_spec();
     settings.apply(&mut spec);
-    assert_eq!(spec.gate.mode(), None);
+    assert_eq!(spec.gate.mode(), PermissionMode::AcceptEdits);
     assert_eq!(spec.cx.max_output_tokens, None);
     assert_eq!(spec.agents.unwrap().background, Background::Hold);
 
@@ -10202,7 +10111,7 @@ fn a_session_new_meta_sets_the_session_up() {
         "cwd": dir.path().display().to_string(),
         "mcpServers": [],
         "_meta": { "kage": {
-            "yolo": true,
+            "permissionMode": "bypass",
             "background": "wake",
             "opt": { "thinkingLevel": "high" },
             "maxOutputTokens": 1_024,
@@ -10222,7 +10131,7 @@ fn a_session_new_meta_sets_the_session_up() {
         .iter()
         .find(|option| option["id"] == "mode")
         .unwrap_or_else(|| panic!("mode option in {created}"));
-    assert_eq!(mode["currentValue"], "allow", "yolo opens in allow mode");
+    assert_eq!(mode["currentValue"], "bypass");
 }
 
 fn new_session_with_opt(

@@ -565,26 +565,26 @@ fn normal_mode_command_keys_in_both_panes() {
 }
 
 #[test]
-fn shift_tab_toggles_plan_mode_in_every_editing_state() {
+fn shift_tab_cycles_the_permission_mode_in_every_editing_state() {
     let backtab = code(KeyCode::BackTab);
     let shift_tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT);
     let mut app = defaults_app();
     assert_eq!(
         routes(&mut app, backtab),
-        input(InputAction::TogglePlanMode)
+        input(InputAction::CyclePermissionMode)
     );
     normal(&mut app, Pane::Input);
     assert_eq!(
         routes(&mut app, shift_tab),
-        input(InputAction::TogglePlanMode)
+        input(InputAction::CyclePermissionMode)
     );
     app.input.set_modeless(true);
     assert_eq!(
         routes(&mut app, backtab),
-        input(InputAction::TogglePlanMode)
+        input(InputAction::CyclePermissionMode)
     );
     let tab = routes(&mut app, code(KeyCode::Tab));
-    assert!(!tab.contains(&Routed::Input(InputAction::TogglePlanMode)));
+    assert!(!tab.contains(&Routed::Input(InputAction::CyclePermissionMode)));
 }
 
 #[test]

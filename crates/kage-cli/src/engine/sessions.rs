@@ -442,7 +442,7 @@ impl super::Dispatcher {
             }
         };
         header.cwd.clone_from(&session.workdir);
-        session.gate.set_plan(false);
+        session.gate.set_plan(session.gate.starts_in_plan());
         let new_id = header.session;
         let mut cx = super::clone_shallow(&idle.cx);
         cx.budget = kage_loop::TokenBudget::default();
@@ -1089,7 +1089,6 @@ impl super::Dispatcher {
         session.queued.clear();
         kage_core::sync::lock(&session.inbox).clear();
         session.gate.reset_session();
-        session.state.permission_mode = None;
         session.path = Some(path.clone());
         session.idle = Some(super::Idle {
             cx,

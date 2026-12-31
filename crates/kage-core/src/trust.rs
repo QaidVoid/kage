@@ -44,6 +44,7 @@ use similar::TextDiff;
 use crate::config::files::{self, Fields};
 use crate::config::{Config, TrustConfig, TrustPart};
 use crate::error::{Error, Result};
+use crate::permissions::PermissionMode;
 
 /// The name of the file that records trust.
 pub const STORE_FILE: &str = "kage.trust.stav";
@@ -409,8 +410,9 @@ fn project_table(workdir: &Path) -> Option<Fields> {
     Some(fields)
 }
 
-/// Remove the tables a project may never set, including its own
-/// `trust`, which could otherwise trust the project from inside.
+/// Remove the settings a project may never have, including its own
+/// `trust`, which could otherwise trust the project from inside, and a
+/// permission mode that would run everything.
 pub(crate) fn without_unsafe(fields: &mut Fields) {
     let sections = [
         "providers",
@@ -425,6 +427,9 @@ pub(crate) fn without_unsafe(fields: &mut Fields) {
     fields.retain(|section, _| !sections.contains(&section.as_str()));
     if let Some(Value::Object(plugins)) = fields.get_mut("plugins") {
         plugins.retain(|key, _| key != "registry");
+    }
+    if let Some(Value::Object(permissions)) = fields.get_mut("permissions") {
+        permissions.retain(|key, value| key != "mode" || value != PermissionMode::Bypass.id());
     }
     // The media endpoints name where a key is sent, so a cloned
     // repository could otherwise point a provider's key at its server.
@@ -2909,6 +2914,21 @@ mod tests {
             let project = setup(jail, "desktop = { theme = \"kage-dawn\", vim = true }\n")?;
             assert!(untrusted_project(&project).is_none(), "nothing to approve");
             assert!(load(&project)?.desktop.is_default());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_trusted_project_chooses_any_mode_but_bypass() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            let root = env(jail);
+            write_user_config(jail, "trust.paths = [\"~/dev\"]\n")?;
+            for (set, mode) in [("ask", Some(PermissionMode::Ask)), ("bypass", None)] {
+                let text = format!("permissions.mode = \"{set}\"\n");
+                let project = project_at(&root, "dev/kage", &text)?;
+                assert_eq!(load(&project)?.permissions.mode, mode);
+            }
             Ok(())
         });
     }

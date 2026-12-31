@@ -285,7 +285,7 @@ pub enum RunRequest {
     /// `permissions` rules decide again. The worker applies it to
     /// the gate, updates the modeline state, and fires
     /// `permission_mode_select`.
-    SetPermissionMode(Option<kage_core::permissions::PermissionAction>),
+    SetPermissionMode(PermissionMode),
     /// Fork the session file at the given path at its last entry into
     /// a fresh session, without reseating the runtime. Issued by the
     /// `:tree` browser's `f` so any session (not just the active one)
@@ -464,6 +464,7 @@ pub(crate) type LoginRunner = std::sync::Arc<dyn Fn(Option<&str>) -> bool + Send
 /// The error says why the login failed and never carries a secret.
 pub(crate) type McpLoginRunner = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
+use kage_core::permissions::PermissionMode;
 pub use kage_core::protocol::{NoticeLevel, PermissionDecision};
 
 /// In-flight dialog bookkeeping: the reply channel plus how to turn an
@@ -1037,6 +1038,9 @@ pub struct App {
     /// mode turns itself off when that run ends. Cleared by an
     /// explicit `on`/`off` or a session switch.
     swarm_oneshot: Option<String>,
+    /// Whether Bypass Permissions was in use, which adds it to the modes
+    /// the cycle key goes through.
+    bypass_used: bool,
     /// Cached hint labels for [`Self::key_label`].
     key_labels: chrome::KeyLabels,
     /// What the start card lists. `None` until the host sets it.

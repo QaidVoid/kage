@@ -7,6 +7,7 @@ use super::*;
 
 use kage_core::ThinkingLevel;
 use kage_core::options::{OptionStore, OptionValue};
+use kage_core::permissions::PermissionMode;
 use kage_core::protocol::{Envelope, NoticeLevel};
 
 use kage_tui::TranscriptScope;
@@ -22,7 +23,7 @@ pub fn run_tui(
     model: Option<&str>,
     system: &str,
     resume: Option<&std::path::Path>,
-    yolo: bool,
+    mode: Option<PermissionMode>,
     standalone: bool,
     no_session: bool,
 ) -> ExitCode {
@@ -31,7 +32,7 @@ pub fn run_tui(
             model,
             system,
             resume,
-            yolo,
+            mode,
             no_session,
             super::acp::Upstream::Child,
         );
@@ -42,7 +43,7 @@ pub fn run_tui(
         model,
         system,
         resume,
-        yolo,
+        mode,
         no_session,
         super::acp::Upstream::Decide { standalone },
     )
@@ -200,15 +201,9 @@ impl Frontend {
         app.set_notifications(self.notifications.clone());
         app.set_session_usage(shared_session_usage());
         app.set_status_session_id(self.session.to_string().chars().take(8).collect());
-        let permissions = if self.config.permissions.is_default() {
-            "built-in tools run without asking"
-        } else {
-            "configured rules"
-        };
         let start = kage_tui::StartInfo {
             sessions: Vec::new(),
             notices: self.notices,
-            permissions: permissions.to_owned(),
         };
         wire_sessions(&mut app, &self.workdir, &self.mirror, &self.child_files);
         app.set_start_info(start);

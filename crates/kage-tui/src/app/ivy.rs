@@ -1,5 +1,6 @@
 //! The inline band and its key dispatch.
 
+use kage_core::permissions::PermissionMode;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -314,13 +315,9 @@ impl App {
             }
             IvyAction::SetPermission => {
                 self.close_ivy();
-                let mode = match value.as_str() {
-                    "allow" => Some(kage_core::permissions::PermissionAction::Allow),
-                    "ask" => Some(kage_core::permissions::PermissionAction::Ask),
-                    "deny" => Some(kage_core::permissions::PermissionAction::Deny),
-                    _ => None,
-                };
-                let _ = self.send_request(RunRequest::SetPermissionMode(mode));
+                if let Ok(mode) = PermissionMode::parse(&value) {
+                    self.set_permission_mode(mode);
+                }
             }
             IvyAction::RunCommand => {
                 self.run_palette_row(candidate);

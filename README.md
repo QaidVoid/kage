@@ -43,9 +43,9 @@ read.
   your SearXNG instance or the Brave Search API.
 - **Sessions you can come back to.** Every conversation is saved.
   Resume, clone or fork it, and compact it when it grows.
-- **Permissions when you want them.** Tools run freely by default.
-  Add rules, switch to ask mode, or approve per call, per session or
-  for good.
+- **Permissions that fit the work.** kage edits your project on its own
+  and asks before commands. Switch the mode with `shift+tab`, add rules,
+  or approve per call, per session or for good.
 - **Scriptable.** `kage -p` runs one prompt and prints the answer, or
   a JSON event stream with `--json`.
 

@@ -196,7 +196,7 @@ static DEFAULT_SPECS: LazyLock<[Arc<SlotSpec>; SLOTS]> = LazyLock::new(|| {
         // A tight edge drops items from the front of the right side, so
         // the model and the context share stay longest.
         Arc::new(SlotSpec {
-            left: items(&["permission", "plan", "swarm", "agents", "tasks"]),
+            left: items(&["permission", "swarm", "agents", "tasks"]),
             right: items(&["thinking", "model", "context"]),
             sep: " \u{B7} ".to_owned(),
             ..SlotSpec::default()

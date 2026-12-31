@@ -26,9 +26,10 @@ Optional flags, each of which also keeps a private engine:
   Use it for a prompt too long or too private to spell out on the
   command line, which `/proc/<pid>/cmdline` publishes to every user on
   the host.
-- `--yolo` opens every session in allow mode: every tool call runs
-  without asking, while configured denies still deny. Meant for
-  unattended clients that cannot answer a permission request.
+- `--permission-mode <mode>` opens every session in that
+  [permission mode](/guide/permissions). `--yolo` is short for
+  `--permission-mode bypass`, for unattended clients that cannot answer
+  a permission request.
 
 Credentials resolve as for the TUI and print mode (OS keyring,
 `kage auth login`, or an API-key env var). With no provider
@@ -123,7 +124,7 @@ Client to agent:
 | `session/cancel`            | notification `{sessionId}` |
 
 A kage client may pass `_meta.kage` with `session/new`, `session/load`
-or `session/resume` to set the session's system prompt, yolo mode, loop
+or `session/resume` to set the session's system prompt, permission mode, loop
 options and output cap, and to host the session's plugins itself. The
 fields are the ones `session/new` takes, validated the same way. They
 apply when the host opens the session; a session the host already runs
@@ -201,14 +202,10 @@ answers with the options as they will be once it applies. When a
 value changes by other means, such as a loaded session's model, kage
 sends `config_option_update`.
 
-The `mode` values override the permission rules for the session:
-`ask` asks before every tool call, `deny` refuses every call, and
-`allow` runs every call without asking. Picking `plan` puts the
-session in plan mode, which rides above the permission mode: the
-option reads back `plan` until a regular mode is picked, and picking
-one leaves plan mode in the same change. `allow` is the same override
-the TUI's `/permission allow` sets, and `default` matches
-`/permission default`.
+The `mode` values are the [permission modes](/guide/permissions): `ask`,
+`accept-edits`, `plan`, `dont-ask` and `bypass`, each with the name and
+the description the TUI shows. When a plan is approved, the session
+leaves `plan` and the option reads back the mode it was in before.
 
 ## prompt content
 

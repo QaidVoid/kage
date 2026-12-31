@@ -111,7 +111,7 @@ fn serve(
     let (listener, mut published) = bind(&dir)?;
     kage_core::reaper::start();
     let applied = crate::model_refresh::Applied::now();
-    let host = Host::start(None, "", false)?;
+    let host = Host::start(None, "", None)?;
     crate::model_refresh::spawn_host(&host, Some(Arc::clone(log)), applied);
     let budget = Budget::new(MAX_CONNECTIONS);
     let web_budget = Budget::new(MAX_CONNECTIONS);
@@ -1024,7 +1024,7 @@ mod tests {
     fn rejected_web_replacement_keeps_the_endpoint_and_can_be_reapplied() {
         figment::Jail::expect_with(|jail| {
             isolate_web_test(jail);
-            let host = Host::start(None, "", false).unwrap();
+            let host = Host::start(None, "", None).unwrap();
             let budget = Budget::new(MAX_CONNECTIONS);
             let log: Log = Arc::new(|_| {});
             let mut cfg = kage_core::config::HostConfig {
@@ -1074,7 +1074,7 @@ mod tests {
     fn web_startup_failure_clears_stale_url_and_waits_for_reapplication() {
         figment::Jail::expect_with(|jail| {
             isolate_web_test(jail);
-            let host = Host::start(None, "", false).unwrap();
+            let host = Host::start(None, "", None).unwrap();
             let budget = Budget::new(MAX_CONNECTIONS);
             let log: Log = Arc::new(|_| {});
             let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1116,7 +1116,7 @@ mod tests {
     fn overlapping_web_replacement_rolls_back_and_preserves_clients() {
         figment::Jail::expect_with(|jail| {
             isolate_web_test(jail);
-            let host = Host::start(None, "", false).unwrap();
+            let host = Host::start(None, "", None).unwrap();
             let budget = Budget::new(MAX_CONNECTIONS);
             let log: Log = Arc::new(|_| {});
             let mut cfg = kage_core::config::HostConfig {

@@ -193,13 +193,27 @@ pub(super) static TYPES: &[TypeDecl] = &[
         ]),
     },
     TypeDecl {
+        name: "PermissionMode",
+        doc: "How a session treats the calls no rule covers.",
+        shape: Shape::Sum(&[
+            variant("ask", "Reads run, the rest asks."),
+            variant("accept_edits", "Edits inside the project run too."),
+            variant(
+                "plan",
+                "Edits are refused and commands ask until a plan is approved.",
+            ),
+            variant("dont_ask", "What would ask is refused."),
+            variant("bypass", "Everything runs."),
+        ]),
+    },
+    TypeDecl {
         name: "ToolRules",
         doc: "The permission rules of one tool.",
         shape: Shape::Struct(&[
             field(
                 "default",
                 "Option<PermissionAction>",
-                "What happens when no pattern matches. Unset means `allow`.",
+                "What happens when no pattern matches. Unset leaves it to the permission mode.",
             ),
             preset(
                 "allow",
@@ -219,6 +233,11 @@ pub(super) static TYPES: &[TypeDecl] = &[
         name: "Permissions",
         doc: "The rules that judge tool calls.",
         shape: Shape::Struct(&[
+            field(
+                "mode",
+                "Option<PermissionMode>",
+                "The mode new sessions start in. Unset means `accept_edits`.",
+            ),
             field(
                 "tools",
                 "Map<Str, ToolRules>",

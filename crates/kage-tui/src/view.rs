@@ -165,8 +165,6 @@ pub struct StartInfo {
     /// Startup notices: credential problems, an unavailable default
     /// model, the version update.
     pub notices: Vec<(kage_core::protocol::NoticeLevel, String)>,
-    /// One line on how the configured permission rules gate tools.
-    pub permissions: String,
 }
 
 /// Keys the start card's change hints name, from the live keymap.

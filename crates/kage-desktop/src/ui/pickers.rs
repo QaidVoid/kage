@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use kage_client::wire::{ModelProvider, SessionConfigOption, SessionConfigSelectOption};
+use kage_core::permissions::PermissionMode;
 use smudge::core::element::Value;
 use smudge::core::geometry::{Corners, Rect};
 use smudge::core::input::{Handled, Key, KeyEvent};
@@ -45,8 +46,8 @@ const MODEL_W: f32 = 380.0;
 const PLUS_W: f32 = 440.0;
 /// A picker's scrolling list height.
 const PICKER_LIST_H: f32 = 360.0;
-/// The mode list only holds four rows, so its scroll is shorter.
-const MODE_LIST_H: f32 = 215.0;
+/// The mode list shows its five rows without scrolling.
+const MODE_LIST_H: f32 = MODE_ROW_H * 5.0;
 /// The search row's height.
 const SEARCH_H: f32 = 40.0;
 /// A permission mode row's height.
@@ -184,8 +185,6 @@ pub fn picker_query(value: &str) -> String {
 }
 
 /// The permission mode rows shown for `query`.
-///
-/// Plan mode has its own chip in the plus menu, so the picker leaves it out.
 #[must_use]
 pub fn mode_rows(
     options: &[SessionConfigSelectOption],
@@ -194,7 +193,6 @@ pub fn mode_rows(
     let needle = picker_query(query);
     options
         .iter()
-        .filter(|mode| mode.value != "plan")
         .filter(|mode| {
             needle.is_empty()
                 || format!(
@@ -218,46 +216,25 @@ pub fn mode_value_at(rows: &[SessionConfigSelectOption], index: usize) -> Option
 /// The Lucide icon name a permission mode's row leads with.
 #[must_use]
 pub fn mode_icon_name(mode: &str) -> &'static str {
-    if mode.contains("allow") {
-        "shield-alert"
-    } else if mode.contains("deny") || mode.contains("read") {
-        "eye"
-    } else if mode.contains("ask") {
-        "hand"
-    } else if mode.contains("plan") {
-        "pen-line"
-    } else {
-        "shield"
+    match PermissionMode::parse(mode) {
+        Ok(PermissionMode::Ask) => "hand",
+        Ok(PermissionMode::Plan) => "pen-line",
+        Ok(PermissionMode::DontAsk) => "eye",
+        Ok(PermissionMode::Bypass) => "shield-alert",
+        Ok(PermissionMode::AcceptEdits) | Err(_) => "shield",
     }
 }
 
-/// The theme token a permission mode's icon, name and status dots paint in.
-#[must_use]
-pub fn mode_token(mode: &str) -> ColorToken {
-    if mode.contains("allow") {
-        ColorToken::SUCCESS
-    } else if mode.contains("deny") || mode.contains("read") {
-        ColorToken::ERROR
-    } else if mode.contains("ask") || mode.contains("plan") {
-        ColorToken::WARNING
-    } else {
-        ColorToken::SUCCESS
-    }
-}
-
-/// The tone a permission mode's row paints with, as the reference row
-/// does: danger for allow, accent for deny, plain ink for ask and plan
-/// and warn for the rest. `None` leaves the name in the default ink.
+/// The tone a permission mode's name and icon paint in, the same as in
+/// the terminal. `None` leaves the name in the default ink.
 #[must_use]
 pub fn mode_ink(mode: &str) -> Option<ColorToken> {
-    if mode.contains("allow") {
-        Some(ColorToken::ERROR)
-    } else if mode.contains("deny") || mode.contains("read") {
-        Some(ColorToken::ACCENT)
-    } else if mode.contains("ask") || mode.contains("plan") {
-        None
-    } else {
-        Some(ColorToken::WARNING)
+    match PermissionMode::parse(mode) {
+        Ok(PermissionMode::AcceptEdits) => Some(ColorToken::SUCCESS),
+        Ok(PermissionMode::Plan) => Some(ColorToken::ACCENT),
+        Ok(PermissionMode::DontAsk) => Some(ColorToken::WARNING),
+        Ok(PermissionMode::Bypass) => Some(ColorToken::ERROR),
+        Ok(PermissionMode::Ask) | Err(_) => None,
     }
 }
 
@@ -266,19 +243,29 @@ pub fn mode_ink(mode: &str) -> Option<ColorToken> {
 /// small verdict word and the word's theme token.
 #[must_use]
 pub fn policy_grid(mode: &str) -> Vec<(&'static str, &'static str, ColorToken)> {
-    let words: [&str; 6] = match mode {
-        "default" => ["runs", "runs", "your rules", "runs", "runs", "asks first"],
-        "ask" => [
+    let words: [&str; 6] = match PermissionMode::parse(mode) {
+        Ok(PermissionMode::Ask) => [
+            "runs",
             "asks first",
             "asks first",
+            "runs",
+            "runs",
             "asks first",
+        ],
+        Ok(PermissionMode::AcceptEdits) => {
+            ["runs", "runs", "asks first", "runs", "runs", "asks first"]
+        }
+        Ok(PermissionMode::Plan) => [
+            "runs",
+            "refused",
             "asks first",
+            "runs",
             "asks first",
             "asks first",
         ],
-        "allow" => ["runs", "runs", "runs", "runs", "runs", "runs"],
-        "deny" => ["runs", "refused", "refused", "runs", "refused", "refused"],
-        _ => return Vec::new(),
+        Ok(PermissionMode::DontAsk) => ["runs", "runs", "refused", "runs", "runs", "refused"],
+        Ok(PermissionMode::Bypass) => ["runs"; 6],
+        Err(_) => return Vec::new(),
     };
     let tint = |word: &str| match word {
         "refused" => ColorToken::ERROR,
@@ -917,13 +904,18 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     let options = store.borrow().composer_option("mode");
     let active = store.borrow().permission_mode().unwrap_or_default();
     // The highlighted row, moved by the arrow keys and described by the
-    // policy grid, so a mode can be previewed before it is applied.
+    // policy grid, so a mode can be previewed before it is applied. It
+    // starts on the active mode and follows the first match of a query.
     let hovered = RwSignal::new(0usize);
     let reset_query = query.clone();
     let reset_highlight = hovered.clone();
+    let open_on = options
+        .as_ref()
+        .and_then(|option| option.options.iter().position(|row| row.value == active))
+        .unwrap_or_default();
     RenderEffect::new(move || {
-        let _ = reset_query.get();
-        reset_highlight.set(0);
+        let typed = !picker_query(&reset_query.get()).is_empty();
+        reset_highlight.set(if typed { 0 } else { open_on });
     });
     let grid_mode = {
         let hovered = hovered.clone();
@@ -1860,7 +1852,7 @@ pub fn mode_pill_label(option: Option<&SessionConfigOption>, active: Option<&str
         })
         .unwrap_or_else(|| {
             if active.is_empty() {
-                "Default".to_owned()
+                PermissionMode::default().label().to_owned()
             } else {
                 active.to_owned()
             }

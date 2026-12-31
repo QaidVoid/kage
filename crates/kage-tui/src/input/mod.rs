@@ -162,6 +162,8 @@ pub enum InputAction {
     /// Turn the session's plan mode on or off (`Shift+Tab` in any
     /// mode).
     TogglePlanMode,
+    /// Move to the next permission mode.
+    CyclePermissionMode,
     /// Open the `?` keyboard reference.
     OpenHelp,
     /// Open the message jump picker.

@@ -14,7 +14,7 @@ use kage_acp::agent::serve_agent;
 use kage_core::config::files::with_imports;
 use kage_core::config::{Config, McpServer as McpSpec};
 use kage_core::environment::Environment;
-use kage_core::permissions::PermissionAction;
+use kage_core::permissions::PermissionMode;
 use kage_core::protocol::{
     Command, CommandId, CommandKind, Event, HostEvent, PermissionDecision, SessionId,
 };
@@ -111,7 +111,8 @@ impl<W> Drop for DoneOnDrop<W> {
     }
 }
 
-/// The providers, model choices, and default published by one host reload.
+/// The providers, model choices, and defaults published by one host reload.
+#[derive(Clone)]
 pub(crate) struct ProviderSnapshot {
     /// The providers available to run models.
     pub(crate) registry: Arc<ProviderRegistry>,
@@ -119,6 +120,9 @@ pub(crate) struct ProviderSnapshot {
     pub(crate) models: Arc<[SessionConfigSelectOption]>,
     /// The model new sessions use without an explicit choice.
     pub(crate) default_model: String,
+    /// The permission mode new sessions start in, without a project's
+    /// own.
+    pub(crate) mode: PermissionMode,
 }
 
 /// One engine with the shared setup of [`CliAcpAgent`], behind every
@@ -133,6 +137,8 @@ pub(crate) struct Host {
     /// The providers in effect, replaced when the config's change.
     providers: RwLock<Arc<ProviderSnapshot>>,
     model_override: Mutex<Option<String>>,
+    /// The permission mode the process was started with.
+    mode_override: Mutex<Option<PermissionMode>>,
     pub(super) sessions: PathBuf,
     pub(super) spec: SpecBuilder,
     /// The model choices `registry` offers, shared with every
@@ -180,14 +186,14 @@ impl Host {
     /// The host every connection is served on, with the credential and
     /// model checks the subcommand ran before serving. The error is
     /// ready for the caller's `kage: ` line; the caller adds its own
-    /// subcommand prefix. With `yolo`, every session opens in allow
-    /// mode.
+    /// subcommand prefix. With a `mode`, every session starts in it
+    /// instead of the configured one.
     pub(crate) fn start(
         model_override: Option<&str>,
         system_role: &str,
-        yolo: bool,
+        mode: Option<PermissionMode>,
     ) -> Result<Arc<Self>, String> {
-        Self::start_with_log(model_override, system_role, yolo, default_host_log())
+        Self::start_with_log(model_override, system_role, mode, default_host_log())
     }
 
     /// Starts a host whose plugin runtimes and diagnostics use `sink`,
@@ -200,7 +206,7 @@ impl Host {
     pub(crate) fn start_with_log(
         model_override: Option<&str>,
         system_role: &str,
-        yolo: bool,
+        mode: Option<PermissionMode>,
         sink: SharedHostLog,
     ) -> Result<Arc<Self>, String> {
         let registry = crate::providers::build_provider_registry_with_log(&sink)?;
@@ -234,7 +240,7 @@ impl Host {
                       servers,
                       env,
                       client_system| {
-                    let (spec, runtime) = session_spec(
+                    let (mut spec, runtime) = session_spec(
                         registry,
                         &system_role,
                         id,
@@ -245,8 +251,8 @@ impl Host {
                         &projects,
                         client_system,
                     )?;
-                    if yolo {
-                        spec.gate.set_mode(Some(PermissionAction::Allow));
+                    if let Some(mode) = mode {
+                        spec.gate.start_in(mode);
                     }
                     Ok((spec, runtime))
                 },
@@ -254,6 +260,14 @@ impl Host {
         };
         let host = Self::new_with_log(registry, default_model, sessions, spec, sink);
         *lock(&host.model_override) = model_override.map(str::to_owned);
+        *lock(&host.mode_override) = mode;
+        {
+            let mut providers = host
+                .providers
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::make_mut(&mut providers).mode = crate::permissions::starting_mode(mode);
+        }
         projects.attach_engine(host.engine.commander());
         let _ = host.projects.set(projects);
         system_role.clone_into(&mut lock(&host.system_role));
@@ -372,8 +386,10 @@ impl Host {
                 registry,
                 models: Arc::clone(&models),
                 default_model,
+                mode: PermissionMode::default(),
             })),
             model_override: Mutex::default(),
+            mode_override: Mutex::default(),
             sessions,
             spec,
             models: Arc::new(RwLock::new(models)),
@@ -490,6 +506,7 @@ impl Host {
             registry: Arc::clone(&registry),
             models: Arc::clone(&models),
             default_model,
+            mode: crate::permissions::starting_mode(*lock(&self.mode_override)),
         });
         *self
             .providers
@@ -928,7 +945,6 @@ fn session_spec(
         tools,
         gate: PermissionGate::new(config.permissions)
             .with_log(Arc::clone(sink))
-            .with_fallback(PermissionAction::Ask)
             .with_aliases(aliases)
             .with_mcp_servers(mcp.server_names().map(str::to_owned).collect()),
         loop_cfg,
@@ -1043,7 +1059,7 @@ mod tests {
         };
         config("no_such_action");
         let log = RecordedLog::default();
-        let host = Host::start_with_log(Some("deepseek/local"), "test", false, log.sink()).unwrap();
+        let host = Host::start_with_log(Some("deepseek/local"), "test", None, log.sink()).unwrap();
         assert_eq!(log.count("replaces the catalog provider"), 1);
         host.reload_providers().unwrap();
         assert_eq!(log.count("replaces the catalog provider"), 1);
@@ -1090,7 +1106,7 @@ mod tests {
             return;
         }
         let log = RecordedLog::default();
-        let host = Host::start_with_log(None, "test", false, log.sink()).unwrap();
+        let host = Host::start_with_log(None, "test", None, log.sink()).unwrap();
         assert_eq!(log.count("no provider credentials found"), 1);
         host.shutdown();
         drop(host);

@@ -90,6 +90,7 @@ mod title;
 mod trust;
 mod tui;
 
+use kage_core::permissions::PermissionMode;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -155,10 +156,15 @@ struct Cli {
     #[arg(long = "no-session")]
     no_session: bool,
 
-    /// Start the session in allow mode: every tool call runs without
-    /// asking, MCP servers included. A configured deny still denies.
-    /// Same effect as `/permission allow`, applied at startup.
-    #[arg(long)]
+    /// Permission mode the session starts in: `ask`, `accept-edits`,
+    /// `plan`, `dont-ask` or `bypass`. Without it, `permissions.mode` in
+    /// the config decides, else `accept-edits`.
+    #[arg(long = "permission-mode", value_name = "MODE", value_parser = PermissionMode::parse)]
+    permission_mode: Option<PermissionMode>,
+
+    /// Short for `--permission-mode bypass`: every tool call runs without
+    /// asking, MCP servers included. A deny rule still refuses.
+    #[arg(long, conflicts_with = "permission_mode")]
     yolo: bool,
 
     /// Run a private host inside this process instead of sharing the
@@ -411,14 +417,18 @@ pub(crate) struct RpcArgs {
     /// that starts without its instructions.
     #[arg(long = "system-file", value_name = "PATH")]
     pub(crate) system_file: Option<PathBuf>,
-    /// Start every session in allow mode: every tool call runs
-    /// without asking, MCP servers included. A configured deny
-    /// still denies, and a client may still change the mode.
-    #[arg(long)]
+    /// Permission mode every session starts in: `ask`, `accept-edits`,
+    /// `plan`, `dont-ask` or `bypass`. A client may still change it.
+    #[arg(long = "permission-mode", value_name = "MODE", value_parser = PermissionMode::parse)]
+    pub(crate) permission_mode: Option<PermissionMode>,
+    /// Short for `--permission-mode bypass`: every tool call runs
+    /// without asking, MCP servers included. A deny rule still refuses.
+    #[arg(long, conflicts_with = "permission_mode")]
     pub(crate) yolo: bool,
     /// Run a private engine instead of sharing the per-user host.
-    /// Implied by `-m`, `--system`, `--system-file` and `--yolo`,
-    /// which configure an engine, and by `KAGE_STANDALONE=1`.
+    /// Implied by `-m`, `--system`, `--system-file`, `--permission-mode`
+    /// and `--yolo`, which configure an engine, and by
+    /// `KAGE_STANDALONE=1`.
     #[arg(long)]
     pub(crate) standalone: bool,
 }
@@ -668,8 +678,8 @@ pub(crate) enum AuthAction {
 /// resumed.
 #[derive(Clone, Copy)]
 pub(crate) struct SessionFlags {
-    /// Every tool call runs without asking.
-    pub(crate) yolo: bool,
+    /// The permission mode to start in, instead of the configured one.
+    pub(crate) mode: Option<PermissionMode>,
     /// Leave the session unrecorded.
     pub(crate) no_session: bool,
 }
@@ -1323,7 +1333,7 @@ fn main() -> ExitCode {
             command,
             cli.standalone,
             SessionFlags {
-                yolo: cli.yolo,
+                mode: starting_mode(cli.permission_mode, cli.yolo),
                 no_session: cli.no_session,
             },
         );
@@ -1341,7 +1351,7 @@ fn main() -> ExitCode {
         cli.model.as_deref(),
         &cli.system,
         None,
-        cli.yolo,
+        starting_mode(cli.permission_mode, cli.yolo),
         cli.standalone,
         cli.no_session,
     )
@@ -1364,13 +1374,18 @@ fn load_model_cache() {
     }
 }
 
+/// The permission mode the command line asks for, if any.
+fn starting_mode(mode: Option<PermissionMode>, yolo: bool) -> Option<PermissionMode> {
+    mode.or(yolo.then_some(PermissionMode::Bypass))
+}
+
 /// Entry point for `kage rpc`: a relay to the shared host, or a private
 /// engine when asked for one, when a flag configures the engine, when
 /// the client's `KAGE_*` configuration overrides or `KAGE_HTTP_DUMP`
 /// cannot reach the host, or when the shared host cannot be used.
 fn run_rpc(args: &RpcArgs) -> ExitCode {
     let private = args.standalone
-        || args.yolo
+        || starting_mode(args.permission_mode, args.yolo).is_some()
         || args.model.is_some()
         || !args.system.is_empty()
         || args.system_file.is_some()
@@ -1390,7 +1405,7 @@ fn run_rpc(args: &RpcArgs) -> ExitCode {
         args.model.as_deref(),
         &args.system,
         args.system_file.as_deref(),
-        args.yolo,
+        starting_mode(args.permission_mode, args.yolo),
     )
 }
 
@@ -1516,7 +1531,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
             cli.model.as_deref(),
             &cli.system,
             None,
-            cli.yolo,
+            starting_mode(cli.permission_mode, cli.yolo),
             cli.standalone,
             cli.no_session,
         );
@@ -1586,7 +1601,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
         plugin_runtime,
         Some(mcp_manager),
         cli.json,
-        cli.yolo,
+        starting_mode(cli.permission_mode, cli.yolo),
         false,
         false,
     );

@@ -1,17 +1,75 @@
 # permissions
 
-By default kage runs every built-in tool call without asking. The
-`permissions` table lets you opt specific tools into rules instead. MCP tools are the exception:
-they ask unless you allow their server (see
-[MCP tools](#mcp-tools)). So does a `write` or `edit` outside the
-working directory (see [paths outside the working directory](#paths-outside-the-working-directory)).
+A permission mode decides which tool calls run on their own and which
+ask you first. Rules for single tools and MCP servers go on top of it.
+
+| Mode | Name in settings | Reads, searches and web fetches | Edits in the project | Commands and MCP tools |
+|---|---|---|---|---|
+| Ask First | `ask` | run | ask | ask |
+| Accept Edits (default) | `accept-edits` | run | run | ask |
+| Plan | `plan` | run | refused | ask |
+| Don't Ask | `dont-ask` | run | run | refused |
+| Bypass Permissions | `bypass` | run | run | run |
+
+- **Edits** are `write`, `edit` and the media tools. One outside the
+  project asks in Accept Edits and is refused in Don't Ask (see
+  [paths outside the working directory](#paths-outside-the-working-directory)).
+- **Commands** are `shell` and every tool whose effect kage does not
+  know, such as a tool of a plugin that does not say what it does.
+- Starting an [agent](/guide/agents) or a swarm runs without asking,
+  except in Plan. Each call the agent makes is judged like your own.
+- A `deny` rule refuses in every mode, Bypass Permissions included.
+
+## choosing a mode
+
+In the TUI, `shift+tab` steps through Ask First, Accept Edits and Plan.
+Bypass Permissions joins the cycle once you have used it in the running
+kage, and Don't Ask never does. `/permission` opens a list of all five,
+and `/permission <name>`, or `/perm` for short, sets one:
+
+    /permission bypass
+
+The lower edge of the input box always names the mode, with Bypass
+Permissions in the color of errors. The desktop app has the same modes
+in the pill under the prompt, and an editor over ACP has them in its
+Mode selector (see [zed](/editors/zed#config-options)).
+
+A new session starts in Accept Edits. Set another mode for all of them,
+or for one start of kage:
+
+```stav
+permissions.mode = "ask"
+```
+
+```sh
+kage --permission-mode plan
+kage -p --permission-mode bypass "run the tests and fix what fails"
+```
+
+`--permission-mode` works with `kage`, `kage -p`, `kage resume` and
+`kage rpc`, and wins over the setting. `--yolo` is short for
+`--permission-mode bypass`. A mode you pick while kage runs lasts for
+the session. `/new`, a session opened from the picker and a clone start
+in the mode of the setting or the flag again.
+
+A project's `.kage/kage.config.stav` can choose any mode except
+`bypass`, which kage ignores there even when you trust the project.
+
+Earlier versions had other modes. `allow` is now `bypass`, `default` is
+now `accept-edits`, and the closest to `deny` is `plan`. kage names the
+replacement when you use an old name.
+
+## rules
+
+The `permissions` table says what happens to one tool or one MCP server,
+whatever the mode would do:
 
 ```stav
 permissions.tools.shell = {
-    # what happens when neither the deny nor the allow list matches.
-    # "allow" (the default), "ask", or "deny".
+    # what happens when neither the deny nor the allow list matches:
+    # "allow", "ask" or "deny". without it, the mode decides.
     default = "ask"
-    # glob patterns. a match runs the call without prompting.
+    # glob patterns. a match runs the call without asking.
     allow = ["git *", "cargo *"]
     # glob patterns. a match refuses the call outright.
     deny = ["rm -rf *"]
@@ -19,11 +77,15 @@ permissions.tools.shell = {
 
 permissions.mcp = {
     # action for the tools of one MCP server: "allow", "ask", or "deny".
-    # servers not listed here fall back to the "*" wildcard, then ask.
+    # servers not listed here fall back to the "*" wildcard, then to the mode.
     github = "allow"
     # "*" = "allow"
 }
 ```
+
+A mode treats a rule's verdict like its own: Bypass Permissions runs a
+call whose rule says `ask`, Don't Ask refuses it, and Plan asks before
+a command that a rule allows.
 
 A `permissions` table in a project's `.kage/kage.config.stav` applies only
 once you trust the project (see
@@ -32,12 +94,13 @@ once you trust the project (see
 ## how rules evaluate
 
 Tool names are literal: `shell`, `write`, `edit`, `web_fetch`,
-`agent`, or any registered MCP tool name such as `github__create_issue`. A built-in
-tool with no `permissions.tools.<name>` entry is always allowed.
+`agent`, or any registered MCP tool name such as `github__create_issue`. The
+mode decides about a tool with no `permissions.tools.<name>` entry.
 
 When an entry exists, the `deny` patterns are checked first, then the
 `allow` patterns, then `default`. First match wins. Within a list,
-patterns are tried in written order.
+patterns are tried in written order. When nothing matches and the entry
+has no `default`, the mode decides.
 
 Patterns match against the tool's command line: the `command` string
 for `shell`, or the compact JSON encoding of the whole input, with
@@ -47,8 +110,8 @@ tool that runs commands. An `allow` pattern never does, so a
 stray `command` field cannot hide what a tool really acts on. The
 globs are the standard `globset` syntax (`*`, `?`, `[...]`).
 
-An entry with only a `deny` list keeps everything else allowed, so you
-can block a few dangerous calls without opting into prompts:
+An entry with only a `deny` list leaves every other call to the mode, so
+you can block a few dangerous calls even in Bypass Permissions:
 
 ```stav
 permissions.tools.shell.deny = ["curl *", "wget *"]
@@ -62,10 +125,11 @@ this order:
 1. a `permissions.tools."<server>__<tool>"` entry, evaluated as above;
 2. otherwise the server's action under `permissions.mcp`;
 3. otherwise the `"*"` wildcard under `permissions.mcp`;
-4. otherwise `ask`.
+4. otherwise the mode, which asks except in Don't Ask and Bypass
+   Permissions.
 
-So an unconfigured MCP tool always asks, while a per-tool entry can
-tighten or loosen one tool of an allowed or denied server:
+A per-tool entry can tighten or loosen one tool of an allowed or denied
+server:
 
 ```stav
 permissions.mcp.github = "allow"
@@ -73,7 +137,7 @@ permissions.mcp.github = "allow"
 permissions.tools.github__create_issue.default = "ask"
 ```
 
-The wildcard yolo's every server at once; an explicit server entry
+The wildcard covers every server at once; an explicit server entry
 beats it, so `"*" = "allow"` with `shell = "deny"` allows everything
 but the shell server:
 
@@ -86,9 +150,9 @@ permissions.mcp = {
 
 This matters most in print mode, which cannot ask: MCP tools there are
 refused until you allow the server, the tool, or all of them through
-the wildcard.
+the wildcard, or start kage in Bypass Permissions.
 
-The ask default covers every configured server, whenever its tools
+The mode covers every configured server, whenever its tools
 appear: at startup, after `/mcp restart`, after an OAuth login, or
 when a server that failed to start comes up later. Servers an editor
 passes over ACP are covered the same way, and `permissions.mcp`
@@ -98,10 +162,10 @@ applies to them by name.
 resources, is not named `<server>__<tool>`. The gate reads the
 `server` argument of each call and combines that server's action with
 any `permissions.tools.mcp_resource` entry: a deny from either
-refuses, an allow from either runs the call, and otherwise it asks.
-So `permissions.mcp.github = "deny"` blocks reads of that server
-even when the tool has an entry, an unlisted server asks, and print
-mode refuses it. A session or always-allow answer covers that server,
+refuses, an allow from either runs the call, and otherwise it asks or
+the mode decides. So `permissions.mcp.github = "deny"` blocks reads of
+that server even when the tool has an entry, and an unlisted server is
+left to the mode. A session or always-allow answer covers that server,
 not the whole tool. A call that names no server only lists what every
 server offers. It is judged by the `"*"` entry, and approving it
 allows `mcp_resource` itself, never the tools of any server.
@@ -109,16 +173,16 @@ allows `mcp_resource` itself, never the tools of any server.
 Resource mentions and MCP prompt commands you type never ask. They
 are part of your prompt, not tool calls.
 
-## what "ask" does per mode
+## who gets asked
 
-| mode | ask behavior |
+| How kage runs | What happens to a call that asks |
 |---|---|
 | TUI | an approval panel replaces the input box. See [approving in the TUI](#approving-in-the-tui). |
-| print (`kage -p`) | the call is denied with an error telling you to add an allow rule. There is no interactive prompt. For an MCP tool the error names both the `permissions.mcp` and the per-tool fix. |
-| ACP (`kage rpc`) | the editor client is asked through `session/request_permission`, with the options allow, allow for this session, and reject. Every tool without a config entry asks here, built-ins included, unless the client asks for the TUI's rules (the kage desktop app does): then tools without an entry run, as they do in the TUI. A config `allow` skips the round-trip, and a config `deny` refuses locally. When the last client holding the session disconnects while a request is open, the request is denied, so the run goes on. |
-| MCP server (`kage mcp serve`) | the call is refused, since there is no one to ask. |
+| print (`kage -p`) | the call is refused, since there is no one to ask. The error names the rule and the `--permission-mode` that would allow it. |
+| ACP (`kage rpc`) | the editor client is asked through `session/request_permission`, with the options allow, allow for this session, and reject. When the last client holding the session disconnects while a request is open, the request is denied, so the run goes on. |
+| MCP server (`kage mcp serve`) | only rules apply here, not modes: a tool without a rule runs, and a call that would ask is refused. |
 
-`ask_user_question` never asks for approval in any mode, since the
+`ask_user_question` never asks for approval, since the
 question itself goes to you (see [questions](/guide/questions)). Only a
 config `deny` refuses it.
 
@@ -167,11 +231,10 @@ server, and option 3 saves `permissions.mcp."*" = "allow"`.
 
 Both allow scopes cover the tool (or server) by name, every call, for
 the rest of the session. `/new`, a session opened from the picker and a
-clone start without them. They are checked before `/permission ask`,
-so an approved tool stops asking even in ask mode, and `/permission
-default` keeps them. They never lift a refusal:
-`/permission deny` and the tool's `deny` patterns in `permissions`
-still apply.
+clone start without them. They are checked before the mode, so an
+approved tool stops asking in Ask First too, and switching modes keeps
+them. They never lift a refusal: Plan mode and the tool's `deny`
+patterns in `permissions` still apply.
 
 "Always allow" also saves `permissions.tools.<name>.default = "allow"`
 in `~/.config/kage/kage.managed.stav`, the file kage keeps beside your
@@ -184,8 +247,8 @@ tool's `deny` patterns count again.
 agent never has more permission than the session that started it:
 
 - The same `permissions` rules apply to an agent's tool calls.
-- The permission mode is shared. `/permission ask` or `/permission
-  deny` covers every agent of the session.
+- The permission mode is shared, so a switch covers every agent of the
+  session.
 - Approvals are shared. "Yes, and allow the tool for the rest of this
   session" covers the main session and every agent under it, and an
   approval given in one agent applies to the others.
@@ -193,8 +256,7 @@ agent never has more permission than the session that started it:
   approval queue, and the panel's title starts with the agent's name.
   Print mode refuses an agent's ask, as it refuses the main session's.
 
-`agent` is a built-in tool, so starting an agent never asks unless you
-add a rule. Its rule matches the compact JSON of the call's input,
+Starting an agent asks only in Plan mode, unless you add a rule. Its rule matches the compact JSON of the call's input,
 which holds `agent`, `description` and `prompt`:
 
 ```stav
@@ -207,10 +269,6 @@ permissions.tools.agent = {
 With this rule `explore` starts without asking, and every other agent
 asks first with `Start agent <name>?`. A call without an `agent` field
 starts `general`.
-
-Over ACP every tool without a rule asks, so the editor approves the
-start of each agent, and each tool call of the agent, unless your
-config allows them.
 
 Project agents can set their own tools and model, so they only load
 once you trust the project. See
@@ -229,16 +287,16 @@ an absolute or `~` path:
 - `~` is your home directory, and on Linux and macOS `~name` is the
   home of the user `name`, as in a shell.
 - Reading and searching outside follows your rules like any other call.
-- A `write` or `edit` outside asks first, even when the rules would
-  allow it. Allow mode (`/permission allow`, `--yolo`), an approval for
-  the session or always, or a `permissions.tools.write` or
+- A `write` or `edit` outside asks first in Accept Edits, where one
+  inside runs. Bypass Permissions, an approval for the session or
+  always, or a `permissions.tools.write` or
   `permissions.tools.edit` entry with `default = "allow"` written
   out lets it through. An entry that leaves the default unset, such as
   one that only adds `deny` patterns, does not, and neither do `allow`
   patterns, since they match the whole call input and not just the
-  path. Print mode and `kage mcp serve` cannot ask, so they refuse it.
-- A `write` or `edit` inside a directory listed in `extra_dirs` runs
-  without asking, as one inside the working directory would:
+  path. Don't Ask, print mode and `kage mcp serve` refuse it.
+- A `write` or `edit` inside a directory listed in `extra_dirs` is
+  treated like one inside the working directory:
 
   ```stav
   permissions.extra_dirs = ["~/notes", "/srv/shared"]
@@ -264,57 +322,15 @@ its file tools stay inside its own checkout.
 The `confine_paths` setting of earlier versions is gone, and kage
 ignores it in an existing config.
 
-## runtime mode (`/permission`)
-
-Switch modes without touching the config file. In the TUI:
-
-    /permission allow   # every call runs this session: the yolo switch
-    /permission ask     # every tool call prompts this session
-    /permission deny    # read-only: reads, searches and fetches run, the rest is refused
-    /permission default # back to the configured rules (allow-all
-                        # unless you configured permissions)
-
-`allow` overrides the configured rules for the session, MCP servers
-included, so nothing prompts; only the tools' `deny` patterns and
-`/permission deny` still refuse. `/perm` is short for
-`/permission`. The `:` command line takes the same command. With no
-argument, `/permission` shows the current mode, such as
-`permission mode: ask`. An active override shows as `allow mode`, `ask mode` or
-`read-only mode` on the input box.
-
-The override lives for the current session only and is never written
-to the config file. `/new`, a session opened from the picker and a
-clone start with the configured rules again. It short-circuits the
-per-tool rules, except a configured deny still denies.
-While `deny` is active the session is read-only: `read`, `grep`,
-`find`, `ls`, `web_fetch` and other read or fetch tools keep their
-configured verdict, and everything else, even allow-listed tools and
-tools approved in the panel, is refused. `mcp_resource` is an MCP
-call, so deny mode refuses it too. While `ask` is active, even
-never-configured tools prompt, except the tools you approved for the
-session or always.
-
 ## plan mode
 
-[Plan mode](/guide/plan-mode) layers its own rules on top: `write`,
-`edit`, `generate_image`, `edit_image` and `generate_speech` are
-refused, and commands (`shell`, agents, MCP tools, and tools of
-unknown risk) always ask, even in `allow` mode and even when approved
-for the session. Configured denies and `/permission deny` still deny.
-
-## yolo (`--yolo`)
-
-`kage --yolo` starts the session in allow mode, the same effect as
-`/permission allow` at startup: every tool call runs without asking,
-MCP servers included, while configured `deny` patterns still refuse.
-With print mode, `kage -p --yolo "..."` lifts the usual
-non-interactive refusal, so asks run instead of failing. `kage rpc
---yolo` opens every ACP session in allow mode, for clients nobody
-watches. A client can still change the mode afterwards. `--yolo` is
-never written to the config file and does not survive the session.
+[Plan mode](/guide/plan-mode) is stricter than the other modes about
+commands: `shell`, agents and MCP tools ask even when a rule allows them
+or you approved them for the session. When you leave it, the session
+goes back to the mode it was in before.
 
 ## validation
 
 Broken configuration refuses to start: empty tool or server names,
-empty patterns, or patterns that do not compile print an error and
-exit 1.
+empty patterns, patterns that do not compile, or an unknown
+`permissions.mode` print an error and exit 1.

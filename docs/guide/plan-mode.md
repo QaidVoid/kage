@@ -6,15 +6,17 @@ Nothing changes until you approve the plan.
 
 ## turning it on
 
-- `shift+tab` toggles plan mode in any editing state (terminals that
-  do not send it can use `/plan`, or bind `action:TogglePlanMode` to
-  another key).
+Plan is one of the [permission modes](/guide/permissions):
+
+- `shift+tab` steps through the modes: Ask First, Accept Edits, Plan.
+  Terminals that do not send it can use `/plan`, or bind
+  `action:CyclePermissionMode` to another key.
 - `/plan on` and `/plan off` set it, and a bare `/plan` toggles it.
 - `/plan <task>` turns plan mode on and sends the task as a prompt,
   for example `/plan move the retry logic into its own module`. It
   refuses while a run is in flight.
 
-The input box shows `plan` while the mode is on, and the empty prompt reads
+The input box shows `Plan` while the mode is on, and the empty prompt reads
 "Describe what to plan". Each switch adds a short note to the
 conversation once, so the model knows which mode it is in.
 
@@ -22,15 +24,14 @@ conversation once, so the model knows which mode it is in.
 
 | Tools | In plan mode |
 | --- | --- |
-| `read`, `grep`, `find`, `ls`, `web_search`, `web_fetch`, `todo_list` | run under the normal permission rules |
+| `read`, `grep`, `find`, `ls`, `web_search`, `web_fetch`, `todo_list` | run unless a rule says otherwise |
 | `ask_user_question` | asks you, as outside plan mode (see [questions](/guide/questions)) |
 | `write`, `edit`, `generate_image`, `edit_image`, `generate_speech` | refused, with a message that names plan mode |
-| `shell`, `agent`, `swarm`, `send_message`, MCP tools | always ask, even in `allow` mode and even when approved for the session |
+| `shell`, `agent`, `swarm`, `send_message`, MCP tools | always ask, even when a rule allows them or you approved them for the session |
 
 Asking before commands lets you approve a read-only command such as
 `git log` while refusing anything else. A `deny` rule in
-`permissions` and `/permission deny` still deny. A tool of unknown
-risk asks.
+`permissions` still refuses. A tool of unknown risk asks.
 
 ## reviewing the plan
 
@@ -56,12 +57,13 @@ it without adding the note again. `/new` starts with plan mode off.
 
 ## its key and color
 
-`shift+tab` runs the `TogglePlanMode` action, so `keybindings` in
-`kage.config.stav` can bind it to another key as well:
+The `TogglePlanMode` action turns plan mode on, and off again into the
+mode you were in before. It has no key of its own, so bind one in
+`kage.config.stav`:
 
 ```stav
 keybindings.bindings = { "<F7>" = "action:TogglePlanMode" }
 ```
 
-The `plan` chip on the input box takes its color from the `KagePlan`
+The word `Plan` on the input box takes its color from the `KagePlan`
 highlight group (see [themes](/guide/themes#groups)).

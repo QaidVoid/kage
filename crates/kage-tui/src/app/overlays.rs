@@ -3,6 +3,7 @@
 use super::*;
 use kage_core::keymap::{ACTIONS, Entry, find_action};
 use kage_core::options::{OptionDef, option_from_json, save_options};
+use kage_core::permissions::PermissionMode;
 
 use super::ivy::candidate_value;
 use crate::overlay::ivy::{
@@ -419,7 +420,7 @@ impl App {
     }
 
     /// Open the permission picker: the agent's own modes on an
-    /// external session, the engine's allow/ask/deny otherwise, with
+    /// external session, kage's otherwise, with
     /// the session's current pick marked `*`.
     pub(crate) fn open_permission_picker(&mut self) {
         let Some(usage) = &self.session_usage else {
@@ -445,7 +446,7 @@ impl App {
                     value: mode.value,
                     label: mode.name,
                     group: None,
-                    right: None,
+                    right: mode.description,
                 })
                 .collect();
             if items.iter().all(|item| item.group.is_none()) {
@@ -458,35 +459,23 @@ impl App {
             );
             return;
         }
-        let current = match permission {
-            Some(kage_core::permissions::PermissionAction::Allow) => "allow",
-            Some(kage_core::permissions::PermissionAction::Ask) => "ask",
-            Some(kage_core::permissions::PermissionAction::Deny) => "deny",
-            None => "default",
-        };
-        let mut items: Vec<PickItem> = [
-            ("allow", "Allow"),
-            ("ask", "Ask"),
-            ("deny", "Deny"),
-            ("default", "Default"),
-        ]
-        .into_iter()
-        .map(|(value, label)| crate::picker::PickItem {
-            badge: Some(if value == current { '*' } else { ' ' }),
-            value: value.to_owned(),
-            label: label.to_owned(),
-            group: None,
-            right: None,
-        })
-        .collect();
-        if items.iter().all(|item| item.group.is_none()) {
-            items.sort_by(|left, right| left.label.cmp(&right.label));
-        }
+        let items: Vec<PickItem> = PermissionMode::ALL
+            .map(|mode| PickItem {
+                badge: Some(if Some(mode) == permission { '*' } else { ' ' }),
+                value: mode.id().to_owned(),
+                label: mode.label().to_owned(),
+                group: None,
+                right: Some(mode.description().to_owned()),
+            })
+            .into();
         self.open_ivy_surface(
             IvySurface::Permission,
             "Permission Mode",
             from_pick_items(CandidateKind::Permission, items),
         );
+        if let (Some(panel), Some(mode)) = (self.ivy.as_mut(), permission) {
+            panel.select_matching(|candidate| candidate_value(candidate) == mode.id());
+        }
     }
 
     /// Title for the session picker, encoding the active scope and

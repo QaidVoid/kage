@@ -21,7 +21,7 @@ Customization can neither remove nor replace these.
 These are the default settings.
 
 ```text
-host:approval = Permissions { tools = {}, mcp = {}, extra_dirs = [] }
+host:approval = Permissions { mode = none, tools = {}, mcp = {}, extra_dirs = [] }
 ```
 
 ## tools
@@ -254,7 +254,9 @@ command:plan = Command {
 command:todo_list = Command { aliases = ["todos"], args = [], subcommands = [] }
 command:permission = Command {
     aliases = ["perm"]
-    args = [choice(name = "mode", optional = true, values = ["allow", "ask", "deny", "default"])]
+    args = [
+        choice(name = "mode", optional = true, values = ["ask", "accept-edits", "plan", "dont-ask", "bypass"])
+    ]
     subcommands = []
 }
 command:login = Command {
@@ -401,6 +403,7 @@ command:quit = Command { aliases = ["q"], args = [], subcommands = [] }
 | `action:YankFocusedBlock` | `Action` | Copy the focused block. |  |  |
 | `action:CycleThinkingLevel` | `Action` | Cycle the thinking level. |  |  |
 | `action:TogglePlanMode` | `Action` | Turn plan mode on or off. | `mode:plan` |  |
+| `action:CyclePermissionMode` | `Action` | Move to the next permission mode. | `host:approval` |  |
 | `action:CyclePane` | `Action` | Toggle focus between the input and the conversation. |  |  |
 | `action:FocusPrev` | `Action` | Focus the previous foldable block. |  |  |
 | `action:FocusNext` | `Action` | Focus the next foldable block. |  |  |
@@ -436,6 +439,7 @@ action:SearchPrev = Action { takes_integer = false }
 action:YankFocusedBlock = Action { takes_integer = false }
 action:CycleThinkingLevel = Action { takes_integer = false }
 action:TogglePlanMode = Action { takes_integer = false }
+action:CyclePermissionMode = Action { takes_integer = false }
 action:CyclePane = Action { takes_integer = false }
 action:FocusPrev = Action { takes_integer = false }
 action:FocusNext = Action { takes_integer = false }
@@ -516,7 +520,6 @@ slot:activity = Slot {
 slot:input_status = Slot {
     left = [
         segment(name = "permission")
-        segment(name = "plan")
         segment(name = "swarm")
         segment(name = "agents")
         segment(name = "tasks")
@@ -696,11 +699,11 @@ agent:general = Agent {
 
 | component | settings | description | requires | owns |
 | --- | --- | --- | --- | --- |
-| `mode:default` | `NoSettings` | Applies configured rules and session approvals. Plan mode adds its own limits. | `host:approval` |  |
-| `mode:ask` | `NoSettings` | Asks before calls not yet approved for the session. Configured denies refuse. | `host:approval` |  |
-| `mode:allow` | `NoSettings` | Skips prompts, but configured denies and the limits of plan mode still apply. | `host:approval` |  |
-| `mode:deny` | `NoSettings` | Runs only questions, reads, searches and fetches that no configured rule denies. | `host:approval` |  |
-| `mode:plan` | `NoSettings` | Refuses write tools. Asks before commands, which can change things if approved. | `host:approval` |  |
+| `mode:ask` | `NoSettings` | Reads and searches run; edits, commands and MCP tools ask first | `host:approval` |  |
+| `mode:accept-edits` | `NoSettings` | Edits inside the project run; commands and MCP tools ask first | `host:approval` |  |
+| `mode:plan` | `NoSettings` | Explores and proposes a plan; edits are refused and commands ask first | `host:approval` |  |
+| `mode:dont-ask` | `NoSettings` | Refuses whatever would ask first, for scripts and CI | `host:approval` |  |
+| `mode:bypass` | `NoSettings` | Everything runs without asking; deny rules still refuse | `host:approval` |  |
 | `mode:swarm` | `NoSettings` | Adds a prompt that asks the model to split work early and delegate it. |  |  |
 
 ## compaction stages
@@ -798,13 +801,25 @@ What happens to a tool call.
 | `ask` | The user decides. |
 | `deny` | It is refused. |
 
+### `PermissionMode`
+
+How a session treats the calls no rule covers.
+
+| variant | description |
+| --- | --- |
+| `ask` | Reads run, the rest asks. |
+| `accept_edits` | Edits inside the project run too. |
+| `plan` | Edits are refused and commands ask until a plan is approved. |
+| `dont_ask` | What would ask is refused. |
+| `bypass` | Everything runs. |
+
 ### `ToolRules`
 
 The permission rules of one tool.
 
 | field | type | description |
 | --- | --- | --- |
-| `default` | `Option<PermissionAction>` | What happens when no pattern matches. Unset means `allow`. |
+| `default` | `Option<PermissionAction>` | What happens when no pattern matches. Unset leaves it to the permission mode. |
 | `allow` | `List<Str>` | Glob patterns of calls that run without a prompt. Defaults to `[]`. |
 | `deny` | `List<Str>` | Glob patterns of calls that are refused. Defaults to `[]`. |
 
@@ -814,6 +829,7 @@ The rules that judge tool calls.
 
 | field | type | description |
 | --- | --- | --- |
+| `mode` | `Option<PermissionMode>` | The mode new sessions start in. Unset means `accept_edits`. |
 | `tools` | `Map<Str, ToolRules>` | Rules by the real name of a tool. |
 | `mcp` | `Map<Str, PermissionAction>` | What happens to the tools of an MCP server, by server name or `*` for all. |
 | `extra_dirs` | `List<Str>` | Directories outside the working directory that file tools change without asking. |

@@ -1,30 +1,30 @@
 //! Tool permission gate (`permissions`).
 //!
 //! [`PermissionGate`] implements [`kage_loop::Hooks::before_tool_call`].
-//! A configured tool resolves through [`PermissionsConfig::check`]; an MCP
-//! tool (`<server>__<tool>`) of a known server without an entry resolves
-//! through [`PermissionsConfig::mcp_action`], which asks for unlisted
-//! servers. The resource tool resolves through the same table by the
+//! The configured rules speak first: the tool's own entry through
+//! [`PermissionsConfig::check_input`], then, for an MCP tool
+//! (`<server>__<tool>`), the server's through
+//! [`PermissionsConfig::mcp_action`]. The resource tool is judged by the
 //! `server` argument of each call, combined with any per-tool entry so
-//! a server deny still refuses and a server allow still runs. Any other
-//! tool gets the gate's fallback action (allow by default, ask for
-//! editor sessions). Deny synthesizes an error output, allow
-//! passes through, and ask blocks the run until an [`Asker`] delivers the
-//! answer, or, when there is none (print mode), denies with a message
-//! pointing at the config. A session mode short-circuits the rules, but
-//! a configured deny still denies. The deny mode is read-only: reads,
-//! searches and fetches keep their configured verdict, everything else
-//! is refused. Tools approved for the session skip the ask, but never a
-//! deny mode or a configured deny.
+//! a server deny still refuses and a server allow still runs. A
+//! configured deny refuses in every mode.
 //!
-//! Plan mode comes first: write tools are refused, command tools and
-//! tools of unknown risk always ask, and `exit_plan` always asks without
-//! ever becoming a session or config grant. A denied `exit_plan` ends
-//! the run.
+//! A call no rule covers is up to the session's [`PermissionMode`] and
+//! the tool's [`Risk`]: reads, searches and fetches run, and so does
+//! starting an agent, whose own calls pass this gate. Edits run from
+//! Accept Edits up, and anything else asks. Asking blocks the run until
+//! an [`Asker`] delivers the answer. In Don't Ask, or without an asker
+//! (print mode), the call is refused with a message naming the rule that
+//! would allow it. Tools approved for the session skip the ask.
+//!
+//! Plan mode comes before the rules that allow: write tools are refused,
+//! command tools and tools of unknown risk always ask, and `exit_plan`
+//! always asks without ever becoming a session or config grant. A denied
+//! `exit_plan` ends the run.
 //!
 //! A `write` or `edit` outside the session's working directory asks
-//! where the rules would allow it by default. Allow mode, a session or
-//! "always" approval, or a `default = "allow"` written in the tool's
+//! where one inside would run. Bypass, a session or "always" approval,
+//! or a `default = "allow"` written in the tool's
 //! `permissions.tools.<name>` entry lets it through.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use crossbeam_channel::{Receiver, select_biased};
 use kage_core::config::Config;
 use kage_core::options::OptionValue;
-use kage_core::permissions::{PermissionAction, PermissionsConfig};
+use kage_core::permissions::{PermissionAction, PermissionMode, PermissionsConfig};
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision, PermissionGrant,
 };
@@ -41,6 +41,8 @@ use kage_core::sync::lock;
 use kage_core::{CancelFlag, Risk, ToolCallId, ToolOutput};
 use kage_loop::Hooks;
 use kage_plugin::{LogLevel, SharedHostLog, default_host_log};
+
+use crate::engine::DELEGATION_TOOLS;
 
 /// The `permissions.mcp` key that applies to every server, which a
 /// resource listing naming no server is judged by.
@@ -80,30 +82,6 @@ pub(crate) fn longest_mcp_owner<'a>(
         .max_by_key(|server| server.len())
 }
 
-/// Source of the configured gate policy, without pretending to have
-/// call arguments. Resource policy selects a server only on the actual call.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConfiguredRule<'a> {
-    Literal,
-    Server(&'a str),
-    Resource,
-    Fallback,
-}
-
-pub(crate) fn configured_rule_source<'a>(
-    rules: &PermissionsConfig,
-    servers: impl Iterator<Item = &'a str>,
-    tool: &str,
-) -> ConfiguredRule<'a> {
-    if tool == kage_mcp::RESOURCE_TOOL {
-        ConfiguredRule::Resource
-    } else if rules.tools.contains_key(tool) {
-        ConfiguredRule::Literal
-    } else {
-        longest_mcp_owner(servers, tool).map_or(ConfiguredRule::Fallback, ConfiguredRule::Server)
-    }
-}
-
 /// A tool call waiting for an interactive decision.
 pub(crate) struct PermissionPrompt {
     pub call_id: ToolCallId,
@@ -133,9 +111,6 @@ pub(crate) type Asker =
 pub(crate) struct PermissionGate {
     rules: Arc<Mutex<PermissionsConfig>>,
     ask: Option<Asker>,
-    /// Action for tools with no `permissions.tools.<name>` entry
-    /// that do not belong to a known MCP server.
-    fallback: PermissionAction,
     /// Alias name to canonical name, copied from the tool registry at
     /// startup. A call the model made as `bash` is judged as `shell`,
     /// so the rules and session approvals for `shell` apply to it. See
@@ -145,14 +120,14 @@ pub(crate) struct PermissionGate {
     /// recognize `<server>__<tool>` names.
     mcp_servers: Arc<[String]>,
     cancel: CancelFlag,
-    /// Session-scoped mode override. `Some(action)` short-circuits
-    /// the per-tool rules for every call except a configured deny;
-    /// `None` (the initial state)
-    /// evaluates the configured rules, which default to allow. Never
-    /// persisted: it lives and dies with this session.
-    mode: Arc<Mutex<Option<PermissionAction>>>,
+    /// The mode a new session starts in: the configured one, or the one
+    /// the process was started with.
+    start: PermissionMode,
+    /// The session's mode, never [`PermissionMode::Plan`]: plan mode
+    /// rides above it in `plan`, so leaving plan mode returns to it.
+    mode: Arc<Mutex<PermissionMode>>,
     /// Tools the user allowed for this session. They skip an ask, but
-    /// not a deny mode or a configured deny. Never persisted.
+    /// not a configured deny. Never persisted.
     session_allowed: Arc<Mutex<BTreeSet<String>>>,
     /// MCP servers the user allowed for this session (an "allow" answer
     /// on one of the server's tools). Same limits as `session_allowed`.
@@ -179,7 +154,7 @@ impl Clone for PermissionGate {
         Self {
             rules: Arc::clone(&self.rules),
             ask: self.ask.clone(),
-            fallback: self.fallback,
+            start: self.start,
             aliases: Arc::clone(&self.aliases),
             mcp_servers: Arc::clone(&self.mcp_servers),
             cancel: self.cancel.clone(),
@@ -196,23 +171,23 @@ impl Clone for PermissionGate {
 }
 
 impl PermissionGate {
-    /// Build a gate from the loaded `permissions` rules. No ask
-    /// channel (print mode): an `ask` verdict denies with a
-    /// non-interactive explanation. Attach the host's cancel flag
-    /// with [`Self::with_cancel`] and the TUI channel with
-    /// [`Self::with_asker`].
+    /// Build a gate from the loaded `permissions`, in the mode they
+    /// name. No ask channel (print mode): what would ask is refused.
+    /// Attach the host's cancel flag with [`Self::with_cancel`] and the
+    /// ask channel with [`Self::with_asker`].
     pub(crate) fn new(rules: PermissionsConfig) -> Self {
+        let start = rules.mode.unwrap_or_default();
         Self {
+            start,
             rules: Arc::new(Mutex::new(rules)),
             ask: None,
-            fallback: PermissionAction::Allow,
             aliases: Arc::new(BTreeMap::new()),
             mcp_servers: Arc::from([]),
             cancel: CancelFlag::new(),
-            mode: Arc::new(Mutex::new(None)),
+            mode: Arc::new(Mutex::new(beneath_plan(start))),
             session_allowed: Arc::new(Mutex::new(BTreeSet::new())),
             session_allowed_servers: Arc::new(Mutex::new(BTreeSet::new())),
-            plan: Arc::new(Mutex::new(false)),
+            plan: Arc::new(Mutex::new(start == PermissionMode::Plan)),
             risks: Arc::new(Mutex::new(BTreeMap::new())),
             config_path: None,
             sink: default_host_log(),
@@ -252,39 +227,52 @@ impl PermissionGate {
         *lock(&self.risks) = risks;
     }
 
-    /// Set the session mode override. `None` clears it, restoring
-    /// the configured per-tool rules. Shared across every clone.
-    pub(crate) fn set_mode(&self, mode: Option<PermissionAction>) {
-        *lock(&self.mode) = mode;
+    /// Start in `mode` instead of the configured one, now and for the
+    /// sessions that follow this one.
+    pub(crate) fn start_in(&mut self, mode: PermissionMode) {
+        self.start = mode;
+        self.set_mode(mode);
     }
 
-    /// Drop the session mode override and the session approvals, for a
-    /// new or switched session. The configured rules stay, including
-    /// the in-memory flips of "always allow".
+    /// Whether a new session starts in plan mode.
+    pub(crate) fn starts_in_plan(&self) -> bool {
+        self.start == PermissionMode::Plan
+    }
+
+    /// Set the session's mode. Plan mode keeps the mode it replaces for
+    /// when it ends. Shared across every clone.
+    pub(crate) fn set_mode(&self, mode: PermissionMode) {
+        let plan = mode == PermissionMode::Plan;
+        self.set_plan(plan);
+        if !plan {
+            *lock(&self.mode) = mode;
+        }
+    }
+
+    /// Return to the starting mode and drop the session approvals, for a
+    /// new or switched session, whose plan mode the caller sets. The
+    /// configured rules stay, including the in-memory flips of "always
+    /// allow".
     pub(crate) fn reset_session(&self) {
-        *lock(&self.mode) = None;
+        *lock(&self.mode) = beneath_plan(self.start);
         lock(&self.session_allowed).clear();
         lock(&self.session_allowed_servers).clear();
     }
 
-    /// Current session mode override, `None` when the configured
-    /// rules decide.
+    /// The session's mode.
     #[must_use]
-    pub(crate) fn mode(&self) -> Option<PermissionAction> {
-        *lock(&self.mode)
+    pub(crate) fn mode(&self) -> PermissionMode {
+        if self.plan() {
+            PermissionMode::Plan
+        } else {
+            *lock(&self.mode)
+        }
     }
 
-    /// Route `ask` verdicts to `asker` instead of denying them.
+    /// Route `ask` verdicts to `asker` instead of refusing them.
     #[must_use]
     pub(crate) fn with_asker(mut self, asker: Asker) -> Self {
         self.ask = Some(asker);
-        self
-    }
-
-    /// Use `action` for tools the configured rules do not mention.
-    #[must_use]
-    pub(crate) fn with_fallback(mut self, action: PermissionAction) -> Self {
-        self.fallback = action;
         self
     }
 
@@ -305,9 +293,8 @@ impl PermissionGate {
     /// Judge aliased calls under the tool's real name.
     ///
     /// Without this, a call the model made as `bash` misses the
-    /// `permissions.tools.shell` entry entirely and falls through to
-    /// the allow-by-default fallback, so a `deny` rule the user wrote
-    /// would not apply. Supply the registry's alias map (see
+    /// `permissions.tools.shell` entry entirely, so a `deny` rule the
+    /// user wrote would not apply. Supply the registry's alias map (see
     /// `ToolRegistry::canonical_name`); an empty map, the default, just
     /// means no aliases are known.
     #[must_use]
@@ -364,25 +351,27 @@ impl PermissionGate {
 
     /// The verdict for the resource tool, which a per-tool entry and
     /// the server's `permissions.mcp` action both govern. A deny
-    /// from either refuses, an allow from either runs the call, and
-    /// otherwise it asks. The server allow has to survive a tool entry
-    /// that only asks, or an always-allow on one server would never
-    /// take effect.
+    /// from either refuses, an allow from either runs the call, and an
+    /// ask from either asks. The server allow has to survive a tool
+    /// entry that only asks, or an always-allow on one server would
+    /// never take effect.
     fn resource_verdict(
-        tool: PermissionAction,
-        server: PermissionAction,
+        tool: Option<PermissionAction>,
+        server: Option<PermissionAction>,
         server_name: String,
-    ) -> (PermissionAction, Rule) {
-        if tool == PermissionAction::Deny {
-            return (PermissionAction::Deny, Rule::Tool);
+    ) -> Option<(PermissionAction, Rule)> {
+        let either = |action| tool == Some(action) || server == Some(action);
+        if tool == Some(PermissionAction::Deny) {
+            Some((PermissionAction::Deny, Rule::Tool))
+        } else if either(PermissionAction::Deny) {
+            Some((PermissionAction::Deny, Rule::Mcp(server_name)))
+        } else if either(PermissionAction::Allow) {
+            Some((PermissionAction::Allow, Rule::Tool))
+        } else if either(PermissionAction::Ask) {
+            Some((PermissionAction::Ask, Rule::Mcp(server_name)))
+        } else {
+            None
         }
-        if server == PermissionAction::Deny {
-            return (PermissionAction::Deny, Rule::Mcp(server_name));
-        }
-        if tool == PermissionAction::Allow || server == PermissionAction::Allow {
-            return (PermissionAction::Allow, Rule::Tool);
-        }
-        (PermissionAction::Ask, Rule::Mcp(server_name))
     }
 
     /// Point the gate at the run's real cancel flag so a Ctrl+C while
@@ -402,7 +391,8 @@ impl PermissionGate {
     }
 
     /// Resolve an `ask` verdict: forward to the host and park until
-    /// it answers, the channel dies, or the run is cancelled. Returns
+    /// it answers, the channel dies, or the run is cancelled. Don't Ask
+    /// refuses instead, except for what plan mode asks about. Returns
     /// `None` to run the tool or `Some(output)` to short-circuit.
     fn ask_user(
         &self,
@@ -412,10 +402,15 @@ impl PermissionGate {
     ) -> Option<ToolOutput> {
         let grants = !matches!(rule, Rule::Review);
         let grant = self.grant_scope(&prompt.tool, &prompt.input, rule);
-        prompt.grant = grant.clone();
+        let silent = *lock(&self.mode) == PermissionMode::DontAsk
+            && !matches!(rule, Rule::Plan | Rule::Review);
+        if silent {
+            return Some(self.unasked(&prompt.tool, rule, &grant, "Don't Ask is on"));
+        }
         let Some(ask) = self.ask.as_ref() else {
-            return Some(non_interactive_output(&prompt.tool, rule));
+            return Some(self.unasked(&prompt.tool, rule, &grant, "nobody can answer here"));
         };
+        prompt.grant = grant.clone();
         let tool = prompt.tool.clone();
         let tool = tool.as_str();
         let Some(reply_rx) = ask(prompt) else {
@@ -453,32 +448,104 @@ impl PermissionGate {
         }
     }
 
-    /// What the configured rules say about a call of `name` on `input`.
-    fn configured_action(&self, name: &str, input: &serde_json::Value) -> (PermissionAction, Rule) {
-        let rules = lock(&self.rules);
-        match configured_rule_source(&rules, self.mcp_servers.iter().map(String::as_str), name) {
-            ConfiguredRule::Resource => {
-                let server = Self::resource_server(input);
-                let Some(tool_action) = rules
-                    .tools
-                    .contains_key(name)
-                    .then(|| rules.check_input(name, input))
-                else {
-                    return (rules.mcp_action(&server), Rule::Mcp(server));
-                };
-                Self::resource_verdict(tool_action, rules.mcp_action(&server), server)
+    /// The refusal of a call that would ask when nothing may ask, with
+    /// `why` and the setting that would allow it.
+    fn unasked(&self, tool: &str, rule: &Rule, grant: &PermissionGrant, why: &str) -> ToolOutput {
+        let allow_tool = format!("`permissions.tools.{tool}.default = \"allow\"`");
+        let remedy = match (rule, grant) {
+            (Rule::Plan | Rule::Review, _) => {
+                return error_output(
+                    tool,
+                    &format!("plan mode asks before this call, and {why}; leave plan mode first"),
+                );
             }
-            ConfiguredRule::Literal => (rules.check_input(name, input), Rule::Tool),
-            ConfiguredRule::Server(name) => (rules.mcp_action(name), Rule::Mcp(name.to_owned())),
-            ConfiguredRule::Fallback => (self.fallback, Rule::Tool),
+            (Rule::Outside, _) => format!(
+                "it is outside the working directory; add the directory to \
+                 `permissions.extra_dirs` or set {allow_tool}"
+            ),
+            (_, PermissionGrant::Server(server)) => format!(
+                "allow the server with `permissions.mcp.{server} = \"allow\"` or the tool \
+                 with {allow_tool}"
+            ),
+            (Rule::Mcp(_), PermissionGrant::Tool) => {
+                "allow every server with `permissions.mcp.\"*\" = \"allow\"`".to_owned()
+            }
+            _ => format!("allow it with {allow_tool}"),
+        };
+        let edits = matches!(rule, Rule::Mode)
+            && lock(&self.risks).get(tool) == Some(&Risk::Write)
+            && *lock(&self.mode) == PermissionMode::Ask;
+        let mode = if edits {
+            PermissionMode::AcceptEdits
+        } else {
+            PermissionMode::Bypass
+        };
+        error_output(
+            tool,
+            &format!(
+                "this call needs approval, and {why}; {remedy}, or start kage with \
+                 `--permission-mode {}`",
+                mode.id()
+            ),
+        )
+    }
+
+    /// What the configured rules say about a call of `name` on `input`,
+    /// or `None` when they do not cover it. A tool's own entry that is
+    /// silent leaves the call to the rule of its server.
+    fn configured_action(
+        &self,
+        name: &str,
+        input: &serde_json::Value,
+    ) -> Option<(PermissionAction, Rule)> {
+        let rules = lock(&self.rules);
+        let tool = rules.check_input(name, input);
+        if name == kage_mcp::RESOURCE_TOOL {
+            let server = Self::resource_server(input);
+            return Self::resource_verdict(tool, rules.mcp_action(&server), server);
+        }
+        if let Some(action) = tool {
+            return Some((action, Rule::Tool));
+        }
+        let server = self.mcp_server_of(name)?;
+        let action = rules.mcp_action(server)?;
+        Some((action, Rule::Mcp(server.to_owned())))
+    }
+
+    /// Whether the call writes outside the working directory and no
+    /// written default allows that.
+    fn strays(&self, name: &str, input: &serde_json::Value) -> bool {
+        let Some(workdir) = self.workdir.as_deref() else {
+            return false;
+        };
+        let rules = lock(&self.rules);
+        !rules.allows_by_default(name) && writes_outside(workdir, &rules.extra_roots(), name, input)
+    }
+
+    /// Why a call that no rule denies has to ask, or `None` when it runs.
+    fn asks(&self, name: &str, input: &serde_json::Value) -> Option<Rule> {
+        let mode = *lock(&self.mode);
+        if mode == PermissionMode::Bypass {
+            return None;
+        }
+        let outside = || self.strays(name, input).then_some(Rule::Outside);
+        match self.configured_action(name, input) {
+            Some((PermissionAction::Allow, _)) => return outside(),
+            Some((_, rule)) => return Some(rule),
+            None => {}
+        }
+        match lock(&self.risks).get(name).copied() {
+            Some(Risk::Read | Risk::Network) => None,
+            Some(Risk::Write) if mode != PermissionMode::Ask => outside(),
+            _ if DELEGATION_TOOLS.contains(&name) => None,
+            _ => Some(Rule::Mode),
         }
     }
 
     /// Which grant an approval should record: the MCP server when the
     /// server rule asked, the tool when a per-tool entry governs the
-    /// call, and the call's natural server scope otherwise. A session
-    /// mode or plan prompt has no configured rule of its own, so it
-    /// follows whichever configured rule would ask after it ends; the
+    /// call, and the call's natural server scope otherwise. A prompt of
+    /// the mode or of plan mode has no configured rule of its own; the
     /// resource tool always uses its server. A review prompt never
     /// grants. A listing that names no server is judged by the
     /// [`ANY_SERVER`] rule but grants only the resource tool, so one
@@ -643,110 +710,70 @@ impl PermissionGate {
             ));
         };
         let name = resolved.as_str();
-        let reads = matches!(
-            lock(&self.risks).get(name),
-            Some(Risk::Read | Risk::Network)
-        );
-        // The deny mode is read-only, so it leaves reads to the rules.
-        let mode = self
-            .mode()
-            .filter(|mode| !(*mode == PermissionAction::Deny && reads));
-        let subject = PermissionsConfig::subject_for_tool(name, input);
-        let configured = self.configured_action(name, input);
-        let denied = mode == Some(PermissionAction::Deny) || configured.0 == PermissionAction::Deny;
-        // A question is the user's own say; there is nothing to approve
-        // first, unless a rule denies the tool.
-        if name == ASK_USER_QUESTION_TOOL && configured.0 != PermissionAction::Deny {
-            return None;
-        }
-        if self.plan() && !denied {
-            let risk = lock(&self.risks).get(name).copied();
-            let rule = if name == EXIT_PLAN_TOOL {
-                Rule::Review
-            } else {
-                match risk {
-                    Some(Risk::Write) => return Some(plan_refusal(name)),
-                    Some(Risk::Read | Risk::Network) => Rule::Tool,
-                    Some(Risk::Exec) | None => Rule::Plan,
-                }
-            };
-            if !matches!(rule, Rule::Tool) {
-                let prompt = PermissionPrompt {
-                    call_id: id.clone(),
-                    tool: name.to_owned(),
-                    subject,
-                    input: input.clone(),
-                    grant: PermissionGrant::Tool,
-                };
-                let answer = self.ask_user(prompt, &rule, persist);
-                return match rule {
-                    Rule::Review => answer.map(plan_not_approved),
-                    _ => answer,
-                };
+        match self.configured_action(name, input) {
+            Some((PermissionAction::Deny, Rule::Mcp(server))) => {
+                return Some(error_output(
+                    name,
+                    &format!("permission denied by permissions.mcp {server}"),
+                ));
             }
-        }
-        if mode != Some(PermissionAction::Deny)
-            && configured.0 != PermissionAction::Deny
-            && self.session_allows(name, input)
-        {
-            return None;
-        }
-        // Deny wins both ways: a deny mode denies all but reads, and a
-        // configured deny survives an allow or ask session mode.
-        let (action, rule) = match mode {
-            None => configured,
-            Some(PermissionAction::Deny) => (PermissionAction::Deny, Rule::Mode),
-            Some(_) if configured.0 == PermissionAction::Deny => configured,
-            Some(action) => (action, Rule::Mode),
-        };
-        let (action, rule) = if action == PermissionAction::Allow
-            && mode.is_none()
-            && !lock(&self.rules).allows_by_default(name)
-            && self.workdir.as_deref().is_some_and(|workdir| {
-                let extra = lock(&self.rules).extra_roots();
-                writes_outside(workdir, &extra, name, input)
-            }) {
-            (PermissionAction::Ask, Rule::Outside)
-        } else {
-            (action, rule)
-        };
-        match (action, &rule) {
-            (PermissionAction::Allow, _) => None,
-            (PermissionAction::Deny, Rule::Mode) => Some(error_output(
-                name,
-                "the session is read-only (permission mode deny): only reads, searches \
-                 and fetches run (`/permission default` restores rules)",
-            )),
-            (PermissionAction::Deny, Rule::Mcp(server)) => Some(error_output(
-                name,
-                &format!("permission denied by permissions.mcp {server}"),
-            )),
-            (PermissionAction::Deny, Rule::Tool | Rule::Plan | Rule::Review | Rule::Outside) => {
-                Some(error_output(
+            Some((PermissionAction::Deny, _)) => {
+                return Some(error_output(
                     name,
                     &format!("permission denied by permissions.tools.{name}"),
-                ))
+                ));
             }
-            (PermissionAction::Ask, _) => self.ask_user(
-                PermissionPrompt {
-                    call_id: id.clone(),
-                    tool: name.to_owned(),
-                    subject,
-                    input: input.clone(),
-                    grant: PermissionGrant::Tool,
-                },
-                &rule,
-                persist,
-            ),
+            _ => {}
         }
+        // A question is the user's own say; there is nothing to approve
+        // first.
+        if name == ASK_USER_QUESTION_TOOL {
+            return None;
+        }
+        let risk = lock(&self.risks).get(name).copied();
+        let rule = match (self.plan(), risk) {
+            (true, _) if name == EXIT_PLAN_TOOL => Rule::Review,
+            (true, Some(Risk::Write)) => return Some(plan_refusal(name)),
+            (true, Some(Risk::Exec) | None) => Rule::Plan,
+            _ if self.session_allows(name, input) => return None,
+            _ => self.asks(name, input)?,
+        };
+        let prompt = PermissionPrompt {
+            call_id: id.clone(),
+            tool: name.to_owned(),
+            subject: PermissionsConfig::subject_for_tool(name, input),
+            input: input.clone(),
+            grant: PermissionGrant::Tool,
+        };
+        let answer = self.ask_user(prompt, &rule, persist);
+        match rule {
+            Rule::Review => answer.map(plan_not_approved),
+            _ => answer,
+        }
+    }
+}
+
+/// The mode new sessions start in: `started`, which the process was
+/// started with, else the user's configured one.
+pub(crate) fn starting_mode(started: Option<PermissionMode>) -> PermissionMode {
+    started
+        .or_else(|| Config::load_default().ok()?.permissions.mode)
+        .unwrap_or_default()
+}
+
+/// The mode a session is in once plan mode ends, when it opens in `mode`.
+pub(crate) fn beneath_plan(mode: PermissionMode) -> PermissionMode {
+    match mode {
+        PermissionMode::Plan => PermissionMode::default(),
+        mode => mode,
     }
 }
 
 /// Where a verdict came from, so refusals name the right remedy.
 enum Rule {
-    /// The session mode override.
+    /// The session's mode, for a call no configured rule covers.
     Mode,
-    /// A `permissions.tools.<name>` entry or the gate's fallback.
+    /// A `permissions.tools.<name>` entry.
     Tool,
     /// The `permissions.mcp` action for this server.
     Mcp(String),
@@ -823,41 +850,6 @@ fn error_output(tool: &str, reason: &str) -> ToolOutput {
     }
 }
 
-/// The print-mode `ask` outcome: there is no one to ask, so the call
-/// is refused with the remedy in the message.
-fn non_interactive_output(tool: &str, rule: &Rule) -> ToolOutput {
-    let text = match rule {
-        Rule::Mcp(server) => {
-            let key = if server == "*" {
-                "\"*\"".to_owned()
-            } else {
-                server.clone()
-            };
-            format!(
-                "permission is `ask` (MCP tools ask by default) and this mode is non-interactive; \
-                 allow the server with `permissions.mcp.{key} = \"allow\"`, \
-                 allow the tool with `permissions.tools.{tool}.default = \"allow\"`, \
-                 or run the interactive TUI"
-            )
-        }
-        Rule::Plan | Rule::Review => format!(
-            "plan mode asks before `{tool}` and this mode is non-interactive; \
-             turn plan mode off or run the interactive TUI"
-        ),
-        Rule::Outside => format!(
-            "`{tool}` outside the working directory asks and this mode is non-interactive; \
-             add the directory to permissions.extra_dirs, allow the tool with \
-             `permissions.tools.{tool}.default = \"allow\"`, run with --yolo, or run \
-             the interactive TUI"
-        ),
-        Rule::Mode | Rule::Tool => format!(
-            "permission is `ask` (permissions.tools.{tool}) and this mode is non-interactive; \
-             add an allow rule or run the interactive TUI"
-        ),
-    };
-    error_output(tool, &text)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -913,21 +905,165 @@ mod tests {
         serde_json::json!({"command": "ls"})
     }
 
+    /// A gate over the tools of [`risks`] for a session in `workdir`.
+    fn working_in(rules: PermissionsConfig, workdir: &Path) -> PermissionGate {
+        let gate = PermissionGate::new(rules).with_workdir(Some(workdir.to_owned()));
+        gate.set_risks(risks());
+        gate
+    }
+
+    /// The risks of the tools the tests call.
+    fn risks() -> BTreeMap<String, Risk> {
+        BTreeMap::from([
+            ("read".to_owned(), Risk::Read),
+            ("web_fetch".to_owned(), Risk::Network),
+            ("write".to_owned(), Risk::Write),
+            ("edit".to_owned(), Risk::Write),
+            ("shell".to_owned(), Risk::Exec),
+            ("agent".to_owned(), Risk::Exec),
+            ("github__create_issue".to_owned(), Risk::Exec),
+        ])
+    }
+
+    /// What `gate` does with a call of `tool`: whether it ran without
+    /// asking, asked, or was refused unasked.
+    fn verdict(gate: &PermissionGate, tool: &str) -> &'static str {
+        let prompted = Arc::new(Mutex::new(false));
+        let asker: Asker = {
+            let prompted = Arc::clone(&prompted);
+            Arc::new(move |_| {
+                *lock(&prompted) = true;
+                let (reply, answer) = crossbeam_channel::bounded(1);
+                reply.send(PermissionDecision::AllowOnce).ok()?;
+                Some(answer)
+            })
+        };
+        let refusal = call(&mut gate.clone().with_asker(asker), tool);
+        match (refusal, *lock(&prompted)) {
+            (Some(_), _) => "refused",
+            (None, true) => "asks",
+            (None, false) => "runs",
+        }
+    }
+
     #[test]
-    fn no_config_allows_every_call() {
-        let mut gate = PermissionGate::new(PermissionsConfig::default());
+    fn each_mode_judges_the_tools_no_rule_covers() {
+        let tools = [
+            "read",
+            "web_fetch",
+            "write",
+            "shell",
+            "agent",
+            "github__create_issue",
+            "mystery",
+        ];
+        for (mode, verdicts) in [
+            (
+                PermissionMode::Ask,
+                ["runs", "runs", "asks", "asks", "runs", "asks", "asks"],
+            ),
+            (
+                PermissionMode::AcceptEdits,
+                ["runs", "runs", "runs", "asks", "runs", "asks", "asks"],
+            ),
+            (
+                PermissionMode::Plan,
+                ["runs", "runs", "refused", "asks", "asks", "asks", "asks"],
+            ),
+            (
+                PermissionMode::DontAsk,
+                [
+                    "runs", "runs", "runs", "refused", "runs", "refused", "refused",
+                ],
+            ),
+            (
+                PermissionMode::Bypass,
+                ["runs", "runs", "runs", "runs", "runs", "runs", "runs"],
+            ),
+        ] {
+            let gate = github_gate(PermissionsConfig {
+                mode: Some(mode),
+                ..PermissionsConfig::default()
+            });
+            gate.set_risks(risks());
+            assert_eq!(gate.mode(), mode);
+            assert_eq!(tools.map(|tool| verdict(&gate, tool)), verdicts, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn rules_and_approvals_decide_before_the_mode() {
+        let judge = |rule, mode, approve: bool| {
+            let gate = PermissionGate::new(rules_for(rule));
+            gate.set_risks(risks());
+            gate.set_mode(mode);
+            if approve {
+                gate.allow_for_session("shell", &PermissionGrant::Tool);
+            }
+            verdict(&gate, "shell")
+        };
+        for mode in PermissionMode::ALL {
+            assert_eq!(
+                judge(PermissionAction::Deny, mode, true),
+                "refused",
+                "{mode:?}"
+            );
+            let (allowed, asking, approved) = match mode {
+                PermissionMode::Plan => ("asks", "asks", "asks"),
+                PermissionMode::DontAsk => ("runs", "refused", "runs"),
+                PermissionMode::Bypass => ("runs", "runs", "runs"),
+                PermissionMode::Ask | PermissionMode::AcceptEdits => ("runs", "asks", "runs"),
+            };
+            assert_eq!(
+                judge(PermissionAction::Allow, mode, false),
+                allowed,
+                "{mode:?}"
+            );
+            assert_eq!(
+                judge(PermissionAction::Ask, mode, false),
+                asking,
+                "{mode:?}"
+            );
+            assert_eq!(
+                judge(PermissionAction::Ask, mode, true),
+                approved,
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaving_plan_mode_returns_to_the_mode_before_it() {
+        let gate = PermissionGate::new(PermissionsConfig::default());
+        gate.set_mode(PermissionMode::Ask);
+        gate.set_mode(PermissionMode::Plan);
+        assert_eq!(gate.mode(), PermissionMode::Plan);
+        gate.set_plan(false);
+        assert_eq!(gate.mode(), PermissionMode::Ask);
+    }
+
+    #[test]
+    fn a_refused_call_names_the_rule_and_the_mode_that_allow_it() {
+        let gate = github_gate(PermissionsConfig::default());
+        gate.set_risks(risks());
+        let refusal = |tool: &str| call(&mut gate.clone(), tool).unwrap().text;
+        let shell = refusal("shell");
         assert!(
-            gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-                .is_none()
+            shell.contains(r#"`permissions.tools.shell.default = "allow"`"#)
+                && shell.contains("--permission-mode bypass"),
+            "{shell}"
         );
+        let server = refusal("github__create_issue");
         assert!(
-            gate.before_tool_call(
-                &kage_core::ToolCallId::new("call"),
-                "write",
-                &serde_json::json!({})
-            )
-            .is_none()
+            server.contains(r#"`permissions.mcp.github = "allow"`"#),
+            "{server}"
         );
+        gate.set_mode(PermissionMode::Ask);
+        let write = refusal("write");
+        assert!(write.contains("--permission-mode accept-edits"), "{write}");
+        gate.set_mode(PermissionMode::DontAsk);
+        let silent = refusal("shell");
+        assert!(silent.contains("Don't Ask is on"), "{silent}");
     }
 
     #[test]
@@ -1003,67 +1139,6 @@ mod tests {
     }
 
     #[test]
-    fn mode_deny_overrides_allow_rules() {
-        let mut gate = PermissionGate::new(rules_for(PermissionAction::Allow));
-        gate.set_mode(Some(PermissionAction::Deny));
-        let out = gate
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-            .unwrap();
-        assert!(out.is_error);
-        assert!(out.text.contains("permission mode deny"), "{}", out.text);
-        gate.set_mode(None);
-        assert!(
-            gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn mode_ask_overrides_allow_rules_and_uses_channel() {
-        let (ask_tx, ask_rx) = channel_asker();
-        let gate = PermissionGate::new(rules_for(PermissionAction::Allow)).with_asker(ask_tx);
-        gate.set_mode(Some(PermissionAction::Ask));
-        let (done_tx, done_rx) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let mut gate = gate;
-            let out =
-                gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input());
-            let _ = done_tx.send(out.is_none());
-        });
-        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        ask.reply.send(PermissionDecision::Deny).unwrap();
-        handle.join().unwrap();
-        assert!(!done_rx.recv_timeout(Duration::from_secs(5)).unwrap());
-    }
-
-    #[test]
-    fn mode_allow_does_not_override_configured_deny() {
-        let gate = PermissionGate::new(rules_for(PermissionAction::Deny));
-        let mut clone = gate.clone();
-        gate.set_mode(Some(PermissionAction::Allow));
-        let out = clone
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-            .unwrap();
-        assert!(out.is_error);
-        assert_eq!(
-            out.text,
-            "`shell`: permission denied by permissions.tools.shell"
-        );
-        assert_eq!(clone.mode(), Some(PermissionAction::Allow));
-    }
-
-    #[test]
-    fn mode_ask_does_not_override_configured_deny() {
-        let mut gate = PermissionGate::new(rules_for(PermissionAction::Deny));
-        gate.set_mode(Some(PermissionAction::Ask));
-        let out = gate
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-            .unwrap();
-        assert!(out.is_error);
-        assert!(out.text.contains("permission denied by"), "{}", out.text);
-    }
-
-    #[test]
     fn deny_by_rule_synthesizes_error_output() {
         let mut gate = PermissionGate::new(rules_for(PermissionAction::Deny));
         let out = gate
@@ -1083,7 +1158,7 @@ mod tests {
             .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
             .unwrap();
         assert!(out.is_error);
-        assert!(out.text.contains("non-interactive"), "{}", out.text);
+        assert!(out.text.contains("needs approval"), "{}", out.text);
         assert!(out.text.contains("permissions.tools.shell"), "{}", out.text);
     }
 
@@ -1092,9 +1167,7 @@ mod tests {
         let workdir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let (ask_tx, ask_rx) = channel_asker();
-        let gate = PermissionGate::new(PermissionsConfig::default())
-            .with_workdir(Some(workdir.path().to_owned()))
-            .with_asker(ask_tx);
+        let gate = working_in(PermissionsConfig::default(), workdir.path()).with_asker(ask_tx);
         let inside = serde_json::json!({ "path": "notes.txt", "content": "x" });
         let away = serde_json::json!({ "path": outside.path().join("notes.txt"), "content": "x" });
         let id = kage_core::ToolCallId::new("call");
@@ -1133,7 +1206,7 @@ mod tests {
                 ..ToolPermissionRules::default()
             },
         );
-        let mut gate = PermissionGate::new(rules).with_workdir(Some(workdir.path().to_owned()));
+        let mut gate = working_in(rules, workdir.path());
         let id = kage_core::ToolCallId::new("call");
         for key in ["path", "filePath"] {
             let away = serde_json::json!({ key: outside.path().join("a.txt"), "old_str": "a", "new_str": "b" });
@@ -1143,11 +1216,15 @@ mod tests {
                 "{key}: {}",
                 refused.text
             );
-            assert!(refused.text.contains("--yolo"), "{}", refused.text);
+            assert!(
+                refused.text.contains("--permission-mode bypass"),
+                "{}",
+                refused.text
+            );
         }
         let home = serde_json::json!({ "path": "~/kage-outside-test.txt", "old_str": "a", "new_str": "b" });
         assert!(gate.before_tool_call(&id, "edit", &home).is_some());
-        gate.set_mode(Some(PermissionAction::Allow));
+        gate.set_mode(PermissionMode::Bypass);
         let away = serde_json::json!({ "path": outside.path().join("a.txt"), "old_str": "a", "new_str": "b" });
         assert!(gate.before_tool_call(&id, "edit", &away).is_none());
     }
@@ -1161,7 +1238,7 @@ mod tests {
             extra_dirs: vec![extra.path().display().to_string()],
             ..PermissionsConfig::default()
         };
-        let mut gate = PermissionGate::new(rules).with_workdir(Some(workdir.path().to_owned()));
+        let mut gate = working_in(rules, workdir.path());
         let id = kage_core::ToolCallId::new("call");
         let inside = serde_json::json!({ "path": extra.path().join("notes/a.md"), "content": "x" });
         assert!(gate.before_tool_call(&id, "write", &inside).is_none());
@@ -1181,7 +1258,7 @@ mod tests {
         let work = root.path().join("work");
         std::fs::create_dir(&work).unwrap();
         std::os::unix::fs::symlink(root.path(), work.join("up")).unwrap();
-        let mut gate = PermissionGate::new(PermissionsConfig::default()).with_workdir(Some(work));
+        let mut gate = working_in(PermissionsConfig::default(), &work);
         let through = serde_json::json!({ "path": "up/a.txt", "content": "x" });
         let refused = gate
             .before_tool_call(&kage_core::ToolCallId::new("call"), "write", &through)
@@ -1200,7 +1277,7 @@ mod tests {
         let work = root.path().join("work");
         std::fs::create_dir(&work).unwrap();
         std::os::unix::fs::symlink("../away.txt", work.join("notes.md")).unwrap();
-        let mut gate = PermissionGate::new(PermissionsConfig::default()).with_workdir(Some(work));
+        let mut gate = working_in(PermissionsConfig::default(), &work);
         let through = serde_json::json!({ "path": "notes.md", "content": "x" });
         let refused = gate
             .before_tool_call(&kage_core::ToolCallId::new("call"), "write", &through)
@@ -1224,7 +1301,7 @@ mod tests {
                 ..ToolPermissionRules::default()
             },
         );
-        let mut gate = PermissionGate::new(rules).with_workdir(Some(workdir.path().to_owned()));
+        let mut gate = working_in(rules, workdir.path());
         let away = serde_json::json!({ "path": outside.path().join("a.txt"), "content": "x" });
         assert!(
             gate.before_tool_call(&kage_core::ToolCallId::new("call"), "write", &away)
@@ -1315,12 +1392,12 @@ mod tests {
         if mcp {
             assert_eq!(
                 lock(&gate.rules).mcp_action("github"),
-                PermissionAction::Allow
+                Some(PermissionAction::Allow)
             );
         } else {
             assert_eq!(
                 lock(&gate.rules).check("shell", "ls"),
-                PermissionAction::Allow
+                Some(PermissionAction::Allow)
             );
         }
         let mut gate = gate.with_asker(panicking_asker());
@@ -1413,13 +1490,13 @@ mod tests {
         );
         assert_eq!(
             lock(&gate2.rules).check("shell", "anything"),
-            PermissionAction::Allow
+            Some(PermissionAction::Allow)
         );
         // The decision landed in the user config file.
         let saved = Config::load(&path).unwrap();
         assert_eq!(
             saved.permissions.check("shell", "anything"),
-            PermissionAction::Allow
+            Some(PermissionAction::Allow)
         );
     }
 
@@ -1428,7 +1505,7 @@ mod tests {
     fn answer_ask(gate: &PermissionGate, decision: PermissionDecision) -> bool {
         let (ask_tx, ask_rx) = channel_asker();
         let mut gate = gate.clone().with_asker(ask_tx);
-        gate.set_mode(Some(PermissionAction::Ask));
+        gate.set_mode(PermissionMode::Ask);
         let handle = std::thread::spawn(move || {
             gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
                 .is_none()
@@ -1456,7 +1533,7 @@ mod tests {
         );
         assert_eq!(
             lock(&gate.rules).check("shell", "ls"),
-            PermissionAction::Ask
+            Some(PermissionAction::Ask)
         );
         assert!(!path.exists());
     }
@@ -1476,7 +1553,7 @@ mod tests {
         let saved = Config::load(&path).unwrap();
         assert_eq!(
             saved.permissions.check("shell", "anything"),
-            PermissionAction::Allow
+            Some(PermissionAction::Allow)
         );
     }
 
@@ -1487,7 +1564,7 @@ mod tests {
         let edit = |file: &str| serde_json::json!({"path": file, "old_str": "a", "new_str": "b"});
         let gate =
             PermissionGate::new(PermissionsConfig::default()).with_persist_path(path.clone());
-        gate.set_mode(Some(PermissionAction::Ask));
+        gate.set_mode(PermissionMode::Ask);
         let (ask_tx, ask_rx) = channel_asker();
         let mut first = gate.clone().with_asker(ask_tx);
         let first_input = edit("src/main.rs");
@@ -1513,7 +1590,7 @@ mod tests {
         let saved = Config::load(&path).unwrap();
         assert_eq!(
             saved.permissions.check("edit", "anything"),
-            PermissionAction::Allow
+            Some(PermissionAction::Allow)
         );
     }
 
@@ -1553,12 +1630,12 @@ mod tests {
         assert!(answer_ask(&gate, PermissionDecision::AllowSession));
         gate.persist_allow_always("write", &PermissionGrant::Tool);
         gate.reset_session();
-        assert_eq!(gate.mode(), None);
+        assert_eq!(gate.mode(), PermissionMode::AcceptEdits);
         let mut gate = gate;
         let out = gate
             .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
             .unwrap();
-        assert!(out.text.contains("non-interactive"), "{}", out.text);
+        assert!(out.text.contains("needs approval"), "{}", out.text);
         assert!(call(&mut gate, "write").is_none());
     }
 
@@ -1569,7 +1646,7 @@ mod tests {
         let gate = PermissionGate::new(rules);
         assert!(answer_ask(&gate, PermissionDecision::AllowSession));
         let mut gate = gate.with_asker(panicking_asker());
-        gate.set_mode(None);
+        gate.set_mode(PermissionMode::AcceptEdits);
         assert!(
             gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
                 .is_none()
@@ -1582,40 +1659,6 @@ mod tests {
             )
             .unwrap();
         assert!(out.text.contains("permission denied"), "{}", out.text);
-    }
-
-    #[test]
-    fn deny_mode_is_read_only() {
-        let mut gate = PermissionGate::new(PermissionsConfig::default());
-        gate.set_risks(BTreeMap::from([
-            ("read".to_owned(), Risk::Read),
-            ("web_fetch".to_owned(), Risk::Network),
-            ("write".to_owned(), Risk::Write),
-        ]));
-        gate.set_mode(Some(PermissionAction::Deny));
-        let call = |gate: &mut PermissionGate, tool: &str| {
-            gate.before_tool_call(
-                &kage_core::ToolCallId::new("call"),
-                tool,
-                &serde_json::json!({}),
-            )
-        };
-        assert!(call(&mut gate, "read").is_none(), "reads run");
-        assert!(call(&mut gate, "web_fetch").is_none(), "fetches run");
-        let refused = call(&mut gate, "write").expect("writes are refused");
-        assert!(refused.text.contains("read-only"), "{}", refused.text);
-    }
-
-    #[test]
-    fn deny_mode_denies_a_session_allowed_tool() {
-        let gate = PermissionGate::new(rules_for(PermissionAction::Ask));
-        assert!(answer_ask(&gate, PermissionDecision::AllowSession));
-        let mut gate = gate;
-        gate.set_mode(Some(PermissionAction::Deny));
-        let out = gate
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-            .unwrap();
-        assert!(out.text.contains("permission mode deny"), "{}", out.text);
     }
 
     #[test]
@@ -1695,7 +1738,7 @@ mod tests {
 
     /// The bypass this guards: a call arriving as `bash` used to miss
     /// the `shell` rules and fall through to the allow-by-default
-    /// fallback, so a user's `deny` never applied.
+    /// mode, so a user's `deny` never applied.
     #[test]
     fn an_aliased_call_is_judged_under_the_real_tool_name() {
         let mut rules = PermissionsConfig::default();
@@ -1889,16 +1932,6 @@ mod tests {
     }
 
     #[test]
-    fn unconfigured_mcp_tool_asks_and_builtins_stay_allowed() {
-        let mut gate = github_gate(PermissionsConfig::default());
-        let out = call(&mut gate, "github__create_issue").unwrap();
-        assert!(out.is_error);
-        assert!(out.text.contains("non-interactive"), "{}", out.text);
-        assert!(call(&mut gate, "shell").is_none());
-        assert!(call(&mut gate, "other__tool").is_none());
-    }
-
-    #[test]
     fn mcp_server_allow_and_deny_apply() {
         let mut rules = PermissionsConfig::default();
         rules
@@ -1949,7 +1982,7 @@ mod tests {
         let mut gate = github_gate(rules);
         assert!(call_resource(&mut gate, "github").is_none());
         let out = call_resource(&mut gate, "quartz").expect("an unlisted server still asks");
-        assert!(out.text.contains("non-interactive"), "{}", out.text);
+        assert!(out.text.contains("needs approval"), "{}", out.text);
     }
 
     /// Print mode used to fall through to the allow default for this
@@ -1969,7 +2002,9 @@ mod tests {
     /// whose TOML key has to be quoted.
     #[test]
     fn print_mode_resource_list_quotes_the_wildcard_key() {
-        let mut gate = github_gate(PermissionsConfig::default());
+        let mut rules = PermissionsConfig::default();
+        rules.mcp.insert("*".to_owned(), PermissionAction::Ask);
+        let mut gate = github_gate(rules);
         let out = gate
             .before_tool_call(
                 &kage_core::ToolCallId::new("call"),
@@ -1986,15 +2021,6 @@ mod tests {
     }
 
     #[test]
-    fn deny_mode_refuses_mcp_resource() {
-        let mut gate = github_gate(PermissionsConfig::default());
-        gate.set_risks(BTreeMap::from([("mcp_resource".to_owned(), Risk::Exec)]));
-        gate.set_mode(Some(PermissionAction::Deny));
-        let out = call_resource(&mut gate, "github").expect("an MCP call is not a read");
-        assert!(out.text.contains("read-only"), "{}", out.text);
-    }
-
-    #[test]
     fn a_session_allow_on_mcp_resource_covers_only_that_server() {
         let gate = github_gate(PermissionsConfig::default());
         gate.allow_for_session(
@@ -2005,7 +2031,7 @@ mod tests {
         assert!(call_resource(&mut allowed, "github").is_none());
         let mut unlisted = gate;
         let out = call_resource(&mut unlisted, "quartz").expect("another server still asks");
-        assert!(out.text.contains("non-interactive"), "{}", out.text);
+        assert!(out.text.contains("needs approval"), "{}", out.text);
     }
 
     #[test]
@@ -2054,7 +2080,7 @@ mod tests {
         let saved = Config::load(&path).unwrap();
         assert_eq!(
             saved.permissions.mcp_action("github"),
-            PermissionAction::Allow
+            Some(PermissionAction::Allow)
         );
         assert!(saved.permissions.tools.is_empty());
     }
@@ -2158,12 +2184,12 @@ mod tests {
         let saved = Config::load(&path).unwrap();
         assert_eq!(
             saved.permissions.check("github__create_issue", "{}"),
-            PermissionAction::Allow
+            Some(PermissionAction::Allow)
         );
         let mut reopened = github_gate(saved.permissions);
         assert!(call(&mut reopened, "github__create_issue").is_none());
         let out = call(&mut reopened, "github__list_issues").expect("the server still asks");
-        assert!(out.text.contains("non-interactive"), "{}", out.text);
+        assert!(out.text.contains("needs approval"), "{}", out.text);
     }
 
     /// Drive one ask on `gate` and return the scope it names.
@@ -2260,18 +2286,23 @@ mod tests {
     }
 
     #[test]
-    fn per_tool_entry_beats_server_default() {
-        let mut rules = PermissionsConfig::default();
-        rules
-            .mcp
-            .insert("github".to_owned(), PermissionAction::Deny);
-        rules.tools.insert(
-            "github__list_issues".to_owned(),
-            ToolPermissionRules::default(),
-        );
-        let mut gate = github_gate(rules);
-        assert!(call(&mut gate, "github__list_issues").is_none());
-        assert!(call(&mut gate, "github__create_issue").is_some());
+    fn per_tool_entry_beats_the_server_unless_it_is_silent() {
+        let judge = |default| {
+            let mut rules = PermissionsConfig::default();
+            rules
+                .mcp
+                .insert("github".to_owned(), PermissionAction::Deny);
+            rules.tools.insert(
+                "github__list_issues".to_owned(),
+                ToolPermissionRules {
+                    default,
+                    ..ToolPermissionRules::default()
+                },
+            );
+            verdict(&github_gate(rules), "github__list_issues")
+        };
+        assert_eq!(judge(Some(PermissionAction::Allow)), "runs");
+        assert_eq!(judge(None), "refused");
     }
 
     #[test]
@@ -2282,19 +2313,6 @@ mod tests {
             PermissionGate::new(rules).with_mcp_servers(vec!["a".to_owned(), "a__b".to_owned()]);
         assert!(call(&mut gate, "a__b__tool").is_none());
         assert!(call(&mut gate, "a__tool").is_some());
-    }
-
-    #[test]
-    fn allowed_server_skips_the_asker_under_ask_fallback() {
-        let mut rules = PermissionsConfig::default();
-        rules
-            .mcp
-            .insert("github".to_owned(), PermissionAction::Allow);
-        let asker: Asker = Arc::new(|_| panic!("allowed server must not ask"));
-        let mut gate = github_gate(rules)
-            .with_fallback(PermissionAction::Ask)
-            .with_asker(asker);
-        assert!(call(&mut gate, "github__create_issue").is_none());
     }
 
     #[test]
@@ -2317,7 +2335,7 @@ mod tests {
     fn gate_composes_as_plain_hooks() {
         // The gate must work wherever a `dyn Hooks` is placed, like
         // the innermost layer under TuiHooks.
-        let mut gate = PermissionGate::new(PermissionsConfig::default());
+        let mut gate = PermissionGate::new(rules_for(PermissionAction::Allow));
         let hooks: &mut dyn Hooks = &mut gate;
         assert!(
             hooks
@@ -2390,7 +2408,7 @@ mod tests {
         let saved = Config::load(&path).unwrap();
         assert_eq!(
             saved.permissions.mcp_action("github"),
-            PermissionAction::Allow
+            Some(PermissionAction::Allow)
         );
         assert!(saved.permissions.tools.is_empty());
     }

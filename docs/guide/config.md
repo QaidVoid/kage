@@ -233,8 +233,9 @@ agents = {
 }
 
 permissions = {
-    # tool permission rules. built-in tools are allowed unless configured
-    # and MCP tools ask. see the permissions guide for the full reference.
+    # the mode new sessions start in: "ask", "accept-edits", "plan",
+    # "dont-ask" or "bypass". see the permissions guide.
+    # mode = "accept-edits"
     # extra_dirs = ["~/notes"]   # write and edit here without asking
     # tools.shell = {
     #     default = "ask"
@@ -609,7 +610,7 @@ answers with a link instead of the image is followed only when the link
 is on the endpoint's own host: kage fetches it without the key and
 without following a redirect. A link to any other host is refused.
 
-The tool counts as a write: plan mode and a read-only session refuse
+The tool counts as a write: plan mode refuses
 it, as they refuse `write`, and permission rules name it
 `generate_image`. Each call costs a generation, so to approve each one
 first:
@@ -711,7 +712,7 @@ why.
 The server's limits on text length and voices are its own. When it
 refuses a call, its message reaches the model as written.
 
-The tool counts as a write: plan mode and a read-only session refuse
+The tool counts as a write: plan mode refuses
 it, as they refuse `write`, and permission rules name it
 `generate_speech`. Each call costs a synthesis, so to approve each one
 first:

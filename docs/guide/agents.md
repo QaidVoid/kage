@@ -430,8 +430,8 @@ asks on the next start.
 | Session file | a file next to the parent's when the parent is recorded |
 
 An agent never gets more permission than its parent. It uses the same
-permission gate, so `/permission deny` in the main session makes the
-agents read-only too, and approving a tool "for the rest of this session"
+permission gate, so a mode you pick in the main session covers the
+agents too, and approving a tool "for the rest of this session"
 covers every agent of the session.
 
 ## limits
@@ -751,8 +751,7 @@ the session's agents in the session's own `usage_update`. The kage
 desktop and browser clients identify themselves to `kage rpc`, and
 their idle sessions start a run to read a result, as the TUI does.
 
-ACP asks for every tool without a config entry, and `agent` is no
-exception, so the editor approves the start of each agent unless your
-config allows it (see [permissions](/guide/permissions#agents)).
+The editor is asked about the tool calls of an agent as it is about the
+session's own (see [permissions](/guide/permissions#agents)).
 Editor sessions are recorded like TUI sessions, and so are their
 agents. Agent sessions stay out of the editor's session list.

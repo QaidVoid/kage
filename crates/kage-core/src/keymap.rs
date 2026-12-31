@@ -473,6 +473,7 @@ pub const ACTIONS: &[ActionDef] = &[
     action("YankFocusedBlock", "Copy the focused block."),
     action("CycleThinkingLevel", "Cycle the thinking level."),
     action("TogglePlanMode", "Turn plan mode on or off."),
+    action("CyclePermissionMode", "Move to the next permission mode."),
     action(
         "CyclePane",
         "Toggle focus between the input and the conversation.",

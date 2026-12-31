@@ -107,6 +107,7 @@ struct Rule {
     deny: Option<List<Str>>
 }
 struct Permissions {
+    mode: Option<Str>
     tools: Option<Map<Str, Rule>>
     mcp: Option<Map<Str, Str>>
     extra_dirs: Option<List<Str>>

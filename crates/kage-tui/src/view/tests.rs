@@ -871,6 +871,7 @@ fn the_glyph_stays_on_the_first_logical_line_and_the_rule_counts_hidden_lines() 
     input.paste(&format!("\n{}", lines(7..=12)));
     let usage = SessionUsage {
         model: "fake:m".into(),
+        permission_mode: Some(kage_core::permissions::PermissionMode::AcceptEdits),
         ..SessionUsage::default()
     };
     let rows = snapshot_frame(
@@ -889,7 +890,7 @@ fn the_glyph_stays_on_the_first_logical_line_and_the_rule_counts_hidden_lines() 
         "{rows:#?}"
     );
     assert!(body.iter().all(|r| !r.contains('\u{203a}')), "{rows:#?}");
-    assert!(bottom.contains(" ask when needed "), "{rows:#?}");
+    assert!(bottom.contains(" Accept Edits "), "{rows:#?}");
     assert!(
         bottom.ends_with("4 more lines above \u{2500}\u{256f}"),
         "{rows:#?}"
@@ -952,6 +953,7 @@ fn the_box_holds_the_session_state_and_the_footer_the_hint() {
         input_tokens: 14_000,
         current_context: 24_000,
         context_window: 200_000,
+        permission_mode: Some(kage_core::permissions::PermissionMode::AcceptEdits),
         ..SessionUsage::default()
     };
     let agents = [AgentRow {
@@ -978,7 +980,7 @@ fn the_box_holds_the_session_state_and_the_footer_the_hint() {
         unreachable!()
     };
     assert!(
-        edge.starts_with("\u{2570}\u{2500} ask when needed \u{b7} 1 agent (1 bg) \u{2501}"),
+        edge.starts_with("\u{2570}\u{2500} Accept Edits \u{b7} 1 agent (1 bg) \u{2501}"),
         "{edge:?}"
     );
     assert!(
@@ -1046,6 +1048,7 @@ fn footer_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
 fn footer_alerts_follow_permission_before_other_status_with_a_separator() {
     let usage = SessionUsage {
         model: "fake:model".into(),
+        permission_mode: Some(kage_core::permissions::PermissionMode::AcceptEdits),
         ..SessionUsage::default()
     };
     let mut status = StatusCtx {
@@ -1062,12 +1065,12 @@ fn footer_alerts_follow_permission_before_other_status_with_a_separator() {
     };
     assert_eq!(
         footer_rows(&paint_footer(&status, Some(&usage), 80, 1, 0)),
-        [" ask when needed \u{b7} 1 alert \u{b7} 2 agents"]
+        [" Accept Edits \u{b7} 1 alert \u{b7} 2 agents"]
     );
     status.unread_notifications = 0;
     assert_eq!(
         footer_rows(&paint_footer(&status, Some(&usage), 80, 1, 0)),
-        [" ask when needed \u{b7} 2 agents"]
+        [" Accept Edits \u{b7} 2 agents"]
     );
 }
 
@@ -1244,6 +1247,7 @@ fn unread_alerts_show_once_in_the_footer() {
         model: "fake:model".into(),
         current_context: 24_000,
         context_window: 200_000,
+        permission_mode: Some(kage_core::permissions::PermissionMode::AcceptEdits),
         ..SessionUsage::default()
     };
     let status = StatusCtx {
@@ -1319,6 +1323,7 @@ fn the_footer_shows_swarm_and_background_task_segments() {
         model: "fake:m".into(),
         swarm: true,
         shells: 2,
+        permission_mode: Some(kage_core::permissions::PermissionMode::AcceptEdits),
         ..SessionUsage::default()
     };
     let status = StatusCtx {
@@ -1343,13 +1348,14 @@ fn the_footer_shows_swarm_and_background_task_segments() {
     );
     let footer = rows.last().unwrap();
     assert!(
-        footer.starts_with(" ask when needed \u{b7} swarm \u{b7} 2 shells"),
+        footer.starts_with(" Accept Edits \u{b7} swarm \u{b7} 2 shells"),
         "{footer:?}"
     );
 
     // Off and none: the segments vanish instead of leaving gaps.
     let usage = SessionUsage {
         model: "fake:m".into(),
+        permission_mode: Some(kage_core::permissions::PermissionMode::AcceptEdits),
         ..SessionUsage::default()
     };
     let rows = snapshot_frame(
@@ -1360,7 +1366,7 @@ fn the_footer_shows_swarm_and_background_task_segments() {
         Some(&usage),
         Rect::new(0, 0, 100, 8),
     );
-    assert_eq!(rows.last().unwrap(), " ask when needed");
+    assert_eq!(rows.last().unwrap(), " Accept Edits");
 }
 
 #[test]
@@ -1370,6 +1376,7 @@ fn the_footer_stacks_its_spec_rows_and_heights_follow() {
         input_tokens: 14_000,
         current_context: 24_000,
         context_window: 200_000,
+        permission_mode: Some(kage_core::permissions::PermissionMode::AcceptEdits),
         ..SessionUsage::default()
     };
     let status = StatusCtx {
@@ -1398,7 +1405,7 @@ fn the_footer_stacks_its_spec_rows_and_heights_follow() {
         Some(&usage),
         Rect::new(0, 0, 100, 8),
     );
-    assert_eq!(rows[rows.len() - 2], " ask when needed");
+    assert_eq!(rows[rows.len() - 2], " Accept Edits");
     assert!(
         rows[rows.len() - 1].ends_with("Fake | 12% of 200k"),
         "{:?}",
@@ -1432,6 +1439,7 @@ fn an_empty_footer_row_collapses_but_one_row_always_stays() {
 fn the_colon_line_holds_the_top_footer_row_and_the_rows_stay_below() {
     let usage = SessionUsage {
         model: "fake:m".into(),
+        permission_mode: Some(kage_core::permissions::PermissionMode::AcceptEdits),
         ..SessionUsage::default()
     };
     let status = StatusCtx {
@@ -1458,7 +1466,7 @@ fn the_colon_line_holds_the_top_footer_row_and_the_rows_stay_below() {
         Rect::new(0, 0, 60, 8),
     );
     assert_eq!(rows[rows.len() - 2], ":quit");
-    assert_eq!(rows[rows.len() - 1], " ask when needed");
+    assert_eq!(rows[rows.len() - 1], " Accept Edits");
 }
 
 #[test]
@@ -1765,6 +1773,7 @@ fn modeline_rows(usage: Option<&SessionUsage>, width: u16) -> Vec<String> {
 fn modeline_hides_permission_pill_without_override() {
     let usage = SessionUsage {
         model: "test:model".to_owned(),
+        permission_mode: Some(kage_core::permissions::PermissionMode::AcceptEdits),
         ..SessionUsage::default()
     };
     let rows = modeline_rows(Some(&usage), 60);
@@ -1801,7 +1810,6 @@ fn start_info(sessions: usize) -> StartInfo {
             kage_core::protocol::NoticeLevel::Warning,
             "the `anthropic` login expires in 1 day. Run /login anthropic.".to_owned(),
         )],
-        permissions: "built-in tools run without asking".to_owned(),
     }
 }
 

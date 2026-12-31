@@ -66,12 +66,13 @@ fn configured_store() -> Store {
             "sessionId": "test",
             "configOptions": [
                 {
-                    "id": "mode", "name": "Mode", "type": "select", "currentValue": "default",
+                    "id": "mode", "name": "Mode", "type": "select", "currentValue": "accept-edits",
                     "options": [
-                        {"value": "default", "name": "Default"},
+                        {"value": "ask", "name": "Ask First"},
+                        {"value": "accept-edits", "name": "Accept Edits"},
                         {"value": "plan", "name": "Plan"},
-                        {"value": "ask", "name": "Ask"},
-                        {"value": "allow", "name": "Allow all"}
+                        {"value": "dont-ask", "name": "Don't Ask"},
+                        {"value": "bypass", "name": "Bypass Permissions"}
                     ]
                 },
                 {
@@ -288,7 +289,7 @@ fn the_mode_picker_keeps_the_reference_bounds_and_keys() {
     settle(&mut app);
     let card = surface_bounds(&app, "Permission mode");
     assert!((card.width() - MODE_W).abs() < 1.0, "{card:?}");
-    let row = surface_bounds(&app, "Default");
+    let row = surface_bounds(&app, "Accept Edits");
     assert!((row.height() - MODE_ROW_H).abs() < 1.0, "{row:?}");
     // A query that matches nothing leaves the empty note up.
     state.picker_query.set("zzz".to_owned());
@@ -298,13 +299,13 @@ fn the_mode_picker_keeps_the_reference_bounds_and_keys() {
     settle(&mut app);
 
     // Typing narrows the rows without dropping the field's keyboard.
-    type_key(&mut app, "as");
+    type_key(&mut app, "ask first");
     let nodes = app.semantics_nodes();
     assert!(
         !nodes
             .iter()
-            .any(|node| node.label.as_deref() == Some("Default")),
-        "the query left Default mounted"
+            .any(|node| node.label.as_deref() == Some("Accept Edits")),
+        "the query left Accept Edits mounted"
     );
     press(&mut app, Key::Enter);
     assert_eq!(state.picker_open.get(), None, "Enter did not close");
@@ -319,7 +320,7 @@ fn the_mode_picker_keeps_the_reference_bounds_and_keys() {
         "Enter did not apply the narrowed mode"
     );
 
-    // The arrows step from the top and clamp at the last row.
+    // The arrows step from the active mode and clamp at the last row.
     state.picker_open.set(Some(PICKER_MODE));
     settle(&mut app);
     for _ in 0..5 {
@@ -329,7 +330,7 @@ fn the_mode_picker_keeps_the_reference_bounds_and_keys() {
     assert!(
         outgoing_contains(state.store.borrow_mut(), |frame| matches!(frame,
             Frame::Request { method, params, .. }
-            if method == "session/set_config_option" && params["value"] == "allow")),
+            if method == "session/set_config_option" && params["value"] == "bypass")),
         "the arrows did not reach the last row"
     );
 
@@ -344,13 +345,13 @@ fn the_mode_picker_click_applies_the_clicked_row() {
     let (mut app, state) = shell(1100.0, 760.0);
     state.picker_open.set(Some(PICKER_MODE));
     settle(&mut app);
-    let rect = surface_bounds(&app, "Allow all");
+    let rect = surface_bounds(&app, "Bypass Permissions");
     click(&mut app, rect);
     assert_eq!(state.picker_open.get(), None, "the click did not close");
     assert!(
         outgoing_contains(state.store.borrow_mut(), |frame| matches!(frame,
             Frame::Request { method, params, .. }
-            if method == "session/set_config_option" && params["value"] == "allow")),
+            if method == "session/set_config_option" && params["value"] == "bypass")),
         "the click did not apply the mode"
     );
 }
@@ -526,7 +527,7 @@ fn the_permission_row_reports_its_button_role() {
     let row = app
         .semantics_nodes()
         .into_iter()
-        .find(|node| node.role == Role::Button && node.label.as_deref() == Some("Default"))
+        .find(|node| node.role == Role::Button && node.label.as_deref() == Some("Accept Edits"))
         .expect("the mode row is not a button");
     assert!(row.bounds.height() > 40.0, "{:?}", row.bounds);
 }

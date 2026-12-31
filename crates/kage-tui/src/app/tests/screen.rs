@@ -414,7 +414,7 @@ fn the_box_keeps_the_mode_and_the_context_at_60_columns() {
         usage.input_tokens = 14_000;
         usage.current_context = 24_000;
         usage.context_window = 200_000;
-        usage.permission_mode = Some(kage_core::permissions::PermissionAction::Ask);
+        usage.permission_mode = Some(kage_core::permissions::PermissionMode::Ask);
     }
     let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
     app.render_into(&mut terminal).unwrap();
@@ -422,7 +422,7 @@ fn the_box_keeps_the_mode_and_the_context_at_60_columns() {
     let facts = rows.pop().unwrap();
     let top = rows.pop().unwrap();
     assert!(
-        top.starts_with("\u{2570}\u{2500} ask mode \u{2501}"),
+        top.starts_with("\u{2570}\u{2500} Ask First \u{2501}"),
         "{top:?}"
     );
     assert!(

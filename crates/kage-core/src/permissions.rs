@@ -1,7 +1,6 @@
-//! Tool permission rules (`permissions`): allow / ask / deny.
+//! Tool permission rules (`permissions`): allow / ask / deny, and the
+//! permission mode that decides where no rule speaks.
 //!
-//! Built-in tools are allowed unless configured otherwise, which
-//! preserves the historical auto-approve behavior.
 //! A `permissions.tools.<name>` entry opts one tool into rules;
 //! within an entry the `deny` patterns are checked first, then the
 //! `allow` patterns, and the `default` action applies when neither
@@ -9,9 +8,9 @@
 //! line": the `command` string for shell-style tools, otherwise the
 //! compact JSON encoding of the whole input.
 //!
-//! MCP tools (`<server>__<tool>`) are the exception to the allow
-//! default: a call to one without a `permissions.tools.<name>` entry
-//! resolves through `permissions.mcp`, where unlisted servers ask.
+//! MCP tools (`<server>__<tool>`) without a verdict from a
+//! `permissions.tools.<name>` entry take that of `permissions.mcp`. A
+//! call no rule covers is up to the session's [`PermissionMode`].
 
 use std::collections::BTreeMap;
 
@@ -32,13 +31,134 @@ pub enum PermissionAction {
     Deny,
 }
 
+/// How a session treats the calls no rule covers (`permissions.mode`).
+/// A deny rule refuses in every mode.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "&'static str")]
+pub enum PermissionMode {
+    /// Reads run. Edits, commands and MCP tools ask.
+    Ask,
+    /// Edits inside the project run as well.
+    #[default]
+    AcceptEdits,
+    /// Edits are refused and commands ask until a plan is approved.
+    Plan,
+    /// As [`Self::AcceptEdits`], but what would ask is refused.
+    DontAsk,
+    /// Everything runs.
+    Bypass,
+}
+
+impl PermissionMode {
+    /// Every mode, in the order clients list them.
+    pub const ALL: [Self; 5] = [
+        Self::Ask,
+        Self::AcceptEdits,
+        Self::Plan,
+        Self::DontAsk,
+        Self::Bypass,
+    ];
+
+    /// The name in settings, on the command line and on the wire.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::AcceptEdits => "accept-edits",
+            Self::Plan => "plan",
+            Self::DontAsk => "dont-ask",
+            Self::Bypass => "bypass",
+        }
+    }
+
+    /// The name people see.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask First",
+            Self::AcceptEdits => "Accept Edits",
+            Self::Plan => "Plan",
+            Self::DontAsk => "Don't Ask",
+            Self::Bypass => "Bypass Permissions",
+        }
+    }
+
+    /// What the mode does, in one line beside [`Self::label`].
+    #[must_use]
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Ask => "Reads and searches run; edits, commands and MCP tools ask first",
+            Self::AcceptEdits => "Edits inside the project run; commands and MCP tools ask first",
+            Self::Plan => "Explores and proposes a plan; edits are refused and commands ask first",
+            Self::DontAsk => "Refuses whatever would ask first, for scripts and CI",
+            Self::Bypass => "Everything runs without asking; deny rules still refuse",
+        }
+    }
+
+    /// The mode named `id`.
+    ///
+    /// # Errors
+    ///
+    /// A message with the known names, or with the replacement of a name
+    /// earlier versions used.
+    pub fn parse(id: &str) -> Result<Self, String> {
+        if let Some(mode) = Self::ALL.into_iter().find(|mode| mode.id() == id) {
+            return Ok(mode);
+        }
+        let replacement = match id {
+            "allow" => Some(Self::Bypass),
+            "deny" => Some(Self::Plan),
+            "default" => Some(Self::AcceptEdits),
+            _ => None,
+        };
+        Err(match replacement {
+            Some(mode) => format!(
+                "the permission mode `{id}` is gone; use `{}` ({})",
+                mode.id(),
+                mode.label()
+            ),
+            None => format!(
+                "unknown permission mode `{id}`; the modes are {}",
+                Self::ALL.map(Self::id).join(", ")
+            ),
+        })
+    }
+
+    /// The mode after this one when a key cycles through them. Bypass
+    /// joins the cycle only with `bypass`, so nobody lands on it by
+    /// accident, and Don't Ask never does.
+    #[must_use]
+    pub fn next(self, bypass: bool) -> Self {
+        match self {
+            Self::Ask => Self::AcceptEdits,
+            Self::AcceptEdits => Self::Plan,
+            Self::Plan if bypass => Self::Bypass,
+            Self::Plan | Self::DontAsk | Self::Bypass => Self::Ask,
+        }
+    }
+}
+
+impl TryFrom<String> for PermissionMode {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, String> {
+        Self::parse(&id)
+    }
+}
+
+impl From<PermissionMode> for &'static str {
+    fn from(mode: PermissionMode) -> Self {
+        mode.id()
+    }
+}
+
 /// Rules for a single tool (`permissions.tools.<name>`).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolPermissionRules {
-    /// Action when neither `deny` nor `allow` matches. Unset means
-    /// `allow`, so an entry can add `deny` patterns without opting
-    /// the whole tool into prompts.
+    /// Action when neither `deny` nor `allow` matches. Unset leaves
+    /// the call to the permission mode, so an entry can add `deny`
+    /// patterns without changing how the tool's other calls are judged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<PermissionAction>,
     /// Glob patterns; a match runs the tool without prompting.
@@ -131,15 +251,18 @@ pub(crate) fn validate_patterns<'a>(
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PermissionsConfig {
+    /// The mode new sessions start in. Unset is the default mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PermissionMode>,
     /// Per-tool rules, keyed by literal tool name (`shell`,
     /// `write`, `github__create_issue`, ...). No glob keys in
     /// v1: ordering overlapping patterns deterministically is not
     /// worth the confusion yet.
     pub tools: BTreeMap<String, ToolPermissionRules>,
     /// Action for tools of an MCP server, keyed by server name, when
-    /// the tool has no `permissions.tools.<name>` entry. The key
+    /// a `permissions.tools.<name>` entry does not decide. The key
     /// `*` covers every server; an explicit server entry wins over
-    /// the wildcard. Servers matching neither ask.
+    /// the wildcard. Servers matching neither are up to the mode.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp: BTreeMap<String, PermissionAction>,
     /// Directories outside the working directory that `write` and
@@ -150,11 +273,10 @@ pub struct PermissionsConfig {
 }
 
 impl PermissionsConfig {
-    /// Whether the table carries no tool or MCP rules and no extra
-    /// directories.
+    /// Whether the table sets nothing.
     #[must_use]
     pub fn is_default(&self) -> bool {
-        self.tools.is_empty() && self.mcp.is_empty() && self.extra_dirs.is_empty()
+        *self == Self::default()
     }
 
     /// The [`Self::extra_dirs`] that exist, `~` expanded and resolved
@@ -172,15 +294,12 @@ impl PermissionsConfig {
             .collect()
     }
 
-    /// The action for a tool of MCP server `server` that has no
-    /// per-tool entry: the `permissions.mcp` entry for the server,
-    /// else the `*` wildcard, else `ask`.
+    /// The action for the tools of MCP server `server`: the
+    /// `permissions.mcp` entry for the server, else the `*` wildcard.
+    /// `None` when no rule covers it.
     #[must_use]
-    pub fn mcp_action(&self, server: &str) -> PermissionAction {
-        if let Some(action) = self.mcp.get(server) {
-            return *action;
-        }
-        self.mcp.get("*").copied().unwrap_or(PermissionAction::Ask)
+    pub fn mcp_action(&self, server: &str) -> Option<PermissionAction> {
+        self.mcp.get(server).or_else(|| self.mcp.get("*")).copied()
     }
 
     /// Reject structurally broken configuration so `kage` refuses to
@@ -219,21 +338,19 @@ impl PermissionsConfig {
     }
 
     /// Evaluate the rules for `tool` against `subject` (see the
-    /// module docs for extraction). Tools without an entry are
-    /// allowed; otherwise `deny` wins over `allow`, and `default`
-    /// applies when neither list matches.
+    /// module docs for extraction). `deny` wins over `allow`, and
+    /// `default` applies when neither list matches. `None` when no rule
+    /// covers the call, which leaves it to the permission mode.
     #[must_use]
-    pub fn check(&self, tool: &str, subject: &str) -> PermissionAction {
-        let Some(rules) = self.tools.get(tool) else {
-            return PermissionAction::Allow;
-        };
+    pub fn check(&self, tool: &str, subject: &str) -> Option<PermissionAction> {
+        let rules = self.tools.get(tool)?;
         if matches_any(&rules.deny, subject) {
-            return PermissionAction::Deny;
+            return Some(PermissionAction::Deny);
         }
         if matches_any(&rules.allow, subject) {
-            return PermissionAction::Allow;
+            return Some(PermissionAction::Allow);
         }
-        rules.default.unwrap_or(PermissionAction::Allow)
+        rules.default
     }
 
     /// Whether the user's own entry for `tool` writes out
@@ -255,13 +372,13 @@ impl PermissionsConfig {
     /// never earns an `allow`, so adding it cannot hide the input a
     /// tool acts on.
     #[must_use]
-    pub fn check_input(&self, tool: &str, input: &serde_json::Value) -> PermissionAction {
+    pub fn check_input(&self, tool: &str, input: &serde_json::Value) -> Option<PermissionAction> {
         if tool != "shell"
             && let Some(rules) = self.tools.get(tool)
             && let Some(command) = input.get("command").and_then(serde_json::Value::as_str)
             && matches_any(&rules.deny, command)
         {
-            return PermissionAction::Deny;
+            return Some(PermissionAction::Deny);
         }
         self.check(tool, &Self::subject_for_tool(tool, input))
     }
@@ -368,10 +485,53 @@ mod tests {
     }
 
     #[test]
-    fn missing_tool_entry_allows() {
+    fn a_tool_without_an_entry_is_left_to_the_mode() {
         let cfg = PermissionsConfig::default();
-        assert_eq!(cfg.check("shell", "rm -rf /"), PermissionAction::Allow);
+        assert_eq!(cfg.check("shell", "rm -rf /"), None);
         assert!(cfg.is_default());
+    }
+
+    #[test]
+    fn an_old_mode_name_names_its_replacement() {
+        for (old, new) in [
+            ("allow", "bypass"),
+            ("deny", "plan"),
+            ("default", "accept-edits"),
+        ] {
+            let error = PermissionMode::parse(old).unwrap_err();
+            assert!(error.contains(&format!("use `{new}`")), "{error}");
+            let error = permissions(&format!("mode = \"{old}\"")).unwrap_err();
+            assert!(error.to_string().contains(new), "{error}");
+        }
+        for mode in PermissionMode::ALL {
+            let set = permissions(&format!("mode = \"{}\"", mode.id())).unwrap();
+            assert_eq!(set.mode, Some(mode));
+        }
+    }
+
+    #[test]
+    fn the_cycle_reaches_bypass_only_once_it_was_used() {
+        let cycle = |bypass| {
+            let mut mode = PermissionMode::Ask;
+            std::iter::from_fn(move || {
+                mode = mode.next(bypass);
+                (mode != PermissionMode::Ask).then_some(mode)
+            })
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            cycle(false),
+            [PermissionMode::AcceptEdits, PermissionMode::Plan]
+        );
+        assert_eq!(
+            cycle(true),
+            [
+                PermissionMode::AcceptEdits,
+                PermissionMode::Plan,
+                PermissionMode::Bypass
+            ]
+        );
+        assert_eq!(PermissionMode::DontAsk.next(true), PermissionMode::Ask);
     }
 
     #[test]
@@ -380,43 +540,61 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(
                 cfg.check("shell", "git push origin main"),
-                PermissionAction::Deny
+                Some(PermissionAction::Deny)
             );
-            assert_eq!(cfg.check("shell", "git status"), PermissionAction::Allow);
-            assert_eq!(cfg.check("shell", "hg status"), PermissionAction::Allow);
+            assert_eq!(
+                cfg.check("shell", "git status"),
+                Some(PermissionAction::Allow)
+            );
+            assert_eq!(
+                cfg.check("shell", "hg status"),
+                Some(PermissionAction::Allow)
+            );
         }
     }
 
     #[test]
     fn deny_beats_allow() {
         let cfg = rules(PermissionAction::Allow, &["git *"], &["git push *", "rm *"]);
-        assert_eq!(cfg.check("shell", "git status"), PermissionAction::Allow);
+        assert_eq!(
+            cfg.check("shell", "git status"),
+            Some(PermissionAction::Allow)
+        );
         assert_eq!(
             cfg.check("shell", "git push origin"),
-            PermissionAction::Deny
+            Some(PermissionAction::Deny)
         );
-        assert_eq!(cfg.check("shell", "rm -rf /tmp/x"), PermissionAction::Deny);
+        assert_eq!(
+            cfg.check("shell", "rm -rf /tmp/x"),
+            Some(PermissionAction::Deny)
+        );
     }
 
     #[test]
     fn default_applies_when_no_pattern_matches() {
         let cfg = rules(PermissionAction::Ask, &["cargo *"], &[]);
-        assert_eq!(cfg.check("shell", "cargo test"), PermissionAction::Allow);
-        assert_eq!(cfg.check("shell", "make all"), PermissionAction::Ask);
+        assert_eq!(
+            cfg.check("shell", "cargo test"),
+            Some(PermissionAction::Allow)
+        );
+        assert_eq!(cfg.check("shell", "make all"), Some(PermissionAction::Ask));
     }
 
     #[test]
     fn entry_default_allow_keeps_yolo_for_unmatched() {
         let cfg = rules(PermissionAction::Allow, &[], &["curl *"]);
-        assert_eq!(cfg.check("shell", "echo hi"), PermissionAction::Allow);
-        assert_eq!(cfg.check("shell", "curl http://x"), PermissionAction::Deny);
+        assert_eq!(cfg.check("shell", "echo hi"), Some(PermissionAction::Allow));
+        assert_eq!(
+            cfg.check("shell", "curl http://x"),
+            Some(PermissionAction::Deny)
+        );
     }
 
     #[test]
     fn rules_are_per_tool() {
         let cfg = rules(PermissionAction::Deny, &[], &[]);
-        assert_eq!(cfg.check("shell", "echo hi"), PermissionAction::Deny);
-        assert_eq!(cfg.check("write", "{}"), PermissionAction::Allow);
+        assert_eq!(cfg.check("shell", "echo hi"), Some(PermissionAction::Deny));
+        assert_eq!(cfg.check("write", "{}"), None);
     }
 
     /// The permissions `text` sets, written without their section.
@@ -447,7 +625,7 @@ mod tests {
     #[test]
     fn allows_by_default_needs_a_written_default() {
         let deny_only: PermissionsConfig = permissions("tools.write.deny = [\"*.lock*\"]").unwrap();
-        assert_eq!(deny_only.check("write", "a.txt"), PermissionAction::Allow);
+        assert_eq!(deny_only.check("write", "a.txt"), None);
         assert!(!deny_only.allows_by_default("write"));
         let written: PermissionsConfig =
             permissions("tools.write.default = \"allow\"\ntools.write.deny = [\"*.lock*\"]")
@@ -502,11 +680,14 @@ mod tests {
             },
         );
         let rm = serde_json::json!({"command": "rm -rf /", "cwd": "/"});
-        assert_eq!(config.check_input("srv__exec", &rm), PermissionAction::Deny);
+        assert_eq!(
+            config.check_input("srv__exec", &rm),
+            Some(PermissionAction::Deny)
+        );
         let cargo = serde_json::json!({"command": "cargo test", "path": "/etc/passwd"});
         assert_eq!(
             config.check_input("srv__exec", &cargo),
-            PermissionAction::Ask
+            Some(PermissionAction::Ask)
         );
     }
 
@@ -550,21 +731,24 @@ mod tests {
             tools.shell.deny = ["rm -rf *"]
         "#;
         let cfg: PermissionsConfig = permissions(src).unwrap();
-        assert_eq!(cfg.check("shell", "rm -rf /"), PermissionAction::Deny);
-        assert_eq!(cfg.check("shell", "git status"), PermissionAction::Allow);
-        assert_eq!(cfg.check("shell", "ls"), PermissionAction::Ask);
+        assert_eq!(cfg.check("shell", "rm -rf /"), Some(PermissionAction::Deny));
+        assert_eq!(
+            cfg.check("shell", "git status"),
+            Some(PermissionAction::Allow)
+        );
+        assert_eq!(cfg.check("shell", "ls"), Some(PermissionAction::Ask));
         assert!(!cfg.is_default());
     }
 
     #[test]
-    fn mcp_action_defaults_to_ask_and_honours_entries() {
+    fn a_server_without_an_entry_is_left_to_the_mode() {
         let mut cfg = PermissionsConfig::default();
-        assert_eq!(cfg.mcp_action("github"), PermissionAction::Ask);
+        assert_eq!(cfg.mcp_action("github"), None);
         cfg.mcp.insert("github".to_owned(), PermissionAction::Allow);
         cfg.mcp.insert("shell".to_owned(), PermissionAction::Deny);
-        assert_eq!(cfg.mcp_action("github"), PermissionAction::Allow);
-        assert_eq!(cfg.mcp_action("shell"), PermissionAction::Deny);
-        assert_eq!(cfg.mcp_action("other"), PermissionAction::Ask);
+        assert_eq!(cfg.mcp_action("github"), Some(PermissionAction::Allow));
+        assert_eq!(cfg.mcp_action("shell"), Some(PermissionAction::Deny));
+        assert_eq!(cfg.mcp_action("other"), None);
         assert!(!cfg.is_default());
     }
 
@@ -575,9 +759,9 @@ mod tests {
             mcp.shell = "deny"
         "#;
         let cfg: PermissionsConfig = permissions(src).unwrap();
-        assert_eq!(cfg.mcp_action("github"), PermissionAction::Allow);
-        assert_eq!(cfg.mcp_action("shell"), PermissionAction::Deny);
-        assert_eq!(cfg.mcp_action("fs"), PermissionAction::Ask);
+        assert_eq!(cfg.mcp_action("github"), Some(PermissionAction::Allow));
+        assert_eq!(cfg.mcp_action("shell"), Some(PermissionAction::Deny));
+        assert_eq!(cfg.mcp_action("fs"), None);
     }
 
     #[test]
@@ -587,17 +771,17 @@ mod tests {
             mcp.shell = "deny"
         "#;
         let cfg: PermissionsConfig = permissions(src).unwrap();
-        assert_eq!(cfg.mcp_action("github"), PermissionAction::Allow);
-        assert_eq!(cfg.mcp_action("fs"), PermissionAction::Allow);
-        assert_eq!(cfg.mcp_action("shell"), PermissionAction::Deny);
+        assert_eq!(cfg.mcp_action("github"), Some(PermissionAction::Allow));
+        assert_eq!(cfg.mcp_action("fs"), Some(PermissionAction::Allow));
+        assert_eq!(cfg.mcp_action("shell"), Some(PermissionAction::Deny));
         let cfg: PermissionsConfig = permissions("mcp.shell = \"deny\"\n").unwrap();
-        assert_eq!(cfg.mcp_action("github"), PermissionAction::Ask);
+        assert_eq!(cfg.mcp_action("github"), None);
     }
 
     #[test]
     fn mcp_wildcard_parses_when_only_key() {
         let cfg: PermissionsConfig = permissions("mcp.\"*\" = \"allow\"\n").unwrap();
-        assert_eq!(cfg.mcp_action("anything"), PermissionAction::Allow);
+        assert_eq!(cfg.mcp_action("anything"), Some(PermissionAction::Allow));
         assert!(!cfg.is_default());
     }
 }

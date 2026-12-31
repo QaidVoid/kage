@@ -117,6 +117,7 @@ pub fn action(name: &str, arg: Option<i64>) -> Option<InputAction> {
         "YankFocusedBlock" => InputAction::YankFocusedBlock,
         "CycleThinkingLevel" => InputAction::CycleThinkingLevel,
         "TogglePlanMode" => InputAction::TogglePlanMode,
+        "CyclePermissionMode" => InputAction::CyclePermissionMode,
         "CyclePane" => InputAction::CyclePane,
         "FocusPrev" => InputAction::FocusPrev,
         "FocusNext" => InputAction::FocusNext,

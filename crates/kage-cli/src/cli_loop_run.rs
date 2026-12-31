@@ -4,6 +4,7 @@ use std::io;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use kage_core::permissions::PermissionMode;
 use kage_core::{Content, LoopEvent, Message};
 use kage_loop::{AgentContext, LoopConfig};
 use kage_plugin::session_plugins::SessionPlugins;
@@ -32,7 +33,6 @@ fn checked_config(workdir: &std::path::Path) -> Result<kage_core::config::Config
 /// session only, while JSON mode prints the envelopes of its agents too.
 #[expect(
     clippy::too_many_arguments,
-    clippy::fn_params_excessive_bools,
     reason = "print-mode run state is built inline; each argument is separate"
 )]
 pub(crate) fn execute_print_run(
@@ -46,7 +46,7 @@ pub(crate) fn execute_print_run(
     plugin_runtime: Option<Arc<kage_plugin::PluginRuntime>>,
     mcp: Option<kage_mcp::McpManager>,
     json_mode: bool,
-    yolo: bool,
+    mode: Option<PermissionMode>,
     plan: bool,
     has_title: bool,
 ) -> ExitCode {
@@ -92,15 +92,15 @@ pub(crate) fn execute_print_run(
         .unwrap_or_default();
     let engine = crate::engine::Engine::start(registry);
     engine.subscribe(printer);
-    let gate = crate::permissions::PermissionGate::new(layered.permissions)
+    let mut gate = crate::permissions::PermissionGate::new(layered.permissions)
         .with_mcp_servers(mcp_servers)
         .with_aliases(tools.alias_map());
-    // A yolo run parks the gate in allow mode: no asks, but a
-    // configured deny still denies.
-    if yolo {
-        gate.set_mode(Some(kage_core::permissions::PermissionAction::Allow));
+    if let Some(mode) = mode {
+        gate.start_in(mode);
     }
-    gate.set_plan(plan);
+    if plan {
+        gate.set_plan(true);
+    }
     let packages = plugin_runtime.clone();
     let packages = packages
         .as_deref()

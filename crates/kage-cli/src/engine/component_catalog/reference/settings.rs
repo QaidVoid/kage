@@ -14,7 +14,7 @@ use kage_core::config::{
 };
 use kage_core::keymap::ActionDef;
 use kage_core::permissions::{
-    AgentToolRules, PermissionAction, PermissionsConfig, ToolPermissionRules,
+    AgentToolRules, PermissionAction, PermissionMode, PermissionsConfig, ToolPermissionRules,
 };
 use kage_core::{ModelCost, ThinkingLevel};
 use kage_plugin::{ChromeSpan, SlotItem, SlotSpec};
@@ -142,6 +142,7 @@ fn optional_float(value: Option<f64>) -> Result<Literal, String> {
 
 fn permissions(config: &PermissionsConfig) -> Record {
     let PermissionsConfig {
+        mode,
         tools,
         mcp,
         extra_dirs,
@@ -155,6 +156,7 @@ fn permissions(config: &PermissionsConfig) -> Record {
     record(
         "Permissions",
         [
+            ("mode", mode.map_or(Literal::None, permission_mode)),
             ("tools", Literal::Map(tools.collect())),
             ("mcp", Literal::Map(mcp.collect())),
             ("extra_dirs", texts(extra_dirs)),
@@ -176,6 +178,17 @@ fn tool_rules(rules: &ToolPermissionRules) -> Record {
             ("deny", texts(deny)),
         ],
     )
+}
+
+fn permission_mode(mode: PermissionMode) -> Literal {
+    let name = match mode {
+        PermissionMode::Ask => "ask",
+        PermissionMode::AcceptEdits => "accept_edits",
+        PermissionMode::Plan => "plan",
+        PermissionMode::DontAsk => "dont_ask",
+        PermissionMode::Bypass => "bypass",
+    };
+    variant("PermissionMode", name)
 }
 
 fn permission_action(action: PermissionAction) -> Literal {

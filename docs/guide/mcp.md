@@ -416,9 +416,9 @@ restart.
 
 ## permissions
 
-Built-in tools run without asking unless you configure rules. MCP
-tools are different: a server is opaque, so every call to an MCP tool
-**asks by default**. In the TUI a prompt opens, and in an editor over
+A server is opaque to kage, so every call to an MCP tool **asks** unless
+a rule allows it or the [permission mode](/guide/permissions) is Bypass
+Permissions. In the TUI a prompt opens, and in an editor over
 `kage rpc` the client is asked. Print mode (`kage -p`) cannot prompt,
 so the call is refused with a message naming the fix.
 

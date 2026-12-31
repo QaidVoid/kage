@@ -6,9 +6,8 @@ use std::sync::Mutex;
 use crate::engine::test_plugins::{PluginTool, TestPlugins};
 use kage_core::keymap::{Rhs, find_action};
 use kage_core::options::OptionStore;
-use kage_core::protocol::PermissionDecision;
-use kage_core::{CancelFlag, Content, ToolCallId};
-use kage_loop::{AgentContext, Hooks, LoopConfig};
+use kage_core::{CancelFlag, Content};
+use kage_loop::{AgentContext, LoopConfig};
 use kage_mcp::RESOURCE_TOOL;
 use kage_plugin::{SlotSpecs, ThemeResolver};
 use kage_provider::ProviderRegistry;
@@ -22,7 +21,7 @@ use crate::engine::{
     AgentLink, AgentSetup, Background, Bus, Dispatcher, MEDIA_TOOLS, PER_RUN_TOOLS, SessionSpec,
     run_tools,
 };
-use crate::permissions::{Asker, PermissionGate, PermissionPrompt};
+use crate::permissions::PermissionGate;
 use crate::providers::is_compiled_provider;
 
 fn agents(max_depth: u8) -> AgentSetup {
@@ -173,69 +172,6 @@ fn position(catalog: &Catalog, id: ComponentId) -> usize {
         .iter()
         .position(|component| component.id == id)
         .unwrap_or_else(|| panic!("{id} has no entry"))
-}
-
-/// What a call meets at the gate.
-#[derive(Debug, PartialEq, Eq)]
-enum Verdict {
-    Runs,
-    RunsOnceApproved,
-    Refused,
-}
-
-/// The gate of a session with the base tools, whose user answers every
-/// prompt by allowing the tool for the session.
-struct Gated {
-    gate: PermissionGate,
-    prompts: mpsc::Receiver<String>,
-}
-
-impl Gated {
-    /// `rules` is the TOML of a config with `permissions` tables.
-    fn new(rules: &str, mode: Option<PermissionAction>) -> Self {
-        let config = Config::parse(rules).unwrap();
-        let (tx, prompts) = mpsc::channel();
-        let asker: Asker = Arc::new(move |prompt: PermissionPrompt| {
-            let (reply, answer) = crossbeam_channel::bounded(1);
-            reply.send(PermissionDecision::AllowSession).ok()?;
-            tx.send(prompt.tool).ok()?;
-            Some(answer)
-        });
-        let gate = PermissionGate::new(config.permissions).with_asker(asker);
-        gate.set_risks(builtin_registry().risks());
-        gate.set_mode(mode);
-        Self { gate, prompts }
-    }
-
-    fn call(&mut self, tool: &str) -> Verdict {
-        let input = serde_json::json!({ "command": "mkdir made" });
-        let refusal = self
-            .gate
-            .before_tool_call(&ToolCallId::new("call"), tool, &input);
-        let prompted = self.prompts.try_iter().count() > 0;
-        match (refusal, prompted) {
-            (Some(_), _) => Verdict::Refused,
-            (None, true) => Verdict::RunsOnceApproved,
-            (None, false) => Verdict::Runs,
-        }
-    }
-}
-
-/// The entry of a permission mode and the override the mode applies.
-fn permission_mode<'a>(
-    catalog: &'a Catalog,
-    name: &str,
-) -> (&'a Component, Option<PermissionAction>) {
-    catalog
-        .components()
-        .iter()
-        .find_map(|component| match component.id {
-            ComponentId::Mode(ModeId::Permission(mode)) if mode.0 == name => {
-                Some((component, mode.1))
-            }
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("{name} is no permission mode"))
 }
 
 /// The `enabled` and `description` pair of a tool's typed settings.
@@ -610,71 +546,6 @@ fn session_modes_are_not_key_contexts_or_flags() {
         assert!(!named(context.as_str()), "{context}");
     }
     assert!(!named("yolo"));
-
-    let allowing: Vec<&str> = modes
-        .iter()
-        .filter(|mode| {
-            matches!(
-                mode,
-                ModeId::Permission((_, Some(PermissionAction::Allow), ..))
-            )
-        })
-        .map(|mode| mode.name())
-        .collect();
-    assert_eq!(allowing, ["allow"]);
-}
-
-/// Plan mode limits the modes that otherwise run a call unasked, and an
-/// approved command runs while it stays on. The notes must not promise
-/// a session without prompts or without changes.
-#[test]
-fn mode_notes_admit_the_limits_of_plan_mode() {
-    let catalog = Catalog::builtin();
-    let plan = catalog.get(ComponentId::Mode(ModeId::Plan)).unwrap();
-    assert_eq!(plan.requires, [ComponentId::Approval]);
-    assert!(plan.note.contains("commands"), "{}", plan.note);
-
-    for name in ["default", "allow"] {
-        let (mode, action) = permission_mode(&catalog, name);
-        let mut session = Gated::new("", action);
-        assert_eq!(session.call("write"), Verdict::Runs, "{name}");
-        assert_eq!(session.call("shell"), Verdict::Runs, "{name}");
-
-        session.gate.set_plan(true);
-        assert_eq!(session.call("write"), Verdict::Refused, "{name}");
-        for _ in 0..2 {
-            assert_eq!(session.call("shell"), Verdict::RunsOnceApproved, "{name}");
-        }
-        assert!(session.gate.plan(), "{name}");
-        let note = mode.note.to_lowercase();
-        assert!(note.contains("plan mode"), "{name}: {note}");
-    }
-}
-
-#[test]
-fn mode_notes_admit_configured_denies_and_session_approvals() {
-    let catalog = Catalog::builtin();
-    let rules = "permissions.tools.grep.default = \"deny\"\n";
-    for name in ["default", "ask", "allow", "deny"] {
-        let (mode, action) = permission_mode(&catalog, name);
-        assert_eq!(mode.requires, [ComponentId::Approval], "{name}");
-        let mut session = Gated::new(rules, action);
-        assert_eq!(session.call("grep"), Verdict::Refused, "{name}");
-        let note = mode.note.to_lowercase();
-        assert!(note.contains("configured"), "{name}: {note}");
-    }
-
-    let (ask, action) = permission_mode(&catalog, "ask");
-    let mut session = Gated::new(rules, action);
-    assert_eq!(session.call("shell"), Verdict::RunsOnceApproved);
-    assert_eq!(session.call("shell"), Verdict::Runs);
-    assert!(ask.note.contains("approved"), "{}", ask.note);
-
-    let (deny, action) = permission_mode(&catalog, "deny");
-    session.gate.set_mode(action);
-    assert_eq!(session.call("shell"), Verdict::Refused);
-    assert_eq!(session.call("read"), Verdict::Runs);
-    assert!(deny.note.contains("reads"), "{}", deny.note);
 }
 
 #[test]

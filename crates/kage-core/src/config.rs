@@ -2534,11 +2534,11 @@ mod tests {
             let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert_eq!(
                 cfg.permissions.check("shell", "git status"),
-                crate::permissions::PermissionAction::Allow
+                Some(crate::permissions::PermissionAction::Allow)
             );
             assert_eq!(
                 cfg.permissions.check("shell", "rm -rf /"),
-                crate::permissions::PermissionAction::Deny
+                Some(crate::permissions::PermissionAction::Deny)
             );
             Ok(())
         });

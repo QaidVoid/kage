@@ -19,6 +19,7 @@
 //! passthrough, task lists, autolinks. They render as the raw text the
 //! parser yields so users still see content rather than a silent drop.
 
+use kage_client::reply::{open_table, table_note};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -52,40 +53,9 @@ pub fn render_streaming(text: &str, fallback: Style) -> Vec<Line<'static>> {
     if !lines.is_empty() {
         lines.push(Line::default());
     }
-    let rows = text[start..].lines().count().saturating_sub(2);
-    let note = match rows {
-        0 => "Writing a table".to_owned(),
-        1 => "Writing a table, 1 row so far".to_owned(),
-        rows => format!("Writing a table, {rows} rows so far"),
-    };
     let style = Style::default().fg(crate::theme::current().muted_fg);
-    lines.push(Line::styled(note, style));
+    lines.push(Line::styled(table_note(&text[start..]), style));
     lines
-}
-
-/// Where the table starts that `text` ends in the middle of. Last lines
-/// of a last paragraph that start with a pipe count too, as the header
-/// of a table to come.
-fn open_table(text: &str) -> Option<usize> {
-    if text.ends_with("\n\n") {
-        return None;
-    }
-    let mut piped = text.len();
-    for line in text.split_inclusive('\n').rev() {
-        if !line.starts_with('|') {
-            break;
-        }
-        piped -= line.len();
-    }
-    let written = text.trim_end().len();
-    Parser::new_ext(text, Options::ENABLE_TABLES)
-        .into_offset_iter()
-        .filter(|(_, range)| range.end >= written)
-        .find_map(|(event, range)| match event {
-            Event::Start(Tag::Table(_)) => Some(range.start),
-            Event::Start(Tag::Paragraph) if piped < text.len() => Some(piped),
-            _ => None,
-        })
 }
 
 /// Indent of fenced code under its language label.

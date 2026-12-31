@@ -1,0 +1,196 @@
+//! An assistant message in the transcript, which grows while it is written.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use kage_client::reply;
+use smudge::core::timer::{TimerHandle, after_cancellable, now};
+use smudge::markdown::{MarkdownSource, markdown_blocks};
+use smudge::prelude::*;
+use web_time::Instant;
+
+use super::transcript::markdown_options;
+
+/// An assistant message.
+///
+/// While the model writes it, a burst of text appears over a few steps and
+/// a line counts the rows of a table that is not complete. The rest shows
+/// at once when the message ends.
+pub struct Reply {
+    source: MarkdownSource,
+    writing: RwSignal<Option<String>>,
+    live: RefCell<Option<Live>>,
+}
+
+/// What a message that is still being written keeps.
+struct Live {
+    /// Everything that arrived.
+    text: String,
+    /// How much of `text` its pace has reached, in bytes.
+    reached: usize,
+    /// How much of `text` is on screen, in bytes. An open table stays off.
+    shown: usize,
+    /// When the next step may run.
+    due: Instant,
+    /// The step that is scheduled, while there is more to show.
+    step: Option<TimerHandle>,
+}
+
+impl Reply {
+    /// A message that says `text` so far, all of it reached by its pace.
+    /// `live` is whether the model is still writing it.
+    #[must_use]
+    pub fn new(text: &str, live: bool) -> Rc<Self> {
+        let reply = Rc::new(Self {
+            source: MarkdownSource::new(),
+            writing: RwSignal::new(None),
+            live: RefCell::new(None),
+        });
+        if live {
+            *reply.live.borrow_mut() = Some(Live {
+                text: text.to_owned(),
+                reached: text.len(),
+                shown: 0,
+                due: now(),
+                step: None,
+            });
+            reply.show_reached();
+        } else {
+            reply.source.push(text);
+            reply.source.finish();
+        }
+        reply
+    }
+
+    /// Adds `more`, the text that arrived since the last call. The first
+    /// call with `live` false shows the whole message.
+    pub fn follow(self: &Rc<Self>, more: &str, live: bool) {
+        if !live {
+            self.end(more);
+            return;
+        }
+        if self.live.borrow().is_none() {
+            let text = self.source.text();
+            *self.live.borrow_mut() = Some(Live {
+                reached: text.len(),
+                shown: text.len(),
+                text,
+                due: now(),
+                step: None,
+            });
+        }
+        if more.is_empty() {
+            return;
+        }
+        let wait = {
+            let mut live = self.live.borrow_mut();
+            let Some(live) = live.as_mut() else { return };
+            live.text.push_str(more);
+            if live.step.is_some() {
+                return;
+            }
+            let now = now();
+            live.due = live.due.max(now);
+            live.due - now
+        };
+        if wait.is_zero() {
+            self.step();
+        } else {
+            self.schedule(wait);
+        }
+    }
+
+    /// Shows the next part and schedules the one after it.
+    fn step(self: &Rc<Self>) {
+        let waits = {
+            let mut live = self.live.borrow_mut();
+            let Some(live) = live.as_mut() else { return };
+            let now = now();
+            let rest = &live.text[live.reached..];
+            let characters = if smudge::core::window::try_reduced_motion() == Some(true) {
+                usize::MAX
+            } else {
+                reply::next_characters(rest.chars().count(), now - live.due)
+            };
+            live.reached += rest
+                .char_indices()
+                .nth(characters)
+                .map_or(rest.len(), |(at, _)| at);
+            live.due = now + reply::STEP;
+            live.step = None;
+            live.reached < live.text.len()
+        };
+        self.show_reached();
+        if waits {
+            self.schedule(reply::STEP);
+        }
+    }
+
+    /// Runs [`Self::step`] after `wait`, unless the message goes away.
+    fn schedule(self: &Rc<Self>, wait: Duration) {
+        let reply = Rc::downgrade(self);
+        let step = after_cancellable(wait, move || {
+            if let Some(reply) = reply.upgrade() {
+                reply.step();
+            }
+        });
+        if let Some(live) = self.live.borrow_mut().as_mut() {
+            live.step = Some(step);
+        }
+    }
+
+    /// Puts what the pace has reached on screen, up to an open table.
+    fn show_reached(&self) {
+        let (more, note) = {
+            let mut live = self.live.borrow_mut();
+            let Some(live) = live.as_mut() else { return };
+            let reached = &live.text[..live.reached];
+            let table = reply::open_table(reached);
+            let end = table.unwrap_or(live.reached).max(live.shown);
+            let more = reached[live.shown..end].to_owned();
+            live.shown = end;
+            (more, table.map(|at| reply::table_note(&reached[at..])))
+        };
+        if !more.is_empty() {
+            self.source.push(&more);
+        }
+        if self.writing.read(|writing| *writing != note) {
+            self.writing.set(note);
+        }
+    }
+
+    /// Shows everything, with `more` as its last part.
+    fn end(&self, more: &str) {
+        let live = self.live.borrow_mut().take();
+        if live.is_none() && more.is_empty() {
+            return;
+        }
+        if let Some(live) = live {
+            self.source.push(&live.text[live.shown..]);
+        }
+        self.source.push(more);
+        self.source.finish();
+        if self.writing.read(Option::is_some) {
+            self.writing.set(None);
+        }
+    }
+
+    /// The message as Markdown, over the line about a table to come.
+    #[must_use]
+    pub fn view(&self) -> Element<Panel> {
+        let (writing, note) = (self.writing.clone(), self.writing.clone());
+        column()
+            .width(pct(100.0))
+            .child(markdown_blocks(&self.source, markdown_options()))
+            .child(show(
+                move || writing.get().is_some(),
+                move || {
+                    let note = note.clone();
+                    label(move || note.get().unwrap_or_default())
+                        .font_size(13.0)
+                        .text_color(ColorToken::TEXT_MUTED)
+                },
+            ))
+    }
+}

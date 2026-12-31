@@ -25,6 +25,7 @@ mod client;
 pub mod display;
 mod frame;
 pub mod paste;
+pub mod reply;
 mod state;
 
 pub use change::Change;

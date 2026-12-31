@@ -1,6 +1,7 @@
 //! Headless regressions for reconciliation of the live transcript.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use kage_client::Frame;
 use kage_desktop::store::Store;
@@ -14,9 +15,15 @@ use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::Point;
 use smudge::core::input::{InputEvent, PointerButton};
 use smudge::core::semantics::SemanticsNode;
+use smudge::core::timer::{Clock, VirtualClock};
 use smudge::prelude::*;
+use web_time::Instant;
 
 fn mount() -> (App, Rc<AppState>) {
+    mount_with(Clock::system())
+}
+
+fn mount_with(clock: Clock) -> (App, Rc<AppState>) {
     TextSystem::bundled_only().install();
     let mut store = Store::empty();
     store.new_session();
@@ -34,13 +41,14 @@ fn mount() -> (App, Rc<AppState>) {
     });
     let state = Rc::new(AppState::new(store));
     let build = Rc::clone(&state);
-    let mut app = App::new(
+    let mut app = App::with_clock(
         AppConfig {
             viewport: Size::new(800.0, 600.0),
             scale: 1.0,
             clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
+        clock,
         move || transcript(&build).into_any(),
     );
     theme_for(true).install(&mut app);
@@ -495,4 +503,69 @@ fn a_table_wider_than_the_view_scrolls_and_leaves_the_prose_wrapped_in_view() {
         "the prose ends inside the 800 pixel view, not at {}",
         bounds.x1
     );
+}
+
+/// The text of the replies on screen, with `clock` moved by `ms` before the
+/// frame.
+fn reply_after(app: &mut App, clock: &VirtualClock, ms: u64) -> String {
+    clock.advance(Duration::from_millis(ms));
+    app.frame();
+    app.frame();
+    let shown: Vec<String> = app
+        .semantics_nodes()
+        .iter()
+        .filter_map(|node| node.label.clone().or_else(|| node.value.clone()))
+        .collect();
+    shown.join("\n")
+}
+
+#[test]
+fn a_burst_of_a_reply_shows_in_steps_and_its_end_at_once() {
+    let clock = VirtualClock::new(Instant::now());
+    let (mut app, state) = mount_with(clock.clone().into());
+    state.store.borrow_mut().prompt("go");
+    let prompt = state
+        .store
+        .borrow_mut()
+        .take_outgoing()
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "session/prompt" => Some(id),
+            _ => None,
+        })
+        .expect("the prompt is sent");
+    state.refresh();
+    let apply = |app: &mut App, frame: Frame| {
+        app.configure(|_| state.apply_event(&Event::Frame(frame)));
+    };
+    let chunk = |app: &mut App, text: &str| {
+        let update = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+        let params = json!({"sessionId": "test", "update": update});
+        let method = "session/update".to_owned();
+        apply(app, Frame::Notification { method, params });
+    };
+    let count = |shown: &str| shown.matches('x').count();
+
+    chunk(&mut app, &"x".repeat(400));
+    let steps: Vec<usize> = [0, 50, 50]
+        .into_iter()
+        .map(|ms| count(&reply_after(&mut app, &clock, ms)))
+        .collect();
+    assert_eq!(steps, [100, 175, 231]);
+    for _ in 0..8 {
+        reply_after(&mut app, &clock, 50);
+    }
+    assert_eq!(count(&reply_after(&mut app, &clock, 50)), 400);
+
+    chunk(&mut app, "\n\n| a | b |\n| - | - |\n| cell | two |\n");
+    reply_after(&mut app, &clock, 50);
+    let waiting = reply_after(&mut app, &clock, 50);
+    assert!(waiting.contains("Writing a table, 1 row"), "{waiting}");
+    assert!(!waiting.contains("cell"), "{waiting}");
+
+    let result = json!({"stopReason": "end_turn"});
+    apply(&mut app, Frame::Success { id: prompt, result });
+    let ended = reply_after(&mut app, &clock, 0);
+    assert!(ended.contains("cell"), "{ended}");
+    assert!(!ended.contains("Writing a table"), "{ended}");
 }

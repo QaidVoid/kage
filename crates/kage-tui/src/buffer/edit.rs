@@ -1,6 +1,7 @@
 //! Buffer write-side: block construction, streaming, and fold ops.
 
 use super::*;
+use kage_client::reply;
 
 use chrono::{DateTime, Local};
 use kage_core::event::TOOL_CANCELLED_TEXT;
@@ -280,14 +281,7 @@ impl Buffer {
         if self.unshown.is_empty() {
             return false;
         }
-        let waiting = self.unshown.chars().count();
-        let step = if now - due > PACE_LAPSE {
-            waiting
-        } else if waiting > PACE_BACKLOG {
-            (waiting / 4).max(PACE_STEADY)
-        } else {
-            PACE_STEADY
-        };
+        let step = reply::next_characters(self.unshown.chars().count(), now - due);
         let end = self.unshown.char_indices().nth(step);
         let rest = self
             .unshown
@@ -296,7 +290,7 @@ impl Buffer {
         self.append_assistant_delta(&shown);
         self.invalidate_last_block_caches();
         self.stream_dirty_since = None;
-        self.next_step = Some(now + PACE_STEP);
+        self.next_step = Some(now + reply::STEP);
         true
     }
 

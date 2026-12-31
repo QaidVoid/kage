@@ -48,6 +48,11 @@ under it. Tab reaches the row, the diff and the buttons. Enter opens a
 row, and the arrow keys, Page Up, Page Down, Home and End scroll the
 focused diff.
 
+A reply that arrives in bursts is shown at an even pace, and its end is
+never held back. A table shows once it is complete. Until then one line
+counts its rows. When your system asks for less motion, text shows the
+moment it arrives.
+
 ## drafts and pastes
 
 Every session keeps its own unsent prompt, and so does the new session

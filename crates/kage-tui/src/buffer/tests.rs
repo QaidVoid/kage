@@ -82,7 +82,7 @@ fn reply(buf: &Buffer) -> &str {
 fn a_burst_of_a_reply_is_shown_in_steps_and_its_end_shows_the_rest() {
     let mut buf = Buffer::new();
     let start = Instant::now();
-    let at = |step: u32| start + PACE_STEP * step;
+    let at = |step: u32| start + kage_client::reply::STEP * step;
     buf.start_attempt("m1");
     buf.stream_assistant_delta(&"a".repeat(20), start);
     assert_eq!(reply(&buf).len(), 20, "slow text is shown as it arrives");

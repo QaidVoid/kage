@@ -7,13 +7,13 @@
 //! handlers, so no view keeps a borrow across a frame.
 
 use super::StoreCell;
+use super::reply::Reply;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use smudge::core::channel::UiSender;
 use smudge::core::element::FocusTarget;
-use smudge::markdown::MarkdownSource;
 use smudge::prelude::*;
 use smudge::widgets::Toasts;
 
@@ -182,7 +182,7 @@ pub enum TranscriptRow {
     /// A line shown as-is.
     Plain(String),
     /// Assistant or thinking text shown as Markdown.
-    Markdown(Rc<MarkdownSource>),
+    Markdown(Rc<Reply>),
 }
 
 /// A message shown for a moment, with its severity.
@@ -1063,7 +1063,7 @@ fn transcript_line(item: &TranscriptItem) -> String {
 }
 
 /// The rows of the active session's transcript, with assistant text as a
-/// `MarkdownSource` the markdown view streams.
+/// [`Reply`] that streams.
 #[must_use]
 pub fn transcript_rows_from_store(store: &Store) -> Vec<TranscriptRow> {
     let lines = transcript_lines_from_store(store);
@@ -1085,6 +1085,11 @@ fn project_transcript_rows(
     let Some(session) = store.active_session() else {
         return Vec::new();
     };
+    let writing = session
+        .items
+        .len()
+        .checked_sub(1)
+        .filter(|_| session.running);
     session
         .items
         .iter()
@@ -1092,22 +1097,22 @@ fn project_transcript_rows(
         .enumerate()
         .map(|(index, (item, line))| match item {
             TranscriptItem::Assistant { text } => {
+                let live = writing == Some(index);
                 let old = index.checked_sub(shift);
                 if let Some(old_line) = old.and_then(|old| old_lines.get(old))
-                    && let Some(extra) = text.strip_prefix(old_line)
-                    && let Some(TranscriptRow::Markdown(source)) =
+                    && let Some(more) = text.strip_prefix(old_line)
+                    && let Some(TranscriptRow::Markdown(reply)) =
                         old.and_then(|old| old_rows.get(old))
                 {
-                    if !extra.is_empty() {
-                        source.push(extra);
-                        source.finish();
-                    }
-                    return TranscriptRow::Markdown(Rc::clone(source));
+                    reply.follow(more, live);
+                    return TranscriptRow::Markdown(Rc::clone(reply));
                 }
-                let source = Rc::new(MarkdownSource::new());
-                source.push(text);
-                source.finish();
-                TranscriptRow::Markdown(source)
+                if old_rows.is_empty() {
+                    return TranscriptRow::Markdown(Reply::new(text, live));
+                }
+                let reply = Reply::new("", live);
+                reply.follow(text, live);
+                TranscriptRow::Markdown(reply)
             }
             _ => TranscriptRow::Plain(line.clone()),
         })

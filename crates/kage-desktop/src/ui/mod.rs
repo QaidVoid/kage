@@ -31,6 +31,7 @@ pub mod minimap;
 pub mod overlays;
 pub mod palette;
 pub mod pickers;
+pub mod reply;
 pub mod settings;
 pub mod settings_data;
 pub mod setup;

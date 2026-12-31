@@ -1,6 +1,6 @@
 //! The conversation pane in the middle of the window.
 //!
-//! A plain row is a label; an assistant row is a `MarkdownSource` shown with
+//! A plain row is a label; an assistant row is a `Reply` shown with
 //! smudge's markdown view, so a reply reads as formatted text as it arrives.
 //! A row that carries media shows its images beneath the text. The image
 //! pixels arrive from smudge's loader on a later frame, so each image is
@@ -15,7 +15,7 @@ use kage_client::{Session, ToolCallItem, TranscriptItem};
 use serde_json::Value;
 use smudge::core::window::Cursor;
 use smudge::image::{ImageSource, LoadState};
-use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown_blocks};
+use smudge::markdown::MarkdownOptions;
 
 /// The markdown options kage's transcript views share.
 ///
@@ -34,6 +34,7 @@ use super::bridge::{AppState, TranscriptRow};
 use super::detail::{self, TodoState, todos_of_call};
 use super::images;
 use super::minimap::EntriesRef;
+use super::reply::Reply;
 use super::tool_output::{self, ToolJumps};
 use crate::timing::SessionTimes;
 
@@ -535,10 +536,10 @@ fn item_row(
                     .column()
                     .child(label(text.clone()))
                     .into_any(),
-                TranscriptRow::Markdown(source) => panel()
+                TranscriptRow::Markdown(reply) => panel()
                     .width(pct(100.0))
                     .column()
-                    .child(markdown_blocks(source, markdown_options()))
+                    .child(reply.view())
                     .into_any(),
             });
         }
@@ -724,7 +725,7 @@ impl RowVersions {
 /// A plain row captures its item at mount; a Markdown row follows its source.
 enum RowShape {
     Item(Box<TranscriptItem>),
-    Markdown(Rc<MarkdownSource>),
+    Markdown(Rc<Reply>),
     Thinking(ThinkingStatus),
 }
 
@@ -788,11 +789,11 @@ fn row_body(
             body.child(panel().height(px(14.0))).into_any()
         }
         TranscriptItem::Assistant { .. } => match row {
-            TranscriptRow::Markdown(source) => panel()
+            TranscriptRow::Markdown(reply) => panel()
                 .width(pct(100.0))
                 .column()
                 .padding_xy(PROSE_PAD)
-                .child(markdown_blocks(source, markdown_options()))
+                .child(reply.view())
                 .into_any(),
             TranscriptRow::Plain(text) => panel()
                 .width(pct(100.0))
@@ -860,9 +861,7 @@ fn row_body(
         } => decision_row(subject, label, *allowed, feedback.as_deref()),
         TranscriptItem::Media { .. } => column().into_any(),
         TranscriptItem::Plan { .. } => match row {
-            TranscriptRow::Markdown(source) => panel()
-                .child(markdown_blocks(source, markdown_options()))
-                .into_any(),
+            TranscriptRow::Markdown(reply) => panel().child(reply.view()).into_any(),
             TranscriptRow::Plain(text) => label(text.clone()).into_any(),
         },
     }
@@ -1846,12 +1845,8 @@ pub fn pinned_agent_view(
     for (index, item) in session.items.iter().enumerate() {
         let row = match item {
             TranscriptItem::Assistant { text } => {
-                // The markdown source wraps the text the same way the
-                // bridge does for the active transcript.
-                let source = Rc::new(MarkdownSource::new());
-                source.push(text);
-                source.finish();
-                TranscriptRow::Markdown(source)
+                let live = session.running && index + 1 == session.items.len();
+                TranscriptRow::Markdown(Reply::new(text, live))
             }
             TranscriptItem::Plan { .. } => TranscriptRow::Plain(String::new()),
             TranscriptItem::Thinking { text, .. } => TranscriptRow::Plain(text.clone()),

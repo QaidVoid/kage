@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/public/kage-mark-shadow.svg">
-    <img src="docs/public/kage-mark-dawn.svg" alt="" width="120">
-  </picture>
+  <img src="docs/public/kage-mark.svg" alt="" width="160">
 </p>
 
 # kage

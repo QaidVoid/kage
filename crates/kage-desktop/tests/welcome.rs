@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kage_desktop::store::Store;
-use kage_desktop::ui::brand::MARK_SHADOW_BYTES;
+use kage_desktop::ui::brand::MARK_BYTES;
 use kage_desktop::ui::overlays::{
     SUGGESTIONS, WELCOME_HINT, WELCOME_HINT_KEYS, WELCOME_HINT_TEXT, WELCOME_MARK_PX,
     WELCOME_WORDMARK, WELCOME_WORDMARK_PX, suggestion_tag, welcome_pane,
@@ -65,8 +65,8 @@ fn the_hint_strip_names_the_ctrl_k_command() {
 
 #[test]
 fn the_mark_is_a_non_empty_svg() {
-    assert!(!MARK_SHADOW_BYTES.is_empty(), "the mark has no bytes");
-    let text = String::from_utf8_lossy(MARK_SHADOW_BYTES);
+    assert!(!MARK_BYTES.is_empty(), "the mark has no bytes");
+    let text = String::from_utf8_lossy(MARK_BYTES);
     assert!(text.contains("<svg"), "the mark is not an SVG");
 }
 
@@ -132,7 +132,7 @@ fn the_welcome_art_fills_and_clips_to_the_pane_and_follows_live_theme_changes() 
     let mut renderer = CpuRenderer::new(WIDTH, HEIGHT);
     let mut composer = None;
     let mut glow_samples = Vec::new();
-    for (name, body) in [("kage-shadow", [28, 25, 36]), ("kage-dawn", [21, 18, 28])] {
+    for name in ["kage-shadow", "kage-dawn"] {
         app.set_theme(theme::theme_for_name(name));
         let ink_color = theme::role(name, "ink_strong");
         let shade_color = theme::role(name, "accent_soft");
@@ -162,9 +162,7 @@ fn the_welcome_art_fills_and_clips_to_the_pane_and_follows_live_theme_changes() 
             }
             if let (Some(glow), Some(mark), Some(shade), Some(ink)) = (glow, mark, shade, ink) {
                 let at = ((mark.y0 as u32 + 55) * WIDTH + mark.x0 as u32 + 40) as usize * 4;
-                // On a theme switch, wait for the matching cat's pixels, not
-                // merely an image operation left from the previous frame.
-                if renderer.pixels()[at..at + 3] == body {
+                if renderer.pixels()[at..at + 3] == [35, 30, 46] {
                     break (glow, mark, shade, ink);
                 }
             }
@@ -196,9 +194,10 @@ fn the_welcome_art_fills_and_clips_to_the_pane_and_follows_live_theme_changes() 
             (rect.y0 as u32..rect.y1 as u32)
                 .any(|y| (rect.x0 as u32..rect.x1 as u32).any(|x| pixel(x, y) == rgba))
         };
+        let eye = pixel(mark.x0 as u32 + 30, mark.y0 as u32 + 31);
         assert!(
-            contains_color(mark, [242, 166, 90, 255]),
-            "the SVG's lantern eyes paint at the mark"
+            eye[0] > 200 && (120..200).contains(&eye[1]) && eye[2] < 130,
+            "the cat's lantern eyes paint at the mark: {eye:?}"
         );
         assert!(
             contains_color(ink.ink_bounds, [ink_color.r, ink_color.g, ink_color.b, 255]),

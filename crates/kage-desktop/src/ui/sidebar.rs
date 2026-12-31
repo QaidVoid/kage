@@ -513,7 +513,7 @@ fn icon_button(
 
 /// The bundled SVG, at the same proportions as the wordmark's original cat.
 fn brand_mark() -> impl IntoElement {
-    let source = brand::mark_image_at(BRAND_WIDTH);
+    let source = brand::head_image_at(BRAND_WIDTH);
     image(move || source.image())
         .width(px(BRAND_WIDTH))
         .height(px(BRAND_SIZE))

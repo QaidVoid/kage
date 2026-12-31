@@ -10,7 +10,7 @@ const nav = theme.value.nav ?? [];
   <header class="kage-header">
     <div class="kage-header__inner">
       <a class="kage-header__brand" href="/">
-        <img class="kage-header__mark" src="/kage-mark-shadow.svg" alt="" />
+        <img class="kage-header__mark" src="/kage-head.svg" alt="" />
         <span class="kage-header__name">kage</span>
       </a>
       <nav class="kage-header__nav">

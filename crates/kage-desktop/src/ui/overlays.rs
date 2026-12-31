@@ -607,8 +607,7 @@ fn welcome_wordmark() -> Element<Canvas> {
     const GAP: f32 = 16.0;
     const SHADOW_OFFSET: f32 = 4.2;
 
-    let shadow = smudge::image::load_svg_bytes(crate::assets::MARK_SHADOW, MARK_WIDTH);
-    let dawn = smudge::image::load_svg_bytes(crate::assets::MARK_DAWN, MARK_WIDTH);
+    let source = brand::mark_image_at(MARK_WIDTH);
     let ink = TextStyle {
         family: smudge::text::FontFamily::named("Schibsted Grotesk"),
         size: WELCOME_WORDMARK_PX,
@@ -624,11 +623,6 @@ fn welcome_wordmark() -> Element<Canvas> {
     canvas(move |painter| {
         let total = MARK_WIDTH + GAP + name.width.ceil();
         let left = ((painter.size().width - total) * 0.5).round();
-        let source = if welcome_art_is_dark(painter.theme()) {
-            &shadow
-        } else {
-            &dawn
-        };
         if let Some(mark) = source.image() {
             painter.image(
                 &mark,

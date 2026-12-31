@@ -12,17 +12,17 @@
 use smudge::image::{ImageSource, load_image_bytes};
 use smudge::prelude::{Element, ImageView, image, px};
 
-/// The brand mark's longest side in logical pixels, as the sidebar draws it.
-pub const MARK_SIZE: f32 = 16.0;
-
 /// The longest side icons are rasterized at, in logical pixels.
 const ICON_RASTER_PX: f32 = 16.0;
 
 /// The white the strokes are set to, so a tint multiplies to the theme color.
 const TINT_BASE: &str = "#FFFFFF";
 
-/// The shadow brand mark, embedded from the egui app's asset.
-pub const MARK_SHADOW_BYTES: &[u8] = include_bytes!("../../assets/brand/kage-mark-shadow.svg");
+/// The brand mark: the whole nekomata, for 32 pixels and up.
+pub const MARK_BYTES: &[u8] = include_bytes!("../../assets/brand/kage-mark.svg");
+
+/// The head of the nekomata between its two flames, for smaller places.
+pub const HEAD_BYTES: &[u8] = include_bytes!("../../assets/brand/kage-head.svg");
 
 /// Gives the window the kage icon once its pixels decode, for the title
 /// bar and the window switcher. The executable's embedded icon reaches
@@ -374,22 +374,18 @@ pub fn icon_bytes(name: &str) -> Vec<u8> {
     }
 }
 
-/// The shadow brand mark as a loadable smudge source at `size` logical
-/// pixels on its longest side.
-///
-/// The SVG renderer keeps the mark's own colors; no tint is applied. The
-/// welcome pane asks for a larger raster than the sidebar's [`MARK_SIZE`].
+/// The brand mark as a loadable smudge source at `size` logical pixels on
+/// its longest side. The SVG renderer keeps the mark's own colors.
 #[must_use]
 pub fn mark_image_at(size: f32) -> ImageSource {
-    smudge::image::load_svg_bytes(MARK_SHADOW_BYTES.to_vec(), size)
+    smudge::image::load_svg_bytes(MARK_BYTES.to_vec(), size)
 }
 
-/// The shadow brand mark as a loadable smudge source.
-///
-/// The SVG renderer keeps the mark's own colors; no tint is applied.
+/// The head of the nekomata as a loadable smudge source at `size` logical
+/// pixels on its longest side, for places under 32 pixels.
 #[must_use]
-pub fn mark_image() -> ImageSource {
-    mark_image_at(MARK_SIZE)
+pub fn head_image_at(size: f32) -> ImageSource {
+    smudge::image::load_svg_bytes(HEAD_BYTES.to_vec(), size)
 }
 
 /// One Lucide icon as a loadable smudge source.
@@ -401,11 +397,12 @@ pub fn icon_image(name: &str) -> ImageSource {
     smudge::image::load_svg_bytes(icon_bytes(name), ICON_RASTER_PX)
 }
 
-/// The nekomata with a circling lantern, sized to the given logical width.
+/// The head of the nekomata at work, sized to the given logical width. Its
+/// eyes follow a line of text and its two flames flicker.
 ///
 /// Mount only while busy. Smudge plays the embedded APNG on the app's clock,
 /// cancels its timer when unmounted, and shows the still under reduced motion.
-/// `scripts/working_mark.py` derives the orbit from the shadow SVG.
+/// `scripts/brand_art.py` draws the frames along with the rest of the art.
 #[must_use]
 pub fn working_mark(size: f32) -> Element<ImageView> {
     image(load_image_bytes(

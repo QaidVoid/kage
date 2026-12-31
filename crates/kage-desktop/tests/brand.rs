@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use kage_client::ToolCallItem;
 use kage_client::wire::{ToolCallStatus, ToolKind};
-use kage_desktop::ui::brand::{MARK_SHADOW_BYTES, icon_bytes, icon_path};
+use kage_desktop::ui::brand::{MARK_BYTES, icon_bytes, icon_path};
 use kage_desktop::ui::composer::{COMPOSER_BORDER_FOCUS, COMPOSER_BORDER_IDLE, COMPOSER_MAX_WIDTH};
 use kage_desktop::ui::kage_palette;
 use kage_desktop::ui::sidebar::{NEW_KEYCAP, SEARCH_KEYCAP};
@@ -85,13 +85,13 @@ fn icon_bytes_are_non_empty_white_stroked_svgs() {
 
 #[test]
 fn brand_bytes_are_non_empty_svg() {
-    assert!(!MARK_SHADOW_BYTES.is_empty());
-    let text = String::from_utf8_lossy(MARK_SHADOW_BYTES);
+    assert!(!MARK_BYTES.is_empty());
+    let text = String::from_utf8_lossy(MARK_BYTES);
     assert!(text.contains("<svg"));
     assert!(text.contains("kage"), "the mark carries its own label");
     // The very file the app embeds is the one in the assets tree.
-    let asset = include_bytes!("../assets/brand/kage-mark-shadow.svg");
-    assert_eq!(MARK_SHADOW_BYTES, asset);
+    let asset = include_bytes!("../assets/brand/kage-mark.svg");
+    assert_eq!(MARK_BYTES, asset);
 }
 
 #[test]

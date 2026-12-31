@@ -72,18 +72,18 @@ fn has_label(app: &App, label: &str) -> bool {
 }
 
 #[test]
-fn the_lantern_revolves_then_holds_still_under_reduced_motion() {
+fn the_cat_reads_along_then_holds_still_under_reduced_motion() {
     let (mut app, clock) = mount(|| working_mark(44.0));
     let start = loaded_cat(&mut app);
-    for _ in 0..32 {
+    for _ in 0..11 {
         next_tick(&mut app, &clock);
     }
     let opposite = next_tick(&mut app, &clock);
     let probe = |image: &Image, x: usize, y: usize| image.pixels().as_chunks::<4>().0[y * 88 + x];
     assert_ne!(start.pixels(), opposite.pixels());
-    assert_eq!(probe(&start, 44, 57), probe(&opposite, 44, 57));
-    assert!(probe(&start, 44, 20)[3] > probe(&opposite, 44, 20)[3]);
-    assert!(probe(&start, 44, 80)[3] < probe(&opposite, 44, 80)[3]);
+    assert_eq!(probe(&start, 44, 56), probe(&opposite, 44, 56));
+    assert!(probe(&start, 25, 48)[0] > probe(&opposite, 25, 48)[0]);
+    assert!(probe(&start, 38, 48)[0] < probe(&opposite, 38, 48)[0]);
 
     app.set_reduced_motion(true);
     assert_eq!(
@@ -117,7 +117,7 @@ fn the_splash_cat_moves_while_connecting_and_stops_when_discarded() {
 }
 
 #[test]
-fn only_a_live_tail_thought_animates_and_new_chunks_keep_its_orbit() {
+fn only_a_live_tail_thought_animates_and_new_chunks_keep_its_place() {
     let mut store = Store::empty();
     store.new_session();
     let id = store

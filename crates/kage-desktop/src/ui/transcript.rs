@@ -7,9 +7,11 @@
 //! bound to its source rather than read once.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
+use kage_client::explore::{self, is_exploring};
 use kage_client::wire::{ContentBlock, NoticeTone, ToolCallContent, ToolCallStatus, TurnReason};
 use kage_client::{Session, ToolCallItem, TranscriptItem};
 use serde_json::Value;
@@ -150,15 +152,84 @@ enum Entry {
     /// so the row mounts anew and asks again while it is still in view.
     Older(u64),
     /// Item `index` of the active session, `stable` across older pages
-    /// and redrawn when `version` changes.
+    /// and redrawn when `version` changes. `inside` is whether it shows
+    /// under an open [`Entry::Explored`].
     Item {
         index: usize,
         stable: i64,
         row: TranscriptRow,
         version: u64,
+        inside: bool,
+    },
+    /// The row over a run of exploring calls, which start at item `index`.
+    Explored {
+        index: usize,
+        stable: i64,
+        span: usize,
+        count: usize,
+        summary: String,
     },
     /// The working row at the end, shown while a run goes on.
     Working,
+}
+
+/// What the place of a run's own row adds to the place of its first item, so
+/// the two never share one.
+const RUN_PLACES: i64 = 1 << 40;
+
+/// What decides whether a run of exploring calls shows them: the user opened
+/// it, or it holds the row the cursor or the find bar is on.
+#[derive(Clone)]
+struct Openers {
+    fold: RwSignal<detail::FoldState>,
+    cursor: RwSignal<Option<usize>>,
+    matches: RwSignal<Vec<usize>>,
+    current: RwSignal<usize>,
+}
+
+impl Openers {
+    fn is_open(&self, run: &Range<usize>) -> bool {
+        let found = self
+            .matches
+            .with(|matches| matches.get(self.current.get()).copied());
+        [self.cursor.get(), found]
+            .into_iter()
+            .flatten()
+            .any(|index| run.contains(&index))
+            | self.fold.with(|fold| fold.is_run_open(run.start))
+    }
+}
+
+/// A run of two or more exploring calls that succeeded with nothing drawn
+/// between them.
+struct Run {
+    /// From its first call to past its last.
+    items: Range<usize>,
+    /// How many calls it holds.
+    count: usize,
+    /// What they did.
+    summary: String,
+}
+
+/// The runs among the items of `session` that `drawn` shows.
+fn exploring_runs(session: &Session, drawn: &[usize]) -> Vec<Run> {
+    let tool = |index: usize| match session.items.get(index) {
+        Some(TranscriptItem::ToolCall(call))
+            if call.status == ToolCallStatus::Completed && is_exploring(&call.title) =>
+        {
+            Some(call.title.as_str())
+        }
+        _ => None,
+    };
+    drawn
+        .chunk_by(|a, b| tool(*a).is_some() && tool(*b).is_some())
+        .filter(|run| run.len() > 1)
+        .map(|run| Run {
+            items: run[0]..run[run.len() - 1] + 1,
+            count: run.len(),
+            summary: explore::summary(run.iter().filter_map(|index| tool(*index))),
+        })
+        .collect()
 }
 
 /// What the transcript list keys an entry by: an item's place and the
@@ -166,7 +237,8 @@ enum Entry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum EntryKey {
     Older(u64),
-    Item(i64, u64),
+    Item(i64, u64, bool),
+    Explored(i64, usize),
     Working,
 }
 
@@ -175,8 +247,12 @@ impl Entry {
         match self {
             Self::Older(cursor) => EntryKey::Older(*cursor),
             Self::Item {
-                stable, version, ..
-            } => EntryKey::Item(*stable, *version),
+                stable,
+                version,
+                inside,
+                ..
+            } => EntryKey::Item(*stable, *version, *inside),
+            Self::Explored { stable, count, .. } => EntryKey::Explored(*stable, *count),
             Self::Working => EntryKey::Working,
         }
     }
@@ -184,6 +260,7 @@ impl Entry {
     fn place(&self) -> Option<(i64, usize)> {
         match self {
             Self::Item { index, stable, .. } => Some((*stable, *index)),
+            Self::Explored { index, stable, .. } => Some((stable + RUN_PLACES, *index)),
             Self::Older(_) | Self::Working => None,
         }
     }
@@ -218,12 +295,19 @@ fn rows_view(
     let following = RwSignal::new(true);
     let scroll = ListScroll::new();
     let geometry = super::minimap::Geometry::new(ROW_ESTIMATE, scroll.clone());
+    let openers = Openers {
+        fold: detail.fold.clone(),
+        cursor: detail.cursor.clone(),
+        matches: find_matches.clone(),
+        current: find_current.clone(),
+    };
     let entries = {
         let store = Rc::clone(&state.store);
         let rows = rows.clone();
         let versions = RefCell::new(RowVersions::default());
         let epoch = Cell::new(0);
         let geometry = geometry.clone();
+        let openers = openers.clone();
         Memo::new(move || {
             let data = store.borrow();
             let mut versions = versions.borrow_mut();
@@ -242,20 +326,42 @@ fn rows_view(
                 .into_iter()
                 .collect();
             rows.with(|rows| {
-                list.extend(
-                    rows.iter()
-                        .enumerate()
-                        .filter(|(index, _)| {
-                            session.is_none_or(|session| !draws_nothing(session, *index, times))
-                        })
-                        .map(|(index, row)| Entry::Item {
+                let drawn: Vec<usize> = (0..rows.len())
+                    .filter(|index| {
+                        session.is_none_or(|session| !draws_nothing(session, *index, times))
+                    })
+                    .collect();
+                let runs = session.map_or_else(Vec::new, |session| exploring_runs(session, &drawn));
+                let mut runs = runs.into_iter().peekable();
+                let mut open = false;
+                for index in drawn {
+                    while runs.next_if(|run| run.items.end <= index).is_some() {}
+                    let run = runs.peek().filter(|run| run.items.contains(&index));
+                    let stable = stable_place(index, prepended);
+                    if let Some(run) = run
+                        && run.items.start == index
+                    {
+                        open = openers.is_open(&run.items);
+                        list.push(Entry::Explored {
                             index,
-                            stable: stable_place(index, prepended),
+                            stable,
+                            span: run.items.len(),
+                            count: run.count,
+                            summary: run.summary.clone(),
+                        });
+                    }
+                    if run.is_none() || open {
+                        let row = &rows[index];
+                        list.push(Entry::Item {
+                            index,
+                            stable,
                             row: row.clone(),
                             version: session
                                 .map_or(0, |session| versions.key(session, index, row, times)),
-                        }),
-                );
+                            inside: run.is_some(),
+                        });
+                    }
+                }
             });
             list.push(Entry::Working);
             EntryList(Rc::from(list))
@@ -295,7 +401,7 @@ fn rows_view(
             }
         });
     }
-    let build = row_builder(state, detail, find_matches, find_current, &geometry);
+    let build = row_builder(state, detail, openers, &geometry);
     let list = virtual_list_keyed_with_scroll(
         {
             let entries = entries.clone();
@@ -377,16 +483,15 @@ fn list_row(child: impl IntoElement) -> Element<Panel> {
 fn row_builder(
     state: &AppState,
     detail: &detail::DetailState,
-    find_matches: &RwSignal<Vec<usize>>,
-    find_current: &RwSignal<usize>,
+    openers: Openers,
     geometry: &super::minimap::Geometry,
 ) -> impl Fn(&Entry) -> AnyElement + use<> {
     let store = Rc::clone(&state.store);
     let rows_signal = state.transcript_rows.clone();
     let lines_signal = state.transcript_lines.clone();
     let detail = detail.clone();
-    let matches = find_matches.clone();
-    let current = find_current.clone();
+    let matches = openers.matches.clone();
+    let current = openers.current.clone();
     let actions = UserActions {
         store: Rc::clone(&state.store),
         composer: state.composer_text.clone(),
@@ -406,10 +511,29 @@ fn row_builder(
     move |entry: &Entry| match entry {
         Entry::Older(_) => list_row(older_row(&store)).into_any(),
         Entry::Working => list_row(working_row(&store, tick.clone())).into_any(),
+        Entry::Explored {
+            stable,
+            span,
+            summary,
+            ..
+        } => {
+            let (place, span) = (*stable, *span);
+            let prepended = Rc::clone(&prepended);
+            let run = move || {
+                let first = item_index(place, prepended.get());
+                first..first + span
+            };
+            let row = list_row(explored_row(summary, run, &openers));
+            geometry.track_row(place + RUN_PLACES, row).into_any()
+        }
         Entry::Item {
-            stable, row: item, ..
+            stable,
+            row: item,
+            inside,
+            ..
         } => {
             let place = *stable;
+            let indent = if *inside { RUN_INDENT } else { 0.0 };
             let index_now = {
                 let rows = rows_signal.clone();
                 let prepended = Rc::clone(&prepended);
@@ -447,14 +571,64 @@ fn row_builder(
                 .track_row(
                     place,
                     list_row(
-                        for_each(move || vec![index_now()], |index| *index, build)
-                            .column()
-                            .width(pct(100.0)),
+                        column()
+                            .width(pct(100.0))
+                            .padding_edges(smudge::core::style::Edges {
+                                top: 0.0,
+                                right: 0.0,
+                                bottom: 0.0,
+                                left: indent,
+                            })
+                            .child(
+                                for_each(move || vec![index_now()], |index| *index, build)
+                                    .column()
+                                    .width(pct(100.0)),
+                            ),
                     ),
                 )
                 .into_any()
         }
     }
+}
+
+/// How far the calls of an open run sit in from the row over them.
+const RUN_INDENT: f32 = 22.0;
+
+/// How far a row's body sits in from the list, past the cursor rail and the
+/// gap after it.
+const RAIL_INSET: f32 = 10.0;
+
+/// The row over the exploring calls at `run`, which it shows and hides.
+fn explored_row(
+    summary: &str,
+    run: impl Fn() -> Range<usize> + Clone + 'static,
+    openers: &Openers,
+) -> Element<Panel> {
+    let title = format!("Explored {summary}");
+    let open = {
+        let (openers, run) = (openers.clone(), run.clone());
+        move || openers.is_open(&run())
+    };
+    let fold = openers.fold.clone();
+    let head = row_head(RowHead {
+        lead: tool_icon("search", ColorToken::TEXT_MUTED).into_any(),
+        verb: title.clone(),
+        target: None,
+        meta: Vec::new(),
+        open: Some(Rc::new(open)),
+    })
+    .activate_on_keys()
+    .accessible_label(title)
+    .on_press(move || fold.update(|fold| fold.toggle_run(run().start)));
+    column()
+        .width(pct(100.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: RAIL_INSET,
+        })
+        .child(head)
 }
 
 /// Item `index`'s place in the session, from its `place` in the load and

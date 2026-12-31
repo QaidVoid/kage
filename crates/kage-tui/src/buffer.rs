@@ -409,7 +409,7 @@ impl ToolTopology {
                 name,
                 phase: ToolPhase::Done,
                 ..
-            } if crate::view::tool_view::is_read_only(name)
+            } if kage_client::explore::is_exploring(name)
                 && self.result_of_call.contains_key(&idx)
         )
     }

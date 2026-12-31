@@ -48,6 +48,10 @@ under it. Tab reaches the row, the diff and the buttons. Enter opens a
 row, and the arrow keys, Page Up, Page Down, Home and End scroll the
 focused diff.
 
+Two or more reads and searches in a row fold into one row, such as
+"Explored 3 files, 1 search". Press it to see the calls. A call that fails
+stays on its own.
+
 A reply that arrives in bursts is shown at an even pace, and its end is
 never held back. A table shows once it is complete. Until then one line
 counts its rows. When your system asks for less motion, text shows the

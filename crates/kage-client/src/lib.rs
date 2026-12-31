@@ -23,6 +23,7 @@ pub mod agent_text;
 mod change;
 mod client;
 pub mod display;
+pub mod explore;
 mod frame;
 pub mod paste;
 pub mod reply;

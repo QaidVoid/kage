@@ -251,7 +251,7 @@ pub fn describe(name: &str, input: &Value) -> ToolLabel {
             arg_summary(input),
         ),
     };
-    described.read_only = is_read_only(name);
+    described.read_only = kage_client::explore::is_exploring(name);
     described
 }
 
@@ -275,13 +275,6 @@ pub fn edit_label(input: &Value, diff: &EditDiff) -> ToolLabel {
         read_only: false,
         body: ToolBody::Diff,
     }
-}
-
-/// Whether tool `name` only reads local state, so its calls may be
-/// grouped into an `Explored` row.
-#[must_use]
-pub fn is_read_only(name: &str) -> bool {
-    matches!(name, "read" | "ls" | "find" | "grep")
 }
 
 /// Split `shell` output text into display lines and the exit status.
@@ -440,24 +433,6 @@ pub fn arg_rows(input: &Value) -> Vec<(String, String)> {
     args.into_iter()
         .map(|(k, v)| (pad_to_width(k, width), one_line(&value_text(v))))
         .collect()
-}
-
-/// The counts an `Explored` row shows for its read-only calls, such as
-/// `2 files, 1 search`.
-#[must_use]
-pub fn group_summary(labels: &[ToolLabel]) -> String {
-    [
-        ("Read", "file", "files"),
-        ("Listed", "directory", "directories"),
-        ("Searched", "search", "searches"),
-    ]
-    .into_iter()
-    .filter_map(|(verb, one, many)| {
-        let n = labels.iter().filter(|l| l.verb_done == verb).count();
-        (n > 0).then(|| format!("{n} {}", plural(n, one, many)))
-    })
-    .collect::<Vec<_>>()
-    .join(", ")
 }
 
 /// Format elapsed time in whole seconds (`0s`, `14s`), then minutes and
@@ -1004,22 +979,6 @@ mod tests {
             ]
         );
         assert!(arg_rows(&Value::Null).is_empty());
-    }
-
-    #[test]
-    fn group_summary_pluralizes() {
-        let read = describe("read", &json!({"path": "a"}));
-        let grep = describe("grep", &json!({"pattern": "x"}));
-        let ls = describe("ls", &json!({}));
-        assert_eq!(
-            group_summary(&[read.clone(), grep.clone()]),
-            "1 file, 1 search"
-        );
-        assert_eq!(
-            group_summary(&[read.clone(), read, grep.clone(), grep, ls.clone(), ls]),
-            "2 files, 2 directories, 2 searches"
-        );
-        assert_eq!(group_summary(&[]), "");
     }
 
     #[test]

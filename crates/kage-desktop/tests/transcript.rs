@@ -569,3 +569,75 @@ fn a_burst_of_a_reply_shows_in_steps_and_its_end_at_once() {
     assert!(ended.contains("cell"), "{ended}");
     assert!(!ended.contains("Writing a table"), "{ended}");
 }
+
+#[test]
+fn a_run_of_reads_and_searches_folds_into_one_row() {
+    let (mut app, state) = mount();
+    let call = |app: &mut App, id: &str, title: &str, path: &str, status: &str| {
+        let value = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": title,
+            "status": status,
+            "rawInput": {"path": path, "pattern": path},
+        });
+        update(app, &state, value);
+    };
+    let shows = |app: &App, text: &str| {
+        app.semantics_nodes().iter().any(|node| {
+            [&node.label, &node.value]
+                .into_iter()
+                .flatten()
+                .any(|shown| shown.contains(text))
+        })
+    };
+    call(&mut app, "1", "read", "one.rs", "completed");
+    assert!(shows(&app, "one.rs"), "a single call stays as it is");
+    call(&mut app, "2", "grep", "needle", "completed");
+    call(&mut app, "3", "read", "broken.rs", "failed");
+    call(&mut app, "4", "read", "four.rs", "completed");
+    let head = "Explored 1 file, 1 search";
+    assert!(shows(&app, head));
+    for (text, shown) in [
+        ("one.rs", false),
+        ("needle", false),
+        ("broken.rs", true),
+        ("four.rs", true),
+    ] {
+        assert_eq!(shows(&app, text), shown, "{text}");
+    }
+
+    press(&mut app, head);
+    assert!(shows(&app, head) && shows(&app, "one.rs") && shows(&app, "needle"));
+    press(&mut app, head);
+    assert!(!shows(&app, "one.rs"));
+
+    state.find_matches.set(vec![1]);
+    app.frame();
+    app.frame();
+    assert!(shows(&app, "needle"), "a match inside the run is shown");
+}
+
+/// Presses the middle of the node labeled `label`.
+fn press(app: &mut App, label: &str) {
+    let bounds = node(app, label).bounds;
+    let position = Point {
+        x: f32::midpoint(bounds.x0, bounds.x1),
+        y: f32::midpoint(bounds.y0, bounds.y1),
+    };
+    let pointer = smudge::core::input::Pointer::MOUSE;
+    app.handle_event(InputEvent::PointerMoved { pointer, position });
+    let button = PointerButton::Primary;
+    app.handle_event(InputEvent::PointerDown {
+        pointer,
+        position,
+        button,
+    });
+    app.handle_event(InputEvent::PointerUp {
+        pointer,
+        position,
+        button,
+    });
+    app.frame();
+    app.frame();
+}

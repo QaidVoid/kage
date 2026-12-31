@@ -1018,3 +1018,42 @@ fn capture_a_command_approval() {
     settle(&mut app);
     snap(&mut app, "46-command-approval-rules");
 }
+
+#[test]
+#[ignore = "writes captures for a person to look at"]
+fn capture_a_run_of_reads() {
+    let (mut app, state) = shell();
+    let calls = [
+        ("read", "src/main.rs"),
+        ("grep", "fn open"),
+        ("ls", "src"),
+        ("shell", "cargo test"),
+    ];
+    for (index, (title, target)) in calls.into_iter().enumerate() {
+        state.store.borrow_mut().absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: json!({"sessionId": "drive", "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("explore-{index}"),
+                "title": title,
+                "status": "completed",
+                "rawInput": {"path": target, "pattern": target, "command": target},
+            }}),
+        });
+    }
+    state.refresh();
+    settle(&mut app);
+    snap(&mut app, "47-explored");
+    let row = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            node.value
+                .as_deref()
+                .is_some_and(|label| label.starts_with("Explored"))
+        })
+        .expect("the run shows as one row");
+    click(&mut app, center(row.bounds));
+    settle(&mut app);
+    snap(&mut app, "48-explored-open");
+}

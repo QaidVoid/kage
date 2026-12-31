@@ -133,6 +133,7 @@ const ROW_GAP: Size = Size {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FoldState {
     expanded: HashSet<usize>,
+    runs: HashSet<usize>,
     all_open: bool,
 }
 
@@ -154,22 +155,40 @@ impl FoldState {
         }
     }
 
+    /// Whether the run of exploring calls that starts at `key` shows them.
+    #[must_use]
+    pub fn is_run_open(&self, key: usize) -> bool {
+        self.all_open || self.runs.contains(&key)
+    }
+
+    /// Opens or closes the run of exploring calls that starts at `key`.
+    pub fn toggle_run(&mut self, key: usize) {
+        if self.all_open {
+            self.fold_all();
+        } else if !self.runs.remove(&key) {
+            self.runs.insert(key);
+        }
+    }
+
     /// Moves every opened row down by `count`, for an older page that
     /// landed before the rows.
     fn shift(&mut self, count: usize) {
-        self.expanded = self.expanded.drain().map(|key| key + count).collect();
+        for rows in [&mut self.expanded, &mut self.runs] {
+            *rows = rows.drain().map(|key| key + count).collect();
+        }
     }
 
     /// Forgets the rows opened one by one, keeping whether every row is
     /// open, which names no row.
     fn forget_rows(&mut self) {
         self.expanded.clear();
+        self.runs.clear();
     }
 
     /// Closes every row.
     pub fn fold_all(&mut self) {
         self.all_open = false;
-        self.expanded.clear();
+        self.forget_rows();
     }
 
     /// Opens every row.

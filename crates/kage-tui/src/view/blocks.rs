@@ -8,8 +8,7 @@ use super::diff::{DiffLook, SPLIT_WIDTH, edit_rows};
 use super::modeline::spinner_frame;
 use super::tool_view::{
     AgentEnd, BodyLine, LineKind, ShellExit, ToolBody, ToolLabel, ToolPhase, agent_output,
-    arg_rows, describe, edit_label, format_elapsed, format_seconds, group_summary, plan_document,
-    shell_output,
+    arg_rows, describe, edit_label, format_elapsed, format_seconds, plan_document, shell_output,
 };
 use super::widget::CardSize;
 use kage_core::diff::{EditDiff, group_digits};
@@ -204,9 +203,13 @@ pub(crate) fn tool_group_lines(
             _ => None,
         })
         .collect();
+    let names = calls.iter().filter_map(|block| match block {
+        Block::ToolCall { name, .. } => Some(name.as_str()),
+        _ => None,
+    });
     let mut content = vec![header_row(
         "Explored",
-        &group_summary(&labels),
+        &kage_client::explore::summary(names),
         "",
         ("", Style::default()),
         max,

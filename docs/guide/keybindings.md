@@ -590,7 +590,8 @@ The value is a command line, run through the same executor as the `:`
 line, so anything `/` can do is bindable, including `quit`. A value
 starting with `action:` names a built-in action instead and is never
 run as a command. `action:Scroll(10)` gives the action its number. The
-value `<Nop>` turns the key off. A key or action that does not parse is reported
+value `<Nop>` turns off what the key does, so a vim key that is turned off
+can still be typed in the prompt. A key or action that does not parse is reported
 inline at startup, never silently dropped.
 
 #### key notation

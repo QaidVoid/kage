@@ -588,6 +588,23 @@ mod tests {
     }
 
     #[test]
+    fn turning_off_a_vim_key_leaves_it_to_the_prompt() {
+        let keymap = kage_plugin::PluginRuntime::builder()
+            .keybindings(kage_core::config::KeybindingsConfig {
+                bindings: [("/".to_owned(), "<Nop>".to_owned())].into(),
+                ..Default::default()
+            })
+            .build()
+            .keymap();
+        let keymap = keymap.lock().unwrap();
+        let slash = parse_keys("/", "\\").unwrap();
+        let typed = keymap.lookup(&[Mode::Insert, Mode::Global], &slash);
+        assert_eq!(typed, kage_core::keymap::Lookup::None);
+        let normal = keymap.lookup(&[Mode::Normal, Mode::Global], &slash);
+        assert!(matches!(normal, kage_core::keymap::Lookup::Exact(now) if now.rhs == Rhs::Nop));
+    }
+
+    #[test]
     fn a_taken_key_names_what_it_runs_before_it_is_saved() {
         let mut overlay = overlay(&[]);
         press(&mut overlay, "/settings");

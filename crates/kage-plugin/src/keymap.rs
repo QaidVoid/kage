@@ -97,9 +97,11 @@ fn package_mapping(registry: &Registry, binding: &Binding) -> Mapping {
 
 /// The built-in keys, the package keys of `registry`, and every
 /// `bindings` entry of `config`, see [`Rhs::parse`]. An entry applies in
-/// every mode and takes its keys from whatever had them. An entry for the
-/// desktop app alone leaves the terminal's key as it is. Also returns one
-/// message per entry that could not be applied.
+/// every mode and takes its keys from whatever had them. One that turns off
+/// a key that types text applies only in the modes that used the key, so
+/// the prompt still takes it. An entry for the desktop app alone leaves the
+/// terminal's key as it is. Also returns one message per entry that could
+/// not be applied.
 pub(crate) fn build(
     config: &KeybindingsConfig,
     leader: &str,
@@ -113,19 +115,24 @@ pub(crate) fn build(
             Ok((_, Rhs::Action { name, .. }))
                 if DESKTOP_ACTIONS.iter().any(|action| action.name == name) => {}
             Ok((keys, rhs)) => {
-                for mode in Mode::ALL {
-                    let _ = map.del(mode, &keys);
+                let mut modes = Mode::ALL.to_vec();
+                modes.retain(|mode| map.del(*mode, &keys).is_ok());
+                let typed = keys.first().is_some_and(|key| key.edits_text());
+                if rhs != Rhs::Nop || !typed || modes.is_empty() {
+                    modes = vec![Mode::Global];
                 }
-                map.set(
-                    Mode::Global,
-                    keys,
-                    Mapping {
-                        rhs,
-                        desc: None,
-                        group: None,
-                        owner: OWNER_CONFIG.to_owned(),
-                    },
-                );
+                for mode in modes {
+                    map.set(
+                        mode,
+                        keys.clone(),
+                        Mapping {
+                            rhs: rhs.clone(),
+                            desc: None,
+                            group: None,
+                            owner: OWNER_CONFIG.to_owned(),
+                        },
+                    );
+                }
             }
             Err(err) => errors.push(format!("keybindings: `{lhs}` = \"{value}\": {err}")),
         }

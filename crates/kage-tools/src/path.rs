@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kage_core::fsutil::{normalize, real_path};
+use kage_core::fsutil::{Over, normalize, real_path};
 
 use crate::ToolError;
 
@@ -220,27 +220,28 @@ pub(crate) fn open_confined(workdir: &Path, path: &Path) -> std::io::Result<std:
     }
 }
 
-/// Atomically replace `path`, which must already be resolved under
-/// `workdir`, with `content`.
+/// Atomically write `content` to `path`, which must already be resolved
+/// under `workdir`, replacing only what `over` allows.
 ///
 /// On Linux the parent directory is opened with `openat2` beneath the
 /// root, and the temporary file is created and renamed through that
 /// handle. A swapped ancestor therefore cannot redirect the write
 /// outside the root. Other platforms, and kernels or seccomp filters
-/// that refuse `openat2`, fall back to [`atomic_write`].
+/// that refuse `openat2`, fall back to [`atomic_write_over`].
 ///
-/// [`atomic_write`]: kage_core::fsutil::atomic_write
+/// [`atomic_write_over`]: kage_core::fsutil::atomic_write_over
 pub(crate) fn atomic_write_confined(
     workdir: &Path,
     path: &Path,
     content: &[u8],
+    over: Over<'_>,
 ) -> std::io::Result<()> {
     let path = kage_core::fsutil::resolve_symlinks(path)?;
     #[cfg(target_os = "linux")]
     {
-        match anchored::atomic_write(workdir, &path, content) {
+        match anchored::atomic_write(workdir, &path, content, over) {
             Err(err) if anchored::unsupported(&err) => {
-                kage_core::fsutil::atomic_write(&path, content)
+                kage_core::fsutil::atomic_write_over(&path, content, over)
             }
             written => written,
         }
@@ -248,20 +249,24 @@ pub(crate) fn atomic_write_confined(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = workdir;
-        kage_core::fsutil::atomic_write(&path, content)
+        kage_core::fsutil::atomic_write_over(&path, content, over)
     }
 }
 
 #[cfg(target_os = "linux")]
 mod anchored {
+    use std::ffi::OsStr;
     use std::fs::File;
     use std::io::{self, Write as _};
     use std::os::fd::OwnedFd;
     use std::path::{Path, PathBuf};
 
+    use nix::errno::Errno;
     use nix::fcntl::{AtFlags, OFlag, OpenHow, ResolveFlag, open, openat, openat2, renameat};
     use nix::sys::stat::{Mode, SFlag, fchmod, fstatat};
-    use nix::unistd::{UnlinkatFlags, fsync, unlinkat};
+    use nix::unistd::{UnlinkatFlags, fsync, linkat, unlinkat};
+
+    use super::Over;
 
     fn invalid(message: String) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -319,7 +324,36 @@ mod anchored {
         let _ = fsync(&readable);
     }
 
-    pub(super) fn atomic_write(workdir: &Path, path: &Path, content: &[u8]) -> io::Result<()> {
+    /// Give `temp` the name `target` in `parent`, which nothing may have
+    /// yet. Without hard links, an empty file claims the name first.
+    fn publish_new(parent: &OwnedFd, temp: &Path, target: &OsStr) -> io::Result<()> {
+        match linkat(parent, temp, parent, target, AtFlags::empty()) {
+            Ok(()) => {
+                let _ = unlinkat(parent, temp, UnlinkatFlags::NoRemoveDir);
+                Ok(())
+            }
+            Err(Errno::EEXIST) => Err(Errno::EEXIST.into()),
+            Err(_) => {
+                openat(
+                    parent,
+                    target,
+                    OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC,
+                    Mode::from_bits_truncate(0o600),
+                )?;
+                renameat(parent, temp, parent, target).map_err(|err| {
+                    let _ = unlinkat(parent, target, UnlinkatFlags::NoRemoveDir);
+                    err.into()
+                })
+            }
+        }
+    }
+
+    pub(super) fn atomic_write(
+        workdir: &Path,
+        path: &Path,
+        content: &[u8],
+        over: Over<'_>,
+    ) -> io::Result<()> {
         let (root, relative) = root_and_relative(workdir, path)?;
         let target = relative
             .file_name()
@@ -354,7 +388,15 @@ mod anchored {
             if let Some(mode) = existing_mode {
                 fchmod(&file, mode)?;
             }
-            renameat(&parent, &temp, &parent, target)?;
+            over.check(|| {
+                let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+                Ok(File::from(openat(&parent, target, flags, Mode::empty())?))
+            })?;
+            if matches!(over, Over::Nothing) {
+                publish_new(&parent, &temp, target)?;
+            } else {
+                renameat(&parent, &temp, &parent, target)?;
+            }
             sync_dir(&parent);
             Ok(())
         })();
@@ -653,6 +695,26 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::CrossesDevices);
     }
 
+    #[test]
+    fn a_write_leaves_a_file_another_program_wrote_meanwhile() {
+        let dir = workdir();
+        let resolved = resolve_under(dir.path(), Path::new("file.txt")).unwrap();
+        let write = |content, over| atomic_write_confined(dir.path(), &resolved, content, over);
+
+        write(b"first", Over::Nothing).unwrap();
+        let err = write(b"second", Over::Nothing).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&resolved).unwrap(), b"first");
+
+        fs::write(&resolved, b"first and more").unwrap();
+        let err = write(b"edited", Over::Content(b"first")).unwrap_err();
+        assert!(err.to_string().contains("changed since it was read"));
+        assert_eq!(fs::read(&resolved).unwrap(), b"first and more");
+        write(b"edited", Over::Content(b"first and more")).unwrap();
+        assert_eq!(fs::read(&resolved).unwrap(), b"edited");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn confined_write_replaces_inside_the_workdir_and_keeps_the_mode() {
@@ -664,7 +726,7 @@ mod tests {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
         let resolved = resolve_under(dir.path(), Path::new("file.txt")).unwrap();
 
-        atomic_write_confined(dir.path(), &resolved, b"new").unwrap();
+        atomic_write_confined(dir.path(), &resolved, b"new", Over::Anything).unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(
@@ -681,7 +743,7 @@ mod tests {
         symlink("created.txt", &link).unwrap();
         let resolved = resolve_under(dir.path(), Path::new("link.txt")).unwrap();
 
-        atomic_write_confined(dir.path(), &resolved, b"new").unwrap();
+        atomic_write_confined(dir.path(), &resolved, b"new", Over::Anything).unwrap();
 
         assert_eq!(fs::read(dir.path().join("created.txt")).unwrap(), b"new");
         assert!(
@@ -706,7 +768,8 @@ mod tests {
         fs::rename(&sub, dir.path().join("moved")).unwrap();
         symlink(outside.path(), &sub).unwrap();
 
-        let err = atomic_write_confined(dir.path(), &resolved, b"changed").unwrap_err();
+        let err =
+            atomic_write_confined(dir.path(), &resolved, b"changed", Over::Anything).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::CrossesDevices);
         assert_eq!(
             fs::read(outside.path().join("victim.txt")).unwrap(),

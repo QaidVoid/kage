@@ -5,8 +5,10 @@
 //! content visible. The destination must already have an existing parent
 //! directory; the tool does not create directories.
 
+use std::io::ErrorKind;
 use std::path::Path;
 
+use kage_core::fsutil::Over;
 use kage_core::{Risk, ToolOutput};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -57,9 +59,6 @@ impl Tool for WriteTool {
     ) -> Result<ToolOutput, ToolError> {
         let input: WriteInput = serde_json::from_value(input)?;
         let target = cx.resolve_file(Path::new(&input.path))?;
-        // The exists check and the rename are one sequence: without the
-        // lock, two concurrent non-overwriting writes could both pass
-        // the check and both land, silently losing one.
         with_path_lock(&target, || WriteTool::write_locked(&input, &target, cx))
     }
 }
@@ -70,17 +69,18 @@ impl WriteTool {
         target: &Path,
         cx: &ToolContext<'_>,
     ) -> Result<ToolOutput, ToolError> {
+        let exists = || ToolOutput {
+            is_error: true,
+            text: format!(
+                "{} already exists; pass `overwrite: true` to replace it",
+                input.path
+            ),
+            structured: None,
+            terminate: false,
+            media: Vec::new(),
+        };
         if target.exists() && !input.overwrite {
-            return Ok(ToolOutput {
-                is_error: true,
-                text: format!(
-                    "{} already exists; pass `overwrite: true` to replace it",
-                    input.path
-                ),
-                structured: None,
-                terminate: false,
-                media: Vec::new(),
-            });
+            return Ok(exists());
         }
 
         let parent = target.parent().ok_or_else(|| ToolError::Path {
@@ -94,7 +94,17 @@ impl WriteTool {
             });
         }
 
-        cx.write_file_atomic(target, input.content.as_bytes())?;
+        let over = if input.overwrite {
+            Over::Anything
+        } else {
+            Over::Nothing
+        };
+        match cx.write_file_atomic(target, input.content.as_bytes(), over) {
+            Err(ToolError::Io(err)) if err.kind() == ErrorKind::AlreadyExists => {
+                return Ok(exists());
+            }
+            written => written?,
+        }
 
         let bytes = input.content.len();
         Ok(ToolOutput {

@@ -2,7 +2,6 @@
 //!
 //! Layering: depends only on `kage-core`.
 
-pub mod atomic;
 pub mod builtin;
 pub mod error;
 pub mod path;

@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 /// The most symbolic links [`resolve_symlinks`] follows before it
@@ -47,6 +47,61 @@ pub fn atomic_write(target: &Path, content: &[u8]) -> io::Result<()> {
     write_via_temp(target, content, WriteMode::Preserve)
 }
 
+/// What [`atomic_write_over`] may replace.
+#[derive(Clone, Copy, Debug)]
+pub enum Over<'a> {
+    /// Whatever is there.
+    Anything,
+    /// Nothing: a file that exists by then stays as it is.
+    Nothing,
+    /// A file that still holds exactly these bytes.
+    Content(&'a [u8]),
+}
+
+impl Over<'_> {
+    /// Whether `file`, the target as it is now, still holds the bytes the
+    /// write expects.
+    ///
+    /// # Errors
+    ///
+    /// The file holds something else, or cannot be read.
+    pub fn check(self, file: impl FnOnce() -> io::Result<fs::File>) -> io::Result<()> {
+        let Self::Content(expected) = self else {
+            return Ok(());
+        };
+        let mut found = Vec::with_capacity(expected.len() + 1);
+        file()?
+            .take(expected.len() as u64 + 1)
+            .read_to_end(&mut found)?;
+        if found == expected {
+            return Ok(());
+        }
+        Err(io::Error::other(
+            "it changed since it was read, so it was left as it is. Read it again first",
+        ))
+    }
+}
+
+/// [`atomic_write`] that replaces only what `over` allows.
+///
+/// [`Over::Nothing`] holds against every other program, because the file
+/// gets its name only while nothing has it. [`Over::Content`] is checked
+/// right before the replace, so only a change in that last moment is missed:
+/// no platform offers a replace that depends on the content.
+///
+/// # Errors
+///
+/// Same as [`atomic_write`], an [`io::ErrorKind::AlreadyExists`] error when
+/// [`Over::Nothing`] finds a file, and an error when the content differs.
+pub fn atomic_write_over(target: &Path, content: &[u8], over: Over<'_>) -> io::Result<()> {
+    write_entry(
+        &resolve_symlinks(target)?,
+        content,
+        WriteMode::Preserve,
+        over,
+    )
+}
+
 /// Like [`atomic_write`], for files holding secrets.
 ///
 /// On Unix the temp file is created with mode `0600` before any byte is
@@ -73,7 +128,7 @@ pub fn atomic_write_private(target: &Path, content: &[u8]) -> io::Result<()> {
 /// Returns any temporary file creation, writing, syncing or rename failure.
 #[cfg(target_os = "linux")]
 pub fn atomic_write_private_entry(target: &Path, content: &[u8]) -> io::Result<()> {
-    write_entry(target, content, WriteMode::PinnedPrivate)
+    write_entry(target, content, WriteMode::PinnedPrivate, Over::Anything)
 }
 
 /// Atomically replace the directory entry `target` with a file that holds
@@ -157,10 +212,10 @@ enum WriteMode {
 }
 
 fn write_via_temp(target: &Path, content: &[u8], mode: WriteMode) -> io::Result<()> {
-    write_entry(&resolve_symlinks(target)?, content, mode)
+    write_entry(&resolve_symlinks(target)?, content, mode, Over::Anything)
 }
 
-fn write_entry(target: &Path, content: &[u8], mode: WriteMode) -> io::Result<()> {
+fn write_entry(target: &Path, content: &[u8], mode: WriteMode, over: Over<'_>) -> io::Result<()> {
     if target.parent().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -170,7 +225,7 @@ fn write_entry(target: &Path, content: &[u8], mode: WriteMode) -> io::Result<()>
 
     let private = !matches!(mode, WriteMode::Preserve);
     let (mut file, temp) = create_temp(target, private)?;
-    let result = fill_and_replace(&mut file, &temp, target, content, mode);
+    let result = fill_and_replace(&mut file, &temp, target, content, mode, over);
     drop(file);
     if result.is_err() {
         let _ = fs::remove_file(&temp);
@@ -244,6 +299,7 @@ fn fill_and_replace(
     target: &Path,
     content: &[u8],
     mode: WriteMode,
+    over: Over<'_>,
 ) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if matches!(mode, WriteMode::PinnedPrivate) {
@@ -256,10 +312,38 @@ fn fill_and_replace(
     {
         fs::set_permissions(temp, meta.permissions())?;
     }
-    replace_file(temp, target)?;
+    over.check(|| fs::File::open(target))?;
+    if matches!(over, Over::Nothing) {
+        publish_new(temp, target)?;
+    } else {
+        replace_file(temp, target)?;
+    }
     #[cfg(unix)]
     sync_parent_entry(target);
     Ok(())
+}
+
+/// Give `temp` the name `target`, which nothing may have yet.
+///
+/// A hard link does that in one step. On a filesystem without hard links,
+/// an empty file claims the name first, and `temp` replaces that file.
+fn publish_new(temp: &Path, target: &Path) -> io::Result<()> {
+    match fs::hard_link(temp, target) {
+        Ok(()) => {
+            let _ = fs::remove_file(temp);
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(err),
+        Err(_) => {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)?;
+            replace_file(temp, target).inspect_err(|_| {
+                let _ = fs::remove_file(target);
+            })
+        }
+    }
 }
 
 /// How long a replace on Windows keeps retrying while access is denied.
@@ -513,6 +597,17 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_new_file_never_replaces_one_that_appeared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        atomic_write_over(&path, b"first", Over::Nothing).unwrap();
+        let err = atomic_write_over(&path, b"second", Over::Nothing).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

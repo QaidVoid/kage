@@ -1,9 +1,11 @@
 //! [`Tool`] trait and per-call execution context.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kage_core::fsutil::Over;
 use kage_core::permissions::PermissionAction;
 use kage_core::permissions::paths::PathRules;
 use kage_core::{CancelFlag, Message, Risk, ToolCallId, ToolOutput, ToolUpdate};
@@ -371,7 +373,8 @@ impl<'a> ToolContext<'a> {
         opened.map_err(ToolError::io_at("read", path))
     }
 
-    /// Atomically replace a path that [`Self::resolve_path`] returned.
+    /// Atomically write a path that [`Self::resolve_path`] returned,
+    /// replacing only what `over` allows.
     ///
     /// Confined contexts create the temporary file and rename it through
     /// an anchored parent directory, so a workspace ancestor replaced
@@ -379,9 +382,16 @@ impl<'a> ToolContext<'a> {
     ///
     /// # Errors
     ///
-    /// The filesystem error from writing or renaming the file, or a
-    /// refusal when `content` would put the mask of a key in its place.
-    pub fn write_file_atomic(&self, path: &Path, content: &[u8]) -> Result<(), ToolError> {
+    /// The filesystem error from writing or renaming the file, a refusal
+    /// when `content` would put the mask of a key in its place, or a refusal
+    /// of `over`. A file that [`Over::Nothing`] finds is a [`ToolError::Io`]
+    /// of the kind [`ErrorKind::AlreadyExists`].
+    pub fn write_file_atomic(
+        &self,
+        path: &Path,
+        content: &[u8],
+        over: Over<'_>,
+    ) -> Result<(), ToolError> {
         if kage_core::secrets::loses_key(content, || std::fs::read(path).unwrap_or_default()) {
             return Err(ToolError::Other(format!(
                 "{} holds a key that you see as \"{}\", and this would overwrite it. Edit only the parts around it",
@@ -390,11 +400,14 @@ impl<'a> ToolContext<'a> {
             )));
         }
         let written = if self.confine {
-            crate::path::atomic_write_confined(self.workdir, path, content)
+            crate::path::atomic_write_confined(self.workdir, path, content, over)
         } else {
-            crate::atomic::atomic_write(path, content)
+            kage_core::fsutil::atomic_write_over(path, content, over)
         };
-        written.map_err(ToolError::io_at("write", path))
+        written.map_err(|err| match err.kind() {
+            ErrorKind::AlreadyExists => ToolError::Io(err),
+            _ => ToolError::io_at("write", path)(err),
+        })
     }
 
     /// Whether the caller has requested cancellation.

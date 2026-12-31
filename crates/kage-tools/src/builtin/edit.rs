@@ -14,6 +14,7 @@
 use std::io::Read;
 use std::path::Path;
 
+use kage_core::fsutil::Over;
 use kage_core::{Risk, ToolOutput};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -147,24 +148,19 @@ impl EditTool {
     ) -> Result<ToolOutput, ToolError> {
         let max_bytes = self.max_bytes;
         let file = cx.open_file(path)?;
-        let total_bytes = file
-            .metadata()
-            .map_err(ToolError::io_at("read", path))?
-            .len();
-        if total_bytes > max_bytes {
+        let mut bytes = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(ToolError::io_at("read", path))?;
+        if bytes.len() as u64 > max_bytes {
             return Ok(error(
                 &input.path,
                 format!(
-                    "cannot edit `{}`: the file is {total_bytes} bytes; the edit \
-                     tool refuses files over {max_bytes} bytes",
+                    "cannot edit `{}`: the edit tool refuses files over {max_bytes} bytes",
                     input.path
                 ),
             ));
         }
-        let mut bytes = Vec::new();
-        file.take(max_bytes)
-            .read_to_end(&mut bytes)
-            .map_err(ToolError::io_at("read", path))?;
         let original = String::from_utf8(bytes).map_err(|_| {
             ToolError::io_at("read", path)(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -208,7 +204,11 @@ impl EditTool {
         }
 
         let new_content = apply_splices(&original, &splices);
-        cx.write_file_atomic(path, new_content.as_bytes())?;
+        cx.write_file_atomic(
+            path,
+            new_content.as_bytes(),
+            Over::Content(original.as_bytes()),
+        )?;
 
         let diff = unified_diff(&original, &new_content, &input.path);
         let count = splices.len();

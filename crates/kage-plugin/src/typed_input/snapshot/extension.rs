@@ -989,7 +989,7 @@ fn check_handler_domains(
     }
     let root = checked
         .files()
-        .find(|(_, name)| *name == "input/init.stav")
+        .find(|(_, name)| Path::new(name) == Path::new("input/init.stav"))
         .and_then(|(id, _)| checked.syntax(id))
         .ok_or_else(|| invalid("extension-entry"))?;
     for &(span, domain) in handlers {

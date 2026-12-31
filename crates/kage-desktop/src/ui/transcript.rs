@@ -981,7 +981,7 @@ fn action_button(
         .corner_radius(6.0)
         .hover(|patch| patch.background(super::kage_palette::KAGE_FILL_HOVER))
         .role(smudge::core::semantics::Role::Button)
-        .focusable()
+        .activate_on_keys()
         .accessible_label(tip)
         .accessible_description(tip)
         .tooltip(move || action_tip(tip))
@@ -1282,7 +1282,7 @@ fn tool_card(
     });
     if expandable {
         head = head
-            .focusable()
+            .activate_on_keys()
             .accessible_label(format!("{} output", call.title))
             .on_press(toggle);
     }
@@ -1514,7 +1514,7 @@ fn thinking_row(
                 meta: Vec::new(),
                 open: Some(Rc::new(open.clone())),
             })
-            .focusable()
+            .activate_on_keys()
             .accessible_label("Thought")
             .on_press(toggle),
         )

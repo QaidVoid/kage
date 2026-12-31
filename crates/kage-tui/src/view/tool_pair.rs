@@ -6,11 +6,11 @@ use std::sync::Arc;
 use ratatui::text::Line;
 use serde_json::Value;
 
-use super::diff::EditDiff;
 use super::tool_view::ToolPhase;
 use super::widget::{BlockWidget, RenderCtx};
 use super::{ToolRow, tool_row_lines};
 use crate::buffer::Block;
+use kage_core::diff::EditDiff;
 
 /// Renders one [`Block::ToolCall`] paired with its matching
 /// [`Block::ToolResult`] as a finished tool row: state bullet, verb,

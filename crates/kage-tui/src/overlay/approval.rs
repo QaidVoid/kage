@@ -38,11 +38,12 @@ use super::question::{QuestionFlow, Questions, Step};
 use crate::cmdline::{CommandLine, CommandLineEvent};
 use crate::cmdparse::EmptyResolver;
 use crate::theme::Theme;
-use crate::view::diff::{DiffLook, EditDiff, SPLIT_WIDTH, group_digits};
+use crate::view::diff::{DiffLook, SPLIT_WIDTH, edit_rows};
 use crate::view::frame::{
     NO_POINTER, PANEL_EDGES, PANEL_PAD, POINTER, Panel, UPPER_CHROME, selected_style,
 };
 use crate::view::tool_view;
+use kage_core::diff::{EditDiff, group_digits};
 
 /// How long keys are dropped after a panel opens.
 pub const TYPE_AHEAD_GUARD: Duration = Duration::from_millis(400);
@@ -528,13 +529,13 @@ impl ApprovalPanel {
         let Some(top) = self.diff_top else {
             let note = diff.note.iter().cloned();
             let mut rows: Vec<_> = note.map(|note| Line::styled(note, muted)).collect();
-            rows.extend(diff.rows(0..total.min(DIFF_LINES), &look));
+            rows.extend(edit_rows(diff, 0..total.min(DIFF_LINES), &look));
             if total > DIFF_LINES {
                 rows.push(more_line(total - DIFF_LINES, muted));
             }
             return rows;
         };
-        let mut rows = diff.rows(top..(top + room).min(total), &look);
+        let mut rows = edit_rows(diff, top..(top + room).min(total), &look);
         rows.truncate(room.saturating_sub(1));
         rows.push(Line::styled(
             format!(

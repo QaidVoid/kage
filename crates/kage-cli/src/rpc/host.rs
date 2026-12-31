@@ -160,7 +160,7 @@ pub(crate) struct Host {
     open: Arc<Mutex<HashMap<SessionId, Open>>>,
     /// The workdir of every launched session, so `_kage/fs` can confine
     /// its paths per session.
-    workdirs: Arc<Mutex<HashMap<SessionId, PathBuf>>>,
+    pub(super) workdirs: Arc<Mutex<HashMap<SessionId, PathBuf>>>,
     /// The plugin runtime of every launched session that has one, so a
     /// client's plugin command runs where its session's hooks do.
     runtimes: Arc<Mutex<HashMap<SessionId, Arc<kage_plugin::PluginRuntime>>>>,

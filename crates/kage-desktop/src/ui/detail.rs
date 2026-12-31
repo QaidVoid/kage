@@ -25,17 +25,18 @@ use kage_client::{
 use serde_json::Value;
 use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
-use smudge::markdown::{
-    DiffParseError, DiffView, MarkdownSource, diff_view_from_unified, markdown_blocks,
-};
+use smudge::markdown::{MarkdownSource, markdown_blocks};
 use smudge::prelude::*;
 use smudge::text::{Span, SpanStyle, rich_text};
 
+use super::edit_diff::{ask_change, change_view};
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_DANGER, KAGE_FILL, KAGE_GHOST, KAGE_INK, KAGE_INK_STRONG, KAGE_MUTED, KAGE_OK,
 };
 
 use crate::store::{EXIT_PLAN_TOOL, PlanChoice, Store, plan_review};
+
+use super::tool_output::{OUTPUT_MAX_H, detail_box};
 
 use super::bridge::{TranscriptRow, transcript_lines_from_store, transcript_rows_from_store};
 
@@ -431,25 +432,6 @@ pub fn plan_decision(session: &Session, ix: usize) -> Option<PlanChoice> {
         }
         _ => None,
     })
-}
-
-/// Whether `text` looks like a unified patch this viewer can parse.
-///
-/// A hunk heading is required; a plain old/new file pair with no hunk is
-/// not enough for the viewer to place a line.
-#[must_use]
-pub fn is_unified_diff(text: &str) -> bool {
-    text.lines()
-        .any(|line| line.starts_with("@@ -") && line.contains(" +"))
-}
-
-/// Parses `text` as a unified patch.
-///
-/// # Errors
-///
-/// Returns the parser's error when a hunk is malformed or truncated.
-pub fn parse_unified(text: &str) -> Result<DiffView, DiffParseError> {
-    diff_view_from_unified(text)
 }
 
 /// What a 1-based digit does to `ask`.
@@ -1304,7 +1286,18 @@ fn ask_body(
                 .child(label(subject)),
         );
     }
-    if let Some(reason) = reason {
+    if let Some(change) = ask_change(ask) {
+        let page = RwSignal::new((String::new(), 0));
+        let call = &ask.tool_call;
+        let view = change_view(
+            change,
+            &ask.subject(),
+            OUTPUT_MAX_H,
+            &call.tool_call_id,
+            &page,
+        );
+        body = body.child(detail_box(None, view));
+    } else if let Some(reason) = reason {
         body = body.child(label(reason).text_color(ColorToken::TEXT_MUTED));
     }
 

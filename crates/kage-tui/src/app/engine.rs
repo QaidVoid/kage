@@ -10,8 +10,8 @@ use kage_core::protocol::{
 };
 use kage_core::{Content, LoopEvent, MediaSource, Role, SessionId, ToolCallId};
 
-use crate::view::diff::{EditDiff, EditSide};
 use crate::view::tool_view::{ToolPhase, agent_stats, describe};
+use kage_core::diff::{EditDiff, EditSide};
 
 /// A permission request waiting for, or shown in, the approval prompt.
 #[derive(Clone, Debug)]

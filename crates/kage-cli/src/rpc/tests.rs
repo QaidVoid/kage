@@ -1212,6 +1212,33 @@ fn a_live_background_child_accepts_explicit_steering_after_its_parent_ends() {
     );
 }
 
+#[test]
+fn an_edit_ask_shows_the_lines_the_edit_would_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let before: String = (1..=20)
+        .map(|n| format!("line {n}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    std::fs::write(dir.path().join("a.txt"), before).unwrap();
+    let input = serde_json::json!({"path": "a.txt", "old_str": "line 12\n", "new_str": "twelve\n"});
+    let h = serve(
+        vec![tool_turn("call_edit", "edit", input), text_turn("done")],
+        dir.path(),
+        dir.path(),
+    );
+    set_option(&h, "mode", "ask").unwrap();
+    let _end = prompt_async(&h.client, &h.session, "go");
+    let (ask, params) = until_ask(&h.inbox, &mut Vec::new());
+    let diff = params["toolCall"]["_meta"]["kage"]["diff"]
+        .as_str()
+        .unwrap();
+    assert!(
+        diff.contains("@@ -9,7 +9,7 @@\n line 9\n line 10\n line 11\n-line 12\n+twelve\n"),
+        "{diff}"
+    );
+    allow(&h.client, &ask);
+}
+
 /// A bridge whose notifications can be inspected through its held updates.
 fn test_bridge(h: &Harness) -> Bridge {
     Bridge {
@@ -1224,6 +1251,7 @@ fn test_bridge(h: &Harness) -> Bridge {
         deferred: Deferred::default(),
         models: h.host.shared_models(),
         shown: ShownBySession::default(),
+        workdirs: Arc::default(),
         aliases: Arc::default(),
         seen: HashMap::new(),
         attempts: HashMap::new(),
@@ -5422,7 +5450,7 @@ fn a_malformed_question_ask_shows_as_an_ordinary_permission() {
         "ask_user_question",
         &malformed,
     );
-    let kind = ask_kind("ask_user_question", &malformed, tool_call);
+    let kind = ask_kind("ask_user_question", &malformed, tool_call, None);
     let AskKind::Permission(update) = kind else {
         panic!("a malformed questions array must not spawn questions");
     };

@@ -46,7 +46,7 @@ const FACTS_MAX_H: f32 = 160.0;
 /// The size of all text in a display.
 const TEXT_SIZE: f32 = 12.0;
 /// A little more than one monospace character takes at [`TEXT_SIZE`].
-const CHAR_WIDTH: f32 = 7.5;
+pub(super) const CHAR_WIDTH: f32 = 7.5;
 /// The space at the sides of a row.
 const SIDE: f32 = 12.0;
 /// The space between a lead and its text.
@@ -389,7 +389,7 @@ fn has_content(body: &Body) -> bool {
 /// Whether `c` shows as an escape, because it is a control character or
 /// reorders the text around it. Tabs and line endings have a look of their
 /// own.
-fn is_escaped(c: char) -> bool {
+pub(super) fn is_escaped(c: char) -> bool {
     let reorders = matches!(
         c,
         '\u{61c}'

@@ -617,7 +617,7 @@ impl Buffer {
     /// A call whose file does not hold its new text shows the change
     /// its input describes.
     pub fn annotate_edits(&mut self, read: impl Fn(&str) -> Option<String>) {
-        use crate::view::diff::EditSide;
+        use kage_core::diff::EditSide;
         let mut files: HashMap<String, Option<String>> = HashMap::new();
         let mut changed = Vec::new();
         let mut added_bytes = 0usize;

@@ -1229,7 +1229,12 @@ impl CliAcpAgent {
                     client.to_owned(),
                 ),
             };
-            let kind = ask_kind(&ask.tool, &ask.input, tool_call);
+            let kind = ask_kind(
+                &ask.tool,
+                &ask.input,
+                tool_call,
+                self.host.workdir(ask.session),
+            );
             spawn_ask(
                 &self.peer,
                 &commander,

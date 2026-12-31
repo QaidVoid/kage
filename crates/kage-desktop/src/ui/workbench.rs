@@ -8,14 +8,16 @@ use kage_client::wire::{
     ToolKind,
 };
 use kage_client::{Session, Subagent, ToolCallItem, TranscriptItem};
+use kage_core::diff::EditDiff;
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
-use smudge::markdown::{diff_view, diff_view_from_unified};
 use smudge::prelude::*;
+
 use smudge::text::FontFamily;
 
 use super::bridge::{WorkbenchHandles, project_name_from};
+use super::edit_diff::{DiffPage, call_change, change_view};
 use super::kage_palette::*;
 use crate::store::Store;
 
@@ -55,6 +57,9 @@ impl EmptyKind {
         }
     }
 }
+
+/// The tallest the diff of the selected change grows before it scrolls.
+const DIFF_MAX_H: f32 = 560.0;
 
 /// The path one change names: the diff content's path first, then the
 /// tool input's `path`, then the call title.
@@ -154,10 +159,13 @@ fn input_diffs(call: &ToolCallItem) -> Vec<(Option<&str>, &str)> {
         .collect()
 }
 
-/// The counts a change carries: the `Diff` content when the engine
-/// reported it, else the raw edit input the replay carries, else a
+/// The counts a change carries: those of the result, else of the `Diff`
+/// content when the engine reported it, else the raw edit input the replay carries, else a
 /// unified diff in the call's streamed text.
 fn call_counts(call: &ToolCallItem) -> (usize, usize) {
+    if let Some(diff) = call.raw_output.as_ref().and_then(EditDiff::from_result) {
+        return (diff.added, diff.removed);
+    }
     let structured = call
         .content
         .iter()
@@ -679,7 +687,7 @@ fn ghost(text: &str) -> Element<smudge::core::widget::Panel> {
         .corner_radius(6.0)
         .hover(|patch| patch.background(KAGE_HOVER))
         .role(Role::Button)
-        .focusable()
+        .activate_on_keys()
         .accessible_label(text.to_owned())
         .child(label(text.to_owned()).text_size(12.0).text_color(KAGE_INK))
 }
@@ -741,45 +749,17 @@ fn find_call<'a>(store: &'a Store, session: &'a Session, id: &str) -> Option<&'a
         .find_map(|session| tools(&session.items).find(|call| call.tool_call_id == id))
 }
 
-fn diff_content(call: &ToolCallItem) -> AnyElement {
-    let structured: Vec<_> = call
-        .content
-        .iter()
-        .filter_map(|content| match content {
-            ToolCallContent::Diff(diff) => Some((diff.old_text.as_deref(), diff.new_text.as_str())),
-            _ => None,
-        })
-        .collect();
-    let pairs = if structured.is_empty() {
-        input_diffs(call)
-    } else {
-        structured
-    };
-    if !pairs.is_empty() {
-        return column()
-            .children(pairs.into_iter().map(|(old, new)| {
-                let old = old.unwrap_or_default();
-                let height = (old.lines().count().saturating_add(new.lines().count()) + 3)
-                    .clamp(3, 28) as f32
-                    * 20.0;
-                diff_view(old, new)
-                    .width(pct(100.0))
-                    .height(px(height))
-                    .into_any()
-            }))
-            .into_any();
+fn diff_content(call: &ToolCallItem, page: &DiffPage) -> AnyElement {
+    match call_change(call) {
+        Some(change) => {
+            let path = change_path(call);
+            change_view(change, &path, DIFF_MAX_H, &call.tool_call_id, page)
+        }
+        None => label("No diff text reported.")
+            .padding(px(14.0))
+            .text_color(KAGE_FAINT)
+            .into_any(),
     }
-    let text = call.text();
-    if text.lines().any(|line| line.starts_with("@@ "))
-        && let Ok(view) = diff_view_from_unified(&text)
-    {
-        let height = text.lines().count().clamp(3, 28) as f32 * 20.0;
-        return view.width(pct(100.0)).height(px(height)).into_any();
-    }
-    label("No diff text reported.")
-        .padding(px(14.0))
-        .text_color(KAGE_FAINT)
-        .into_any()
 }
 
 fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> AnyElement {
@@ -816,7 +796,7 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
             })
             .hover(move |patch| patch.background(if on { KAGE_SELECTED_HOVER } else { KAGE_HOVER }))
             .role(Role::ListItem)
-            .focusable()
+            .activate_on_keys()
             .accessible_label(entry.path.clone())
             .accessible_selected(on)
             .cursor(Cursor::Pointer)
@@ -849,7 +829,7 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
         ));
     list = list.child(spacer().height(px(8.0))).child(bar);
     if let Some(call) = find_call(store, session, &chosen.call_id) {
-        list = list.child(diff_content(call));
+        list = list.child(diff_content(call, &state.diff_page));
     }
     list.into_any()
 }
@@ -933,7 +913,7 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
             .corner_radius(6.0)
             .hover(|patch| patch.background(KAGE_HOVER))
             .role(Role::Button)
-            .focusable()
+            .activate_on_keys()
             .accessible_label("Mention in composer")
             .child(super::controls::icon("at-sign", 13.0, || KAGE_MUTED))
             .cursor(Cursor::Pointer)
@@ -1146,7 +1126,7 @@ fn agents_body(
             .border_color(KAGE_LINE)
             .hover(|patch| patch.background(KAGE_HOVER))
             .role(Role::Button)
-            .focusable()
+            .activate_on_keys()
             .accessible_label(name.clone())
             .cursor(Cursor::Pointer)
             .on_press(move || {
@@ -1271,7 +1251,7 @@ fn terminal_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> 
             .padding_edges(insets(0.0, 10.0))
             .corner_radius(6.0)
             .hover(|patch| patch.background(KAGE_FILL_HOVER))
-            .focusable()
+            .activate_on_keys()
             .role(Role::Button)
             .accessible_label(line.command.clone())
             .accessible_expanded(open.clone())

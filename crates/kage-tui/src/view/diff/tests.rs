@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use kage_core::diff::{EditSide, hunks_between};
+
 use super::*;
 
 fn drawn(diff: &EditDiff, width: usize, split: bool) -> Vec<Line<'static>> {
@@ -10,7 +12,7 @@ fn drawn(diff: &EditDiff, width: usize, split: bool) -> Vec<Line<'static>> {
         wrap: true,
         extension: None,
     };
-    diff.rows(0..diff.len(), &look)
+    edit_rows(diff, 0..diff.len(), &look)
 }
 
 /// The lines `line` writes for each number, joined.
@@ -116,7 +118,7 @@ fn a_theme_without_colors_underlines_changed_words() {
         extension: Some("rs"),
     };
     let diff = between("let a = 1;\n", "let a = 2;\n");
-    let lines = diff.rows(0..2, &look);
+    let lines = edit_rows(&diff, 0..2, &look);
     assert_eq!(text(&lines), ["1 - let a = 1;", "1 + let a = 2;"]);
     let word = lines[1].spans.iter().find(|span| span.content == "2");
     let style = word.unwrap().style;
@@ -159,7 +161,10 @@ fn a_page_in_the_middle_keeps_the_line_numbers() {
         wrap: true,
         extension: None,
     };
-    assert_eq!(text(&diff.rows(1500..1501, &look)), ["1501 + line 1501"]);
+    assert_eq!(
+        text(&edit_rows(&diff, 1500..1501, &look)),
+        ["1501 + line 1501"]
+    );
 }
 
 #[test]

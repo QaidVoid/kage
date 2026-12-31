@@ -1,6 +1,7 @@
 //! Engine events as ACP traffic.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -18,6 +19,7 @@ use kage_acp::agent::{
     AgentPeer, PermissionDecision, PlanReviewDecision, QuestionsAnswer, request_plan_review,
     request_questions, send_update,
 };
+use kage_core::diff::{EditDiff, EditSide};
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, AgentNode, AgentTree, Command, CommandKind, Delivery, EXIT_PLAN_TOOL,
     Envelope, Event, HostEvent, McpServerInfo, McpServerStatus, NoticeLevel,
@@ -77,6 +79,9 @@ pub(super) struct Bridge {
     /// call the model makes under its advertised name still renders
     /// with the real tool's title, kind, and read-only grouping.
     pub(super) aliases: super::host::SessionAliases,
+    /// The directory each launched session runs in. An agent's session is
+    /// not in it.
+    pub(super) workdirs: Arc<Mutex<HashMap<SessionId, PathBuf>>>,
     pub(super) seen: HashMap<SessionId, HashMap<String, SeenCall>>,
     /// The message attempt and tool inputs still provisional per session.
     pub(super) attempts: HashMap<SessionId, Attempt>,
@@ -162,6 +167,9 @@ pub(super) struct Ask {
     thread: std::thread::JoinHandle<()>,
 }
 
+/// Largest file an approval reads to show the change of an edit.
+const MAX_PREVIEWED_FILE: u64 = 10 * 1024 * 1024;
+
 impl Ask {
     /// Stops the ask and waits until its thread is done. A withdrawn ask
     /// sends no decision. Returns the engine request it was for.
@@ -185,6 +193,14 @@ pub(super) type AskSet = Arc<Mutex<HashMap<SessionId, Vec<Ask>>>>;
 pub(super) enum AskKind {
     /// Allow or refuse one tool call.
     Permission(ToolCallUpdate),
+    /// Allow or refuse one `edit` call, shown with the change it would
+    /// make to its file.
+    Edit {
+        /// The call awaiting a verdict.
+        tool_call: ToolCallUpdate,
+        /// The directory the session runs in.
+        workdir: PathBuf,
+    },
     /// Approve, revise or reject a plan. A revise answer denies the
     /// call and queues the user's text as the session's next prompt.
     Review {
@@ -206,13 +222,19 @@ pub(super) enum AskKind {
 /// client: a plan review, questions, or a permission. Questions are
 /// only asked when the input carries a well-formed, non-empty array,
 /// so their answer reaches the right engine request; anything else
-/// shows as an ordinary permission with the raw input.
+/// shows as an ordinary permission with the raw input. An edit in
+/// `workdir` shows its change to the file.
 pub(super) fn ask_kind(
     tool: &str,
     input: &serde_json::Value,
     tool_call: ToolCallUpdate,
+    workdir: Option<PathBuf>,
 ) -> AskKind {
     match tool {
+        "edit" if workdir.is_some() => AskKind::Edit {
+            tool_call,
+            workdir: workdir.unwrap_or_default(),
+        },
         EXIT_PLAN_TOOL => AskKind::Review {
             tool_call,
             plan: input["plan"].as_str().unwrap_or_default().to_owned(),
@@ -226,6 +248,28 @@ pub(super) fn ask_kind(
         },
         _ => AskKind::Permission(tool_call),
     }
+}
+
+/// `tool_call`, an `edit` of a file in `workdir`, with the change it would
+/// make under `_meta.kage.diff`. It stays as it is when the file cannot be
+/// read, lacks the text to replace, or gives a diff no tool result could
+/// carry either.
+fn with_change(mut tool_call: ToolCallUpdate, workdir: &Path) -> ToolCallUpdate {
+    let diff = tool_call.raw_input.as_ref().and_then(|input| {
+        let path = input["path"].as_str()?;
+        let file = kage_tools::path::resolve(workdir, Path::new(path)).ok()?;
+        let known = std::fs::metadata(&file).ok()?;
+        if !known.is_file() || known.len() > MAX_PREVIEWED_FILE {
+            return None;
+        }
+        let content = std::fs::read_to_string(&file).ok()?;
+        let change = EditDiff::from_file(input, &content, EditSide::Before)?;
+        Some(change.unified(path)).filter(|diff| diff.len() <= kage_core::MAX_TOOL_RESULT_BYTES)
+    });
+    if diff.is_some() {
+        tool_call.meta.get_or_insert_default().kage.diff = diff;
+    }
+    tool_call
 }
 
 /// The wire form of the questions an `ask_user_question` input holds,
@@ -283,6 +327,7 @@ pub(super) fn spawn_ask(
     let thread = std::thread::spawn(move || {
         let (tool_call, review) = match kind {
             AskKind::Permission(tool_call) => (tool_call, None),
+            AskKind::Edit { tool_call, workdir } => (with_change(tool_call, &workdir), None),
             AskKind::Review { tool_call, plan } => (tool_call, Some(plan)),
             AskKind::Questions {
                 tool_call,
@@ -434,7 +479,8 @@ impl Bridge {
                 ..
             }) => {
                 let tool_call = permission_call(tool_call_id.as_ref(), tool, input);
-                let kind = ask_kind(tool, input, tool_call);
+                let workdir = lock(&self.workdirs).get(&session).cloned();
+                let kind = ask_kind(tool, input, tool_call, workdir);
                 self.ask(session, *request_id, client_id, kind);
             }
             Event::Host(event @ HostEvent::QuestionAsked { .. }) => {
@@ -1341,7 +1387,7 @@ impl Bridge {
         };
         let input = question_input(questions);
         let tool_call = permission_call(tool_call_id.as_ref(), ASK_USER_QUESTION_TOOL, &input);
-        let kind = ask_kind(ASK_USER_QUESTION_TOOL, &input, tool_call);
+        let kind = ask_kind(ASK_USER_QUESTION_TOOL, &input, tool_call, None);
         self.ask(session, *request_id, client_id, kind);
     }
 
@@ -2045,6 +2091,7 @@ pub(super) mod tests {
             deferred: Deferred::default(),
             models: Arc::default(),
             shown: ShownBySession::default(),
+            workdirs: Arc::default(),
             aliases: Arc::default(),
             seen: HashMap::new(),
             attempts: HashMap::new(),

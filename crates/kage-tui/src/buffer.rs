@@ -19,8 +19,8 @@ use crate::view::widget::CardSize;
 
 pub(crate) use ratatui::text::Line;
 
-pub(crate) use crate::view::diff::EditDiff;
 pub(crate) use crate::view::tool_view::ToolPhase;
+pub(crate) use kage_core::diff::EditDiff;
 
 /// One renderable region of the conversation.
 #[derive(Clone, Debug, PartialEq)]

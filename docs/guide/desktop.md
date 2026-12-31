@@ -30,6 +30,24 @@ then, it shows that run as it streams and loads the rest once it ends.
 A session with an external agent keeps its transcript, since kage has
 no record to load it from.
 
+## diffs
+
+An `edit` or `write` row opens to its change: numbered lines with three
+unchanged ones around each change, syntax colors, and stronger marks on
+the words that differ. An approval of an edit shows the same before you
+answer it. When kage no longer has the result of an edit, as in a
+session loaded again, the diff shows the replaced text without line
+numbers.
+
+A diff at least 900 pixels wide shows the old and the new text next to
+each other. The conversation is narrower than that, so press Review on
+an open change and widen the pane beside it.
+
+A diff above 2,000 lines opens by pages of 500, with Previous and Next
+under it. Tab reaches the row, the diff and the buttons. Enter opens a
+row, and the arrow keys, Page Up, Page Down, Home and End scroll the
+focused diff.
+
 ## slash commands
 
 Typing `/` in the composer lists the commands. The client has these of

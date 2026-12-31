@@ -597,7 +597,7 @@ mod pointer {
         assert_eq!(visible(&app, "src/main.rs").selected, Some(false));
         press(&mut app, "src/main.rs");
         assert_eq!(visible(&app, "src/main.rs").selected, Some(true));
-        visible(&app, "Unified diff");
+        visible(&app, "Changes to src/main.rs");
         press(&mut app, "Open file");
         assert_eq!(visible(&app, "Files").selected, Some(true));
         let (read, params) = outgoing(&mut state.store.borrow_mut(), "_kage/fs");

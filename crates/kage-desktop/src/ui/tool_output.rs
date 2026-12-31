@@ -6,21 +6,23 @@
 use std::rc::Rc;
 
 use kage_client::ToolCallItem;
-use kage_client::wire::{ToolCallContent, ToolCallStatus};
+use kage_client::wire::ToolCallStatus;
 use serde_json::Value;
 use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
-use smudge::markdown::{code_view, diff_view, diff_view_from_unified};
+use smudge::markdown::code_view;
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily, TextStyle, current_text_style, provide_text_style};
 
 use super::StoreCell;
 use super::brand;
+use super::edit_diff::{call_change, change_view, has_change};
 use super::kage_palette::{
     KAGE_DEEP, KAGE_FAINT, KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_MUTED,
     KAGE_SUBTLE, KAGE_WELL,
 };
+use super::workbench::change_path;
 
 /// The shell output lines a detail shows before its earlier-lines footer.
 pub const SHELL_TAIL: usize = 12;
@@ -29,13 +31,13 @@ pub const OUTPUT_MAX_H: f32 = 320.0;
 /// The mono size of a detail body.
 const DETAIL_SIZE: f32 = 12.0;
 /// One mono line of a detail body.
-const DETAIL_LINE: f32 = 19.0;
+pub(super) const DETAIL_LINE: f32 = 19.0;
 /// The mono body's vertical padding.
 const PRE_PY: f32 = 10.0;
 /// The side padding of a detail head, body and footer.
-const DETAIL_PX: f32 = 12.0;
+pub(super) const DETAIL_PX: f32 = 12.0;
 /// The tab stop a tab character expands to, since the fonts draw no tab.
-const TAB_STOP: usize = 4;
+pub(super) const TAB_STOP: usize = 4;
 
 /// The workbench handles a detail head's action opens through. A view
 /// without them, such as a pinned agent transcript, shows no actions.
@@ -61,7 +63,7 @@ impl ToolJumps {
 /// Whether a call has anything for a detail box to show.
 #[must_use]
 pub fn has_output(call: &ToolCallItem) -> bool {
-    !diff_entries(call).is_empty() || !call.text().is_empty() || search_results(call).is_some()
+    has_change(call) || !call.text().is_empty() || search_results(call).is_some()
 }
 
 /// Whether a running shell call already streams output, which keeps its
@@ -74,9 +76,9 @@ pub fn is_live_shell(call: &ToolCallItem) -> bool {
 /// The detail box of one call, under its head.
 pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement {
     let path = input_str(call, "path");
-    let entries = diff_entries(call);
     let output = call.text();
-    let detail = if !entries.is_empty() || is_patch(call, &output) {
+    let edits = matches!(call.title.as_str(), "edit" | "write") || has_change(call);
+    let detail = if let Some(change) = edits.then(|| call_change(call)).flatten() {
         let icon = if call.title == "write" {
             "file-plus"
         } else {
@@ -90,17 +92,11 @@ pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement
                 jumps.show_tab(0);
             })
         });
-        let head_path = if path.is_empty() {
-            entries
-                .first()
-                .map(|entry| entry.0.clone())
-                .unwrap_or_default()
-        } else {
-            path
-        };
+        let path = change_path(call);
+        let page = RwSignal::new((String::new(), 0));
         detail_box(
-            Some(detail_head(icon, head_path, review)),
-            diff_body(&entries, &output),
+            Some(detail_head(icon, path.clone(), review)),
+            change_view(change, &path, OUTPUT_MAX_H, &call.tool_call_id, &page),
         )
     } else if call.title == "shell" && !output.is_empty() {
         shell_detail(&input_str(call, "command"), &output)
@@ -262,7 +258,7 @@ fn head_icon(name: &'static str) -> impl IntoElement {
 }
 
 /// A head's ghost action, filled only on hover.
-fn action(text: &'static str, on_press: impl Fn() + 'static) -> Element<Panel> {
+pub(super) fn action(text: &'static str, on_press: impl Fn() + 'static) -> Element<Panel> {
     row()
         .height(px(22.0))
         .padding_edges(Edges {
@@ -275,7 +271,7 @@ fn action(text: &'static str, on_press: impl Fn() + 'static) -> Element<Panel> {
         .corner_radius(8.0)
         .hover(|patch| patch.background(KAGE_HOVER))
         .role(Role::Button)
-        .focusable()
+        .activate_on_keys()
         .accessible_label(text)
         .cursor(Cursor::Pointer)
         .on_press(on_press)
@@ -308,7 +304,7 @@ fn footer(text: String, on_press: impl Fn() + 'static) -> Element<Panel> {
         .border_color(KAGE_SUBTLE)
         .hover(|patch| patch.background(KAGE_HOVER))
         .role(Role::Button)
-        .focusable()
+        .activate_on_keys()
         .accessible_label(text.clone())
         .cursor(Cursor::Pointer)
         .on_press(on_press)
@@ -343,44 +339,6 @@ fn code_body(text: &str, language: &str, wrap: bool) -> AnyElement {
             },
         ))
         .into_any()
-}
-
-/// The diff body: one view per structured change, else the call's patch.
-fn diff_body(entries: &[(String, String, String)], patch: &str) -> AnyElement {
-    let mut body = column().width(pct(100.0)).background(KAGE_DEEP);
-    if entries.is_empty() {
-        let patch = expand_tabs(patch);
-        let rows = patch.lines().count();
-        return body
-            .child(show(
-                || true,
-                move || {
-                    provide_detail_style();
-                    match diff_view_from_unified(&patch) {
-                        Ok(view) => view.wrap(true).height(px(body_height(rows))).into_any(),
-                        Err(_) => label(patch.clone()).into_any(),
-                    }
-                },
-            ))
-            .into_any();
-    }
-    for (path, old, new) in entries {
-        let old = expand_tabs(&with_final_newline(old));
-        let new = expand_tabs(&with_final_newline(new));
-        let rows = diff_rows(&old, &new);
-        let language = super::detail::language_for(path);
-        body = body.child(show(
-            || true,
-            move || {
-                provide_detail_style();
-                diff_view(&old, &new)
-                    .language(language.clone())
-                    .wrap(true)
-                    .height(px(body_height(rows)))
-            },
-        ));
-    }
-    body.into_any()
 }
 
 /// The results of a `web_search` call: title, URL and snippet each.
@@ -439,7 +397,7 @@ fn search_body(results: &[SearchResult]) -> AnyElement {
 }
 
 /// Sets the mono face the code and diff views read their row height from.
-fn provide_detail_style() {
+pub(super) fn provide_detail_style() {
     provide_text_style(TextStyle {
         size: DETAIL_SIZE,
         line_height: DETAIL_LINE / DETAIL_SIZE,
@@ -452,36 +410,6 @@ fn provide_detail_style() {
 /// scrolls inside the box.
 fn body_height(rows: usize) -> f32 {
     (rows.max(1) as f32 * DETAIL_LINE).min(OUTPUT_MAX_H)
-}
-
-/// The rows a diff of `old` and `new` draws: a header per hunk and its
-/// lines with three lines of context, as the diff view groups them.
-fn diff_rows(old: &str, new: &str) -> usize {
-    let old: Vec<&str> = old.split_inclusive('\n').collect();
-    let new: Vec<&str> = new.split_inclusive('\n').collect();
-    let diff = similar::TextDiff::configure()
-        .algorithm(similar::Algorithm::Patience)
-        .diff_slices(&old, &new);
-    diff.grouped_ops(3)
-        .iter()
-        .filter(|hunk| !hunk.is_empty())
-        .map(|hunk| {
-            1 + hunk
-                .iter()
-                .map(|op| diff.iter_changes(op).count())
-                .sum::<usize>()
-        })
-        .sum()
-}
-
-/// `text` ending in a newline. An edit carries snippets, whose missing
-/// final newline is not a change worth marking.
-fn with_final_newline(text: &str) -> String {
-    if text.is_empty() || text.ends_with('\n') {
-        text.to_owned()
-    } else {
-        format!("{text}\n")
-    }
 }
 
 /// `text` with each tab expanded to the next [`TAB_STOP`] column.
@@ -546,26 +474,6 @@ pub fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// The structured changes a call carries: path, old text and new text.
-fn diff_entries(call: &ToolCallItem) -> Vec<(String, String, String)> {
-    call.content
-        .iter()
-        .filter_map(|content| match content {
-            ToolCallContent::Diff(diff) => Some((
-                diff.path.clone(),
-                diff.old_text.clone().unwrap_or_default(),
-                diff.new_text.clone(),
-            )),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Whether an edit or write call's text is a unified patch.
-fn is_patch(call: &ToolCallItem, output: &str) -> bool {
-    matches!(call.title.as_str(), "edit" | "write") && super::detail::is_unified_diff(output)
-}
-
 /// A string argument of the call's input, or empty.
 fn input_str(call: &ToolCallItem, key: &str) -> String {
     call.input
@@ -613,18 +521,6 @@ mod tests {
         assert_eq!(expand_tabs("     1\tfn main"), "     1  fn main");
         assert_eq!(expand_tabs("\tx\n\ty"), "    x\n    y");
         assert_eq!(expand_tabs("ab\tc"), "ab  c");
-    }
-
-    #[test]
-    fn a_snippet_diff_marks_no_missing_newline() {
-        assert_eq!(with_final_newline("a"), "a\n");
-        assert_eq!(with_final_newline("a\n"), "a\n");
-        assert_eq!(with_final_newline(""), "");
-    }
-
-    #[test]
-    fn a_one_line_change_draws_a_header_and_two_rows() {
-        assert_eq!(diff_rows("let n = 1;\n", "let n = 2;\n"), 3);
     }
 
     #[test]

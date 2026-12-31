@@ -8,11 +8,11 @@ use std::time::Instant;
 use ratatui::text::Line;
 use serde_json::Value;
 
-use super::diff::EditDiff;
 use super::tool_view::ToolPhase;
 use super::widget::{BlockWidget, RenderCtx};
 use super::{ToolRow, tool_row_lines};
 use crate::buffer::Block;
+use kage_core::diff::EditDiff;
 
 /// Renders a [`crate::buffer::Block::ToolCall`] without a result as a
 /// tool row in its current phase. A running call shows its live

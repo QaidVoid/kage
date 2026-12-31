@@ -26,11 +26,12 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::diff::{DiffLook, PAGE_LINES, SPLIT_WIDTH, hunk_rows};
+use super::diff::{DiffLook, SPLIT_WIDTH, hunk_rows};
 use super::widget::{BlockWidget, RenderCtx};
 use super::{DECORATION_MARKER, Emphasis, GUTTER};
 use crate::image::MAX_IMAGE_BYTES;
 use crate::theme::Theme;
+use kage_core::diff::PAGE_LINES;
 
 /// Most rows one display paints, with the note about a cut. The
 /// conversation measures a block in `u16` rows, so no row past this could

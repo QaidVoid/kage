@@ -4,7 +4,7 @@ use super::*;
 
 use serde_json::Value;
 
-use super::diff::{DiffLook, EditDiff, SPLIT_WIDTH, group_digits};
+use super::diff::{DiffLook, SPLIT_WIDTH, edit_rows};
 use super::modeline::spinner_frame;
 use super::tool_view::{
     AgentEnd, BodyLine, LineKind, ShellExit, ToolBody, ToolLabel, ToolPhase, agent_output,
@@ -12,6 +12,7 @@ use super::tool_view::{
     shell_output,
 };
 use super::widget::CardSize;
+use kage_core::diff::{EditDiff, group_digits};
 
 /// Output lines a folded row shows for shell, errors and unknown tools.
 const FOLDED_BODY_LINES: usize = 5;
@@ -486,7 +487,7 @@ fn diff_rows(row: &ToolRow<'_>, diff: &EditDiff, width: u16) -> Vec<Line<'static
         out.push(elision(format!("... {earlier} earlier lines, alt+pgup")));
     }
     let more = total - shown.end;
-    out.extend(diff.rows(shown, &look));
+    out.extend(edit_rows(diff, shown, &look));
     if more > 0 {
         let key = if row.folded { "" } else { ", alt+pgdn" };
         out.push(elision(format!("{}{key}", more_lines(more))));

@@ -3211,6 +3211,10 @@ pub struct KageMeta {
     /// the request, the user's answer on the response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Box<QuestionMeta>>,
+    /// The change an `edit` call that waits for permission would make to
+    /// its file, as a unified diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
     /// Typed display details of the text block that carries this
     /// `_meta`, sent only to a peer that agreed to them. The value stays
     /// raw so that a version or kind this build does not know leaves the

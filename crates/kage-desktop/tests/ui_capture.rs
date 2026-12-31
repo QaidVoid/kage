@@ -870,3 +870,74 @@ fn capture_hover_cursors() {
         println!("{name}: {cursor:?}");
     }
 }
+
+/// Writes PNGs of an edit in the conversation, in a wide review pane and in
+/// an approval, dark and light.
+#[test]
+#[ignore = "writes screenshots, not a gate"]
+fn capture_diffs() {
+    const DIFF: &str = "--- src/store.rs\n+++ src/store.rs\n@@ -9,8 +9,10 @@\n \n impl Store {\n     /// Opens the store at `path`.\n-    pub fn open(path: &Path) -> Store {\n-        let text = fs::read_to_string(path).unwrap();\n-        Store { items: parse(&text) }\n+    pub fn open(path: &Path) -> io::Result<Store> {\n+        let text = fs::read_to_string(path)?;\n+        Ok(Store {\n+            items: parse(&text),\n+        })\n     }\n \n@@ -118,7 +120,7 @@\n     fn count(&self) -> usize {\n-        self.items.iter().filter(|item| item.live).count()\n+        self.items.iter().filter(|item| item.live && !item.hidden).count()\n     }\n \n     /// Drops every item.\n     fn clear(&mut self) {\n         self.items.clear();\n";
+    let (mut app, state) = shell();
+    let absorb = |state: &AppState, frame: Frame| {
+        state.store.borrow_mut().absorb(frame);
+        state.refresh();
+    };
+    let input = json!({"path": "src/store.rs", "old_str": "a", "new_str": "b"});
+    absorb(
+        &state,
+        Frame::Notification {
+            method: "session/update".to_owned(),
+            params: json!({"sessionId": "drive", "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "edit-store",
+                "title": "edit",
+                "kind": "edit",
+                "status": "completed",
+                "rawInput": input,
+                "rawOutput": {"diff": DIFF},
+            }}),
+        },
+    );
+    settle(&mut app);
+    let row = app
+        .semantics_nodes()
+        .into_iter()
+        .filter(|node| node.value.as_deref() == Some("Edited"))
+        .max_by(|one, other| one.bounds.y0.total_cmp(&other.bounds.y0))
+        .expect("the edit row shows");
+    click(&mut app, center(row.bounds));
+    settle(&mut app);
+    wheel(&mut app, (1100.0, 300.0), 4000.0);
+    snap(&mut app, "40-diff");
+    app.set_theme(theme_for(false));
+    snap(&mut app, "41-diff-light");
+    app.set_theme(theme_for(true));
+
+    state.workbench_selected.set(Some("edit-store".to_owned()));
+    state.workbench_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "42-diff-review");
+    state.workbench_ratio.set(0.2);
+    settle(&mut app);
+    snap(&mut app, "43-diff-review-wide");
+    state.workbench_open.set(false);
+
+    absorb(
+        &state,
+        Frame::Request {
+            id: kage_client::RequestId::Number(900),
+            method: "session/request_permission".to_owned(),
+            params: json!({"sessionId": "drive",
+            "toolCall": {
+                "toolCallId": "edit-ask", "title": "edit", "status": "pending",
+                "rawInput": input, "_meta": {"kage": {"diff": DIFF}},
+            },
+            "options": [
+                {"optionId": "allow", "name": "Allow edit", "kind": "allow_once"},
+                {"optionId": "reject", "name": "Reject edit", "kind": "reject_once"}
+            ]}),
+        },
+    );
+    settle(&mut app);
+    snap(&mut app, "44-diff-approval");
+}

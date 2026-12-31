@@ -122,6 +122,12 @@ A loaded session's history also carries the durations the engine
 recorded: `_meta.kage.durationMs` on each `agent_thought_chunk` and on
 the `tool_call_update` that ends each tool call.
 
+The `session/request_permission` request of an `edit` call carries the
+change to the file as a unified diff in `toolCall._meta.kage.diff`, with
+real line numbers and three lines around each change. It is absent when
+the file cannot be read or does not hold the text to replace, and for the
+edits of an agent.
+
 `session/list` entries carry `_meta.kage.parentSessionId` for a
 session forked from another, so a client can draw the fork tree. An
 external session's entry carries `_meta.kage.externalAgent`, the name of

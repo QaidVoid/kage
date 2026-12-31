@@ -35,6 +35,11 @@ pub const DIFF_ADDED_KAGE: ColorToken = ColorToken(ColorToken::DIFF_ADDED.0);
 /// The kage-tinted background of a removed diff line.
 pub const DIFF_REMOVED_KAGE: ColorToken = ColorToken(ColorToken::DIFF_REMOVED.0);
 
+/// The fill behind a changed word of an added diff line.
+pub const DIFF_ADD_WORD_KAGE: ColorToken = ColorToken("diff_add_word_kage");
+/// The fill behind a changed word of a removed diff line.
+pub const DIFF_DEL_WORD_KAGE: ColorToken = ColorToken("diff_del_word_kage");
+
 /// Every token this module adds to a smudge theme.
 pub const CODE_TOKENS: [ColorToken; 7] = [
     CODE_COMMENT_KAGE,
@@ -44,6 +49,32 @@ pub const CODE_TOKENS: [ColorToken; 7] = [
     CODE_FUNCTION_KAGE,
     CODE_TYPE_KAGE,
     CODE_PARAMETER_KAGE,
+];
+
+/// The color of each grammar scope in kage's code views and diffs.
+pub(super) const CODE_RULES: [(&str, ColorToken); 22] = [
+    ("comment", CODE_COMMENT_KAGE),
+    ("string", CODE_STRING_KAGE),
+    ("punctuation.definition.string", CODE_STRING_KAGE),
+    ("constant.character.escape", CODE_STRING_KAGE),
+    ("constant.numeric", CODE_NUMBER_KAGE),
+    ("storage.type.numeric", CODE_NUMBER_KAGE),
+    ("keyword", CODE_KEYWORD_KAGE),
+    ("constant.language", CODE_KEYWORD_KAGE),
+    ("storage.modifier", CODE_KEYWORD_KAGE),
+    ("storage.type.function", CODE_KEYWORD_KAGE),
+    ("storage.type.class", CODE_KEYWORD_KAGE),
+    ("storage.type.struct", CODE_KEYWORD_KAGE),
+    ("storage.type.enum", CODE_KEYWORD_KAGE),
+    ("storage.type.trait", CODE_KEYWORD_KAGE),
+    ("entity.name.function", CODE_FUNCTION_KAGE),
+    ("support.function", CODE_FUNCTION_KAGE),
+    ("entity.name.type", CODE_TYPE_KAGE),
+    ("entity.name.class", CODE_TYPE_KAGE),
+    ("entity.name.tag", CODE_TYPE_KAGE),
+    ("support.type", CODE_TYPE_KAGE),
+    ("support.class", CODE_TYPE_KAGE),
+    ("variable.parameter", CODE_PARAMETER_KAGE),
 ];
 
 /// Inserts one color by name in `theme`.
@@ -182,6 +213,8 @@ pub fn theme_with(name: &str, dark: bool) -> Theme {
     insert(&mut theme, WARNING_KAGE, role(name, "warn"));
     insert_token(&mut theme, DIFF_ADDED_KAGE, role(name, "diff_add_bg"));
     insert_token(&mut theme, DIFF_REMOVED_KAGE, role(name, "diff_del_bg"));
+    insert_token(&mut theme, DIFF_ADD_WORD_KAGE, soft(name, "diff_add", 0x4D));
+    insert_token(&mut theme, DIFF_DEL_WORD_KAGE, soft(name, "diff_del", 0x4D));
 
     // Syntax colors by palette role: a comment recedes, a string is the
     // success green, a keyword the danger pink, a function the info blue,
@@ -210,36 +243,13 @@ pub fn theme_with(name: &str, dark: bool) -> Theme {
 ///
 /// Returns [`InvalidSelector`] when one of the scope selectors does not parse.
 pub fn code_theme() -> Result<CodeTheme, InvalidSelector> {
-    let rule = |theme: CodeTheme, selector: &str, token: ColorToken| {
-        theme.rule(
-            selector,
-            CodeStyle {
-                color: Some(token.into()),
-                ..CodeStyle::default()
-            },
-        )
+    let style = |token: ColorToken| CodeStyle {
+        color: Some(token.into()),
+        ..CodeStyle::default()
     };
-    let theme = CodeTheme::bundled();
-    let theme = rule(theme, "comment", CODE_COMMENT_KAGE)?;
-    let theme = rule(theme, "string", CODE_STRING_KAGE)?;
-    let theme = rule(theme, "punctuation.definition.string", CODE_STRING_KAGE)?;
-    let theme = rule(theme, "constant.character.escape", CODE_STRING_KAGE)?;
-    let theme = rule(theme, "constant.numeric", CODE_NUMBER_KAGE)?;
-    let theme = rule(theme, "storage.type.numeric", CODE_NUMBER_KAGE)?;
-    let theme = rule(theme, "keyword", CODE_KEYWORD_KAGE)?;
-    let theme = rule(theme, "constant.language", CODE_KEYWORD_KAGE)?;
-    let theme = rule(theme, "storage.modifier", CODE_KEYWORD_KAGE)?;
-    let theme = rule(theme, "storage.type.function", CODE_KEYWORD_KAGE)?;
-    let theme = rule(theme, "storage.type.class", CODE_KEYWORD_KAGE)?;
-    let theme = rule(theme, "storage.type.struct", CODE_KEYWORD_KAGE)?;
-    let theme = rule(theme, "storage.type.enum", CODE_KEYWORD_KAGE)?;
-    let theme = rule(theme, "storage.type.trait", CODE_KEYWORD_KAGE)?;
-    let theme = rule(theme, "entity.name.function", CODE_FUNCTION_KAGE)?;
-    let theme = rule(theme, "support.function", CODE_FUNCTION_KAGE)?;
-    let theme = rule(theme, "entity.name.type", CODE_TYPE_KAGE)?;
-    let theme = rule(theme, "entity.name.class", CODE_TYPE_KAGE)?;
-    let theme = rule(theme, "entity.name.tag", CODE_TYPE_KAGE)?;
-    let theme = rule(theme, "support.type", CODE_TYPE_KAGE)?;
-    let theme = rule(theme, "support.class", CODE_TYPE_KAGE)?;
-    rule(theme, "variable.parameter", CODE_PARAMETER_KAGE)
+    CODE_RULES
+        .iter()
+        .try_fold(CodeTheme::bundled(), |theme, (selector, token)| {
+            theme.rule(selector, style(*token))
+        })
 }

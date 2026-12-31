@@ -15,8 +15,8 @@ use kage_core::event::AGENT_NO_REPLY_TEXT as NO_REPLY;
 use kage_core::protocol::{ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL};
 use serde_json::Value;
 
-use super::diff::EditDiff;
 use super::{UnicodeWidthStr, pad_to_width};
+use kage_core::diff::EditDiff;
 
 /// Lifecycle of one tool call as the conversation shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -572,16 +572,6 @@ pub fn plan_document(input: &Value) -> &str {
 
 pub(super) fn field<'a>(input: &'a Value, key: &str) -> &'a str {
     input.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-/// Fold CRLF down to LF so an edit preview matches the edit tool,
-/// which normalizes line endings before matching.
-pub(super) fn normalize_newlines(s: &str) -> std::borrow::Cow<'_, str> {
-    if s.contains("\r\n") {
-        std::borrow::Cow::Owned(s.replace("\r\n", "\n"))
-    } else {
-        std::borrow::Cow::Borrowed(s)
-    }
 }
 
 /// The definition an `agent` call starts. The tool defaults to

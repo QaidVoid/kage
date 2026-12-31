@@ -10,8 +10,8 @@ use kage_client::wire::{
 };
 use kage_client::{PermissionAsk, RequestId, ToolCallItem};
 use kage_desktop::ui::detail::{
-    DigitAction, FoldState, digit_action, is_unified_diff, numbered_options, parse_unified,
-    plan_title, todos_of_call, todos_of_plan,
+    DigitAction, FoldState, digit_action, numbered_options, plan_title, todos_of_call,
+    todos_of_plan,
 };
 use serde_json::json;
 
@@ -54,32 +54,6 @@ fn todo_call(todos: serde_json::Value) -> ToolCallItem {
         raw_output: None,
         took_ms: None,
     }
-}
-
-#[test]
-fn a_valid_unified_patch_parses() {
-    let patch = "--- a/main.rs\n+++ b/main.rs\n@@ -1,2 +1,2 @@\n-let count = 1;\n+let count = 2;\n let name = \"x\";\n";
-    assert!(is_unified_diff(patch));
-    assert!(parse_unified(patch).is_ok());
-}
-
-#[test]
-fn a_truncated_hunk_is_rejected() {
-    let patch = "@@ -1,3 +1,3 @@\n-let count = 1;\n+let count = 2;\n";
-    assert!(is_unified_diff(patch));
-    assert!(parse_unified(patch).is_err());
-}
-
-#[test]
-fn plain_text_is_not_a_diff() {
-    let text = "let count = 1;\nlet count = 2;\n";
-    assert!(!is_unified_diff(text));
-}
-
-#[test]
-fn a_malformed_hunk_heading_is_rejected() {
-    let patch = "@@ -x +1 @@\n-old\n+new\n";
-    assert!(parse_unified(patch).is_err());
 }
 
 #[test]

@@ -1,9 +1,4 @@
-//! The change an `edit` call makes, and how diffs are drawn.
-//!
-//! [`EditDiff`] holds a change as typed hunks. It comes from the result of
-//! the call ([`EditDiff::from_result`]), else from the file
-//! ([`EditDiff::from_file`]), else from the input alone
-//! ([`EditDiff::from_input`]).
+//! How diffs are drawn.
 //!
 //! Edit rows, approvals and the diffs of packages share one renderer. It
 //! draws only the lines it is asked for, so the cost of a row does not grow
@@ -13,25 +8,19 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use kage_core::diff::{changed_words, hunks_between, unified_hunks};
+use kage_core::diff::{EditDiff, line_numbers, paired_words, pairs};
 use kage_core::display::{DiffLine, Hunk, LineChange};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::DECORATION_MARKER;
 use super::display::{break_row, cells, push_clean};
-use super::tool_view::{field, normalize_newlines};
 use crate::theme::Theme;
 
 /// Fewest columns of a conversation that shows both sides of a diff next
 /// to each other.
 pub const SPLIT_WIDTH: u16 = 140;
-/// Most lines a diff opens with at once. A larger one opens by pages.
-pub const WHOLE_LINES: usize = 2000;
-/// Lines on one page of a diff above [`WHOLE_LINES`].
-pub const PAGE_LINES: usize = 500;
 
 /// Fewest cells a diff needs to number its lines.
 const NUMBERED_WIDTH: usize = 40;
@@ -40,9 +29,6 @@ const NUMBERED_WIDTH: usize = 40;
 const MIN_TEXT: usize = 4;
 /// Most bytes one line is drawn with. The rest is cut with a mark.
 const MAX_LINE: usize = 8 * 1024;
-/// How far around the drawn lines a changed run is followed to find the
-/// line each one replaces.
-const PAIR_REACH: usize = 200;
 /// How much of its color a changed line, and a changed word, mixes into
 /// the background.
 const LINE_TINT: u16 = 13;
@@ -52,267 +38,6 @@ const GAP: &str = "\u{22ee}";
 /// What stands between the two sides.
 const DIVIDER: &str = " \u{2502} ";
 const CUT: &str = "...";
-
-/// Which version of its file an `edit` call is compared against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EditSide {
-    /// The file before the edit, which holds `old_str`.
-    Before,
-    /// The file after the edit, which holds `new_str`.
-    After,
-}
-
-/// The change an `edit` call makes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EditDiff {
-    /// The changed regions. One that starts at line zero has no known
-    /// place in its file, so its lines show no numbers.
-    pub hunks: Vec<Hunk>,
-    /// What the change leaves out, or why there is none to show.
-    pub note: Option<String>,
-    /// Number of added lines.
-    pub added: usize,
-    /// Number of removed lines.
-    pub removed: usize,
-}
-
-impl EditDiff {
-    /// The change the result of an `edit` call reports, read from its
-    /// structured value.
-    #[must_use]
-    pub fn from_result(structured: &Value) -> Option<Self> {
-        let hunks = unified_hunks(structured.get("diff")?.as_str()?)?;
-        Some(Self::from_hunks(hunks))
-    }
-
-    /// The change as whole lines of its file, where `content` is the file
-    /// on `side` of the edit. `None` when a change does not fit `content`,
-    /// or when it replaced lines by number and only the file after the
-    /// edit is left.
-    #[must_use]
-    pub fn from_file(input: &Value, content: &str, side: EditSide) -> Option<Self> {
-        let content = normalize_newlines(content);
-        let mut splices: Vec<(Range<usize>, String)> = Vec::new();
-        for change in changes(input) {
-            let old = normalize_newlines(field(change, "old_str"));
-            let new = normalize_newlines(field(change, "new_str"));
-            if let Some((start, end)) = range_of(change) {
-                if side == EditSide::After {
-                    return None;
-                }
-                let text = normalize_newlines(field(change, "text"));
-                splices.push((line_bytes(&content, start, end)?, text.into_owned()));
-                continue;
-            }
-            let (found, other) = match side {
-                EditSide::Before => (old, new),
-                EditSide::After => (new, old),
-            };
-            if found.is_empty() {
-                return None;
-            }
-            let all = change.get("replace_all").and_then(Value::as_bool) == Some(true);
-            let before = splices.len();
-            let most = if all { usize::MAX } else { 1 };
-            let places = content.match_indices(found.as_ref()).take(most);
-            splices.extend(places.map(|(at, text)| (at..at + text.len(), other.to_string())));
-            if splices.len() == before {
-                return None;
-            }
-        }
-        splices.sort_by_key(|(range, _)| range.start);
-        let mut changed = String::with_capacity(content.len());
-        let mut at = 0;
-        for (range, text) in &splices {
-            changed.push_str(content.get(at..range.start)?);
-            changed.push_str(text);
-            at = range.end;
-        }
-        changed.push_str(&content[at..]);
-        Some(Self::from_hunks(match side {
-            EditSide::Before => hunks_between(&content, &changed),
-            EditSide::After => hunks_between(&changed, &content),
-        }))
-    }
-
-    /// The change as the input alone describes it: the old text, then the
-    /// new text. Only a change of lines named by number has line numbers.
-    #[must_use]
-    pub fn from_input(input: &Value) -> Self {
-        let mut unseen = 0;
-        let hunks = changes(input)
-            .map(|change| {
-                let side = |key, change_of| {
-                    let lines = field(change, key).lines();
-                    lines.map(move |text| DiffLine {
-                        change: change_of,
-                        text: text.to_owned(),
-                    })
-                };
-                if let Some((start, end)) = range_of(change) {
-                    if start > 0 && end >= start {
-                        unseen += end - start + 1;
-                    }
-                    let start = u32::try_from(start).unwrap_or(u32::MAX);
-                    return Hunk {
-                        old_start: start,
-                        new_start: start,
-                        lines: side("text", LineChange::Added).collect(),
-                    };
-                }
-                let old = side("old_str", LineChange::Removed);
-                Hunk {
-                    old_start: 0,
-                    new_start: 0,
-                    lines: old.chain(side("new_str", LineChange::Added)).collect(),
-                }
-            })
-            .filter(|hunk| !hunk.lines.is_empty())
-            .collect();
-        let mut diff = Self::from_hunks(hunks);
-        diff.removed += unseen;
-        diff.note = match unseen {
-            0 => None,
-            1 => Some("The replaced line is not shown.".to_owned()),
-            _ => Some(format!(
-                "The {} replaced lines are not shown.",
-                group_digits(unseen)
-            )),
-        };
-        diff
-    }
-
-    /// No change, with the reason why.
-    #[must_use]
-    pub fn absent(note: String) -> Self {
-        Self {
-            note: Some(note),
-            ..Self::default()
-        }
-    }
-
-    fn from_hunks(hunks: Vec<Hunk>) -> Self {
-        let count = |change| {
-            let lines = hunks.iter().flat_map(|hunk| &hunk.lines);
-            lines.filter(|line| line.change == change).count()
-        };
-        Self {
-            added: count(LineChange::Added),
-            removed: count(LineChange::Removed),
-            note: None,
-            hunks,
-        }
-    }
-
-    /// How many lines there are to show.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.hunks.iter().map(|hunk| hunk.lines.len()).sum()
-    }
-
-    /// Whether there is no line to show.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.hunks.iter().all(|hunk| hunk.lines.is_empty())
-    }
-
-    /// The first added or removed line.
-    pub(crate) fn first_change(&self) -> usize {
-        let mut lines = self.hunks.iter().flat_map(|hunk| &hunk.lines);
-        let changed = |line: &DiffLine| line.change != LineChange::Context;
-        lines.position(changed).unwrap_or(0)
-    }
-
-    /// How many pages the opened diff has.
-    #[must_use]
-    pub fn pages(&self) -> usize {
-        match self.len() {
-            0..=WHOLE_LINES => 1,
-            lines => lines.div_ceil(PAGE_LINES),
-        }
-    }
-
-    /// The lines on `page`, counted from zero.
-    #[must_use]
-    pub fn page(&self, page: usize) -> Range<usize> {
-        let len = self.len();
-        if len <= WHOLE_LINES {
-            return 0..len;
-        }
-        let start = page.min(self.pages() - 1) * PAGE_LINES;
-        start..(start + PAGE_LINES).min(len)
-    }
-
-    /// Bytes of text the diff keeps in memory.
-    pub(crate) fn text_bytes(&self) -> usize {
-        let lines = self.hunks.iter().flat_map(|hunk| &hunk.lines);
-        lines.map(|line| line.text.len()).sum()
-    }
-
-    /// The lines `range` of the diff, drawn as `look` says, with a mark
-    /// between hunks.
-    pub(crate) fn rows(&self, range: Range<usize>, look: &DiffLook<'_>) -> Vec<Line<'static>> {
-        let mut out = Vec::new();
-        let mut first = 0;
-        for hunk in &self.hunks {
-            if first >= range.end {
-                break;
-            }
-            let last = first + hunk.lines.len();
-            let start = range.start.max(first);
-            if start < last {
-                if !out.is_empty() {
-                    let muted = Style::default().fg(look.theme.muted_fg);
-                    out.push(Line::styled(GAP, muted));
-                }
-                out.extend(hunk_rows(
-                    hunk,
-                    start - first..range.end.min(last) - first,
-                    look,
-                ));
-            }
-            first = last;
-        }
-        out
-    }
-}
-
-/// The changes of an `edit` input: its `changes` list, else the input
-/// itself.
-fn changes(input: &Value) -> impl Iterator<Item = &Value> {
-    let list = input.get("changes").and_then(Value::as_array);
-    let single = list.is_none().then_some(input);
-    list.into_iter().flatten().chain(single)
-}
-
-/// The first and the last line a change replaces by number.
-fn range_of(change: &Value) -> Option<(usize, usize)> {
-    let range = change.get("range")?;
-    let bound = |key| {
-        let line = range.get(key).and_then(Value::as_u64).unwrap_or(0);
-        usize::try_from(line).unwrap_or(usize::MAX)
-    };
-    Some((bound("start"), bound("end")))
-}
-
-/// The bytes of the lines `start` to `end` of `content`, counted from one.
-fn line_bytes(content: &str, start: usize, end: usize) -> Option<Range<usize>> {
-    if start == 0 || end < start {
-        return None;
-    }
-    let mut at = 0;
-    let mut from = None;
-    for (index, line) in content.split_inclusive('\n').enumerate().take(end) {
-        if index + 1 == start {
-            from = Some(at);
-        }
-        at += line.len();
-        if index + 1 == end {
-            return Some(from?..at);
-        }
-    }
-    None
-}
 
 /// How the lines of a diff are drawn.
 pub(crate) struct DiffLook<'a> {
@@ -364,6 +89,37 @@ fn paint(theme: &Theme, color: Color, line: &str, word: &str) -> Paint {
     }
 }
 
+/// The lines `range` of `diff`, drawn as `look` says, with a mark
+/// between hunks.
+pub(crate) fn edit_rows(
+    diff: &EditDiff,
+    range: Range<usize>,
+    look: &DiffLook<'_>,
+) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let mut first = 0;
+    for hunk in &diff.hunks {
+        if first >= range.end {
+            break;
+        }
+        let last = first + hunk.lines.len();
+        let start = range.start.max(first);
+        if start < last {
+            if !out.is_empty() {
+                let muted = Style::default().fg(look.theme.muted_fg);
+                out.push(Line::styled(GAP, muted));
+            }
+            out.extend(hunk_rows(
+                hunk,
+                start - first..range.end.min(last) - first,
+                look,
+            ));
+        }
+        first = last;
+    }
+    out
+}
+
 /// The lines `range` of `hunk`, drawn as `look` says.
 pub(crate) fn hunk_rows(
     hunk: &Hunk,
@@ -405,38 +161,6 @@ pub(crate) fn hunk_rows(
     out.into_iter().map(Line::from).collect()
 }
 
-/// The line of each side on every row of a side-by-side diff: unchanged
-/// lines on both, and removed lines next to the added ones after them.
-fn pairs(lines: &[DiffLine], range: Range<usize>) -> Vec<(Option<usize>, Option<usize>)> {
-    let mut out = Vec::new();
-    let mut at = range.start;
-    while at < range.end {
-        if lines[at].change == LineChange::Context {
-            out.push((Some(at), Some(at)));
-            at += 1;
-            continue;
-        }
-        let (removed, added) = run(lines, at, range.end);
-        for row in 0..removed.len().max(added.len()) {
-            let nth = |side: &Range<usize>| side.clone().nth(row);
-            out.push((nth(&removed), nth(&added)));
-        }
-        at = added.end;
-    }
-    out
-}
-
-/// The removed lines from `at` and the added lines after them, before
-/// `end`.
-fn run(lines: &[DiffLine], at: usize, end: usize) -> (Range<usize>, Range<usize>) {
-    let until = |from: usize, change| {
-        let rest = lines[from..end].iter();
-        from + rest.take_while(|line| line.change == change).count()
-    };
-    let middle = until(at, LineChange::Removed);
-    (at..middle, middle..until(middle, LineChange::Added))
-}
-
 /// What the lines of one hunk share while they are drawn.
 struct Drawing<'a> {
     hunk: &'a Hunk,
@@ -463,68 +187,24 @@ impl<'a> Drawing<'a> {
             "KageDiffDelete",
             "KageDiffDeleteWord",
         );
-        let before = |change| {
-            let lines = hunk.lines[..range.start].iter();
-            lines.filter(|line| line.change != change).count() as u64
-        };
-        let mut old = u64::from(hunk.old_start) + before(LineChange::Added);
-        let mut new = u64::from(hunk.new_start) + before(LineChange::Removed);
-        let mut numbers = HashMap::new();
-        for at in range.clone() {
-            numbers.insert(at, (old, new));
-            let change = hunk.lines[at].change;
-            old += u64::from(change != LineChange::Added);
-            new += u64::from(change != LineChange::Removed);
-        }
+        let numbers = line_numbers(hunk, &range);
         let numbered = hunk.new_start > 0 && look.width >= NUMBERED_WIDTH;
-        let last = old.max(new).saturating_sub(1);
+        let last = numbers.last().map_or(0, |(old, new)| *old.max(new));
         let digits = if numbered { last.to_string().len() } else { 0 };
         let mut drawing = Self {
             hunk,
             look,
             added,
             removed,
-            numbers,
+            numbers: range.clone().zip(numbers).collect(),
             digits,
-            words: HashMap::new(),
+            words: paired_words(&hunk.lines, &range),
             syntax: HashMap::new(),
         };
-        drawing.find_words(&range);
         if drawing.added.text.bg.is_some() {
             drawing.find_syntax(&range);
         }
         drawing
-    }
-
-    /// Compares each drawn line with the one it replaces or is replaced
-    /// by. A run that goes further than [`PAIR_REACH`] is left alone,
-    /// since the line that belongs to it is not known.
-    fn find_words(&mut self, range: &Range<usize>) {
-        let lines = &self.hunk.lines;
-        let from = range.start.saturating_sub(PAIR_REACH);
-        let end = (range.end + PAIR_REACH).min(lines.len());
-        let mut at = from;
-        while at < range.end {
-            if lines[at].change == LineChange::Context {
-                at += 1;
-                continue;
-            }
-            let (removed, added) = run(lines, at, end);
-            at = added.end;
-            let cut =
-                (removed.start == from && from > 0) || (removed.end == end && end < lines.len());
-            if cut {
-                continue;
-            }
-            for (old, new) in removed.zip(added) {
-                if !range.contains(&old) && !range.contains(&new) {
-                    continue;
-                }
-                let (gone, came) = changed_words(&lines[old].text, &lines[new].text);
-                self.words.insert(old, gone);
-                self.words.insert(new, came);
-            }
-        }
     }
 
     /// Colors both versions of the drawn lines as code of their file.
@@ -732,19 +412,6 @@ impl Styled {
         }
         out
     }
-}
-
-/// `n` with a comma between groups of three digits.
-pub(crate) fn group_digits(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 /// The last character boundary of `text` at or before `most` bytes.

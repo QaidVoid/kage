@@ -17,6 +17,10 @@
 //! (print mode), the call is refused with a message naming the rule that
 //! would allow it. Tools approved for the session skip the ask.
 //!
+//! A `shell` call is also judged by the command rules of
+//! `permissions.commands`. The user may change its command before
+//! approving it, and a rule that denies the new one still refuses.
+//!
 //! Plan mode comes before the rules that allow: write tools are refused,
 //! command tools and tools of unknown risk always ask, and `exit_plan`
 //! always asks without ever becoming a session or config grant. A denied
@@ -32,8 +36,9 @@ use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::{Receiver, select_biased};
 use kage_core::config::Config;
+use kage_core::event::denied_with;
 use kage_core::options::OptionValue;
-use kage_core::permissions::{PermissionAction, PermissionMode, PermissionsConfig};
+use kage_core::permissions::{PermissionAction, PermissionMode, PermissionsConfig, commands};
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision, PermissionGrant,
 };
@@ -392,12 +397,14 @@ impl PermissionGate {
 
     /// Resolve an `ask` verdict: forward to the host and park until
     /// it answers, the channel dies, or the run is cancelled. Don't Ask
-    /// refuses instead, except for what plan mode asks about. Returns
-    /// `None` to run the tool or `Some(output)` to short-circuit.
+    /// refuses instead, except for what plan mode asks about. An edited
+    /// command replaces the one in `input`. Returns `None` to run the tool
+    /// or `Some(output)` to short-circuit.
     fn ask_user(
         &self,
         mut prompt: PermissionPrompt,
         rule: &Rule,
+        input: &mut serde_json::Value,
         persist: impl FnOnce(&str, &PermissionGrant),
     ) -> Option<ToolOutput> {
         let grants = !matches!(rule, Rule::Review);
@@ -423,6 +430,15 @@ impl PermissionGate {
         select_biased! {
             recv(reply_rx) -> decision => match decision {
                 Ok(PermissionDecision::AllowOnce) => None,
+                Ok(PermissionDecision::AllowEdited(command)) => {
+                    self.use_command(tool, &command, input)
+                }
+                Ok(PermissionDecision::AllowCommands(rules)) => {
+                    if grants {
+                        persist(tool, &PermissionGrant::Commands(rules));
+                    }
+                    None
+                }
                 Ok(PermissionDecision::AllowSession) => {
                     if grants {
                         self.allow_for_session(tool, &grant);
@@ -431,12 +447,17 @@ impl PermissionGate {
                 }
                 Ok(PermissionDecision::AllowAlways) => {
                     if grants {
-                        self.allow_for_session(tool, &grant);
+                        if matches!(grant, PermissionGrant::Tool | PermissionGrant::Server(_)) {
+                            self.allow_for_session(tool, &grant);
+                        }
                         persist(tool, &grant);
                     }
                     None
                 }
                 Ok(PermissionDecision::Deny) => Some(error_output(tool, "denied by user")),
+                Ok(PermissionDecision::DenyWith(message)) => {
+                    Some(error_output(tool, &denied_with(&message)))
+                }
                 Err(_) => Some(error_output(
                     tool,
                     "permission prompt dropped (host went away); denied",
@@ -445,6 +466,43 @@ impl PermissionGate {
             recv(watch.receiver()) -> _ => {
                 Some(error_output(tool, "permission prompt cancelled"))
             }
+        }
+    }
+
+    /// Put the user's `command` into the `input` of a `shell` call. The
+    /// user has approved it, so only a rule that denies it refuses.
+    fn use_command(
+        &self,
+        tool: &str,
+        command: &str,
+        input: &mut serde_json::Value,
+    ) -> Option<ToolOutput> {
+        if tool != "shell" || command.trim().is_empty() {
+            return Some(error_output(tool, "the changed call cannot run; denied"));
+        }
+        let mut edited = input.clone();
+        edited["command"] = serde_json::Value::from(command);
+        if let Some((PermissionAction::Deny, rule)) = self.configured_action(tool, &edited) {
+            let by = self.denied_by(tool, &edited, &rule);
+            return Some(error_output(
+                tool,
+                &format!("the user changed the command to `{command}`, which {by} denies"),
+            ));
+        }
+        *input = edited;
+        None
+    }
+
+    /// The setting that holds the rule which denied a call.
+    fn denied_by(&self, tool: &str, input: &serde_json::Value, rule: &Rule) -> String {
+        if let Rule::Mcp(server) = rule {
+            return format!("permissions.mcp {server}");
+        }
+        let subject = PermissionsConfig::subject_for_tool(tool, input);
+        if lock(&self.rules).command_action(tool, &subject) == Some(PermissionAction::Deny) {
+            "permissions.commands".to_owned()
+        } else {
+            format!("permissions.tools.{tool}")
         }
     }
 
@@ -469,6 +527,13 @@ impl PermissionGate {
             ),
             (Rule::Mcp(_), PermissionGrant::Tool) => {
                 "allow every server with `permissions.mcp.\"*\" = \"allow\"`".to_owned()
+            }
+            (_, PermissionGrant::Commands(rules)) => {
+                let rules: Vec<_> = rules
+                    .iter()
+                    .map(|rule| format!("`permissions.commands.{rule:?} = \"allow\"`"))
+                    .collect();
+                format!("allow it with {}", rules.join(" and "))
             }
             _ => format!("allow it with {allow_tool}"),
         };
@@ -569,7 +634,20 @@ impl PermissionGate {
 
     /// The scope an allow answer covers, as the rule that asked names
     /// it. The same value labels the prompt and records the answer.
+    ///
+    /// A `shell` call saves rules for its commands, never for every
+    /// command, and none when a rule asks for one of them or cannot cover
+    /// them.
     fn grant_scope(&self, tool: &str, input: &serde_json::Value, rule: &Rule) -> PermissionGrant {
+        if tool == "shell" {
+            let subject = PermissionsConfig::subject_for_tool(tool, input);
+            let rules = lock(&self.rules);
+            return match rules.command_action(tool, &subject) {
+                Some(PermissionAction::Ask) => None,
+                _ => commands::suggest(&rules.commands, &subject),
+            }
+            .map_or(PermissionGrant::Unsaved, PermissionGrant::Commands);
+        }
         match self.grant_server(tool, input, rule) {
             Some(server) => PermissionGrant::Server(server),
             None => PermissionGrant::Tool,
@@ -584,7 +662,7 @@ impl PermissionGate {
             PermissionGrant::Server(server) => {
                 lock(&self.session_allowed_servers).insert(server.clone());
             }
-            PermissionGrant::Tool => {
+            PermissionGrant::Tool | PermissionGrant::Commands(_) | PermissionGrant::Unsaved => {
                 lock(&self.session_allowed).insert(tool.to_owned());
             }
         }
@@ -623,21 +701,35 @@ impl PermissionGate {
             );
             return;
         };
-        if let PermissionGrant::Server(server) = grant {
-            lock(&self.rules)
-                .mcp
-                .insert(server.clone(), PermissionAction::Allow);
-            if let Err(e) = save_mcp_allow_always(&path, server) {
-                lock(&self.sink).log(LogLevel::Warn, &format!("persist permission: {e}"));
+        let saved = match grant {
+            PermissionGrant::Unsaved => Ok(()),
+            PermissionGrant::Server(server) => {
+                lock(&self.rules)
+                    .mcp
+                    .insert(server.clone(), PermissionAction::Allow);
+                save_mcp_allow_always(&path, server)
             }
-            return;
-        }
-        lock(&self.rules)
-            .tools
-            .entry(tool.to_owned())
-            .or_default()
-            .default = Some(PermissionAction::Allow);
-        if let Err(e) = save_allow_always(&path, tool) {
+            PermissionGrant::Commands(rules) => {
+                let allowed =
+                    |rule: &&String| commands::check(rule, PermissionAction::Allow).is_ok();
+                let rules: Vec<&String> = rules.iter().filter(allowed).collect();
+                lock(&self.rules).commands.extend(
+                    rules
+                        .iter()
+                        .map(|rule| ((*rule).clone(), PermissionAction::Allow)),
+                );
+                save_allowed_commands(&path, &rules)
+            }
+            PermissionGrant::Tool => {
+                lock(&self.rules)
+                    .tools
+                    .entry(tool.to_owned())
+                    .or_default()
+                    .default = Some(PermissionAction::Allow);
+                save_allow_always(&path, tool)
+            }
+        };
+        if let Err(e) = saved {
             lock(&self.sink).log(LogLevel::Warn, &format!("persist permission: {e}"));
         }
     }
@@ -658,6 +750,25 @@ fn save_allow_always(path: &Path, tool: &str) -> Result<(), String> {
         )],
     )
     .map_err(|e| format!("save: {e}"))
+}
+
+/// Save `permissions.commands.<rule> = "allow"` for each of `rules`, for
+/// the user whose settings file is at `path`.
+///
+/// # Errors
+///
+/// A string describing the save failure, for the caller's warning.
+fn save_allowed_commands(path: &Path, rules: &[&String]) -> Result<(), String> {
+    let edits: Vec<_> = rules
+        .iter()
+        .map(|rule| {
+            (
+                vec!["permissions", "commands", rule.as_str()],
+                OptionValue::Str("allow".to_owned()),
+            )
+        })
+        .collect();
+    Config::save_keys(path, &edits).map_err(|e| format!("save: {e}"))
 }
 
 /// Save `permissions.mcp.<server> = "allow"` for the user whose
@@ -687,7 +798,7 @@ impl Hooks for PermissionGate {
         &mut self,
         id: &ToolCallId,
         name: &str,
-        input: &serde_json::Value,
+        input: &mut serde_json::Value,
     ) -> Option<ToolOutput> {
         self.check_call(id, name, input, |tool, grant| {
             self.persist_allow_always(tool, grant);
@@ -700,7 +811,7 @@ impl PermissionGate {
         &self,
         id: &ToolCallId,
         name: &str,
-        input: &serde_json::Value,
+        input: &mut serde_json::Value,
         persist: impl FnOnce(&str, &PermissionGrant),
     ) -> Option<ToolOutput> {
         let Some(resolved) = self.canonical(name) else {
@@ -710,20 +821,9 @@ impl PermissionGate {
             ));
         };
         let name = resolved.as_str();
-        match self.configured_action(name, input) {
-            Some((PermissionAction::Deny, Rule::Mcp(server))) => {
-                return Some(error_output(
-                    name,
-                    &format!("permission denied by permissions.mcp {server}"),
-                ));
-            }
-            Some((PermissionAction::Deny, _)) => {
-                return Some(error_output(
-                    name,
-                    &format!("permission denied by permissions.tools.{name}"),
-                ));
-            }
-            _ => {}
+        if let Some((PermissionAction::Deny, rule)) = self.configured_action(name, input) {
+            let by = self.denied_by(name, input, &rule);
+            return Some(error_output(name, &format!("permission denied by {by}")));
         }
         // A question is the user's own say; there is nothing to approve
         // first.
@@ -745,7 +845,7 @@ impl PermissionGate {
             input: input.clone(),
             grant: PermissionGrant::Tool,
         };
-        let answer = self.ask_user(prompt, &rule, persist);
+        let answer = self.ask_user(prompt, &rule, input, persist);
         match rule {
             Rule::Review => answer.map(plan_not_approved),
             _ => answer,
@@ -1072,7 +1172,11 @@ mod tests {
         gate.set_plan(true);
         gate.set_risks([("shell".to_owned(), Risk::Exec)].into_iter().collect());
         let out = gate
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
+            .before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            )
             .unwrap();
         assert_eq!(
             out.text,
@@ -1089,7 +1193,11 @@ mod tests {
         child.set_risks(BTreeMap::from([("shell".to_owned(), Risk::Read)]));
         let mut parent = gate;
         let out = parent
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
+            .before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            )
             .expect("the parent still refuses a write in plan mode");
         assert!(out.text.contains("plan mode is on"), "{}", out.text);
     }
@@ -1105,7 +1213,7 @@ mod tests {
             gate.before_tool_call(
                 &kage_core::ToolCallId::new("call"),
                 "mystery",
-                &serde_json::json!({}),
+                &mut serde_json::json!({}),
             )
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1128,7 +1236,7 @@ mod tests {
             gate.before_tool_call(
                 &kage_core::ToolCallId::new("call"),
                 EXIT_PLAN_TOOL,
-                &serde_json::json!({"plan": "# P"}),
+                &mut serde_json::json!({"plan": "# P"}),
             )
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1142,7 +1250,11 @@ mod tests {
     fn deny_by_rule_synthesizes_error_output() {
         let mut gate = PermissionGate::new(rules_for(PermissionAction::Deny));
         let out = gate
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
+            .before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            )
             .unwrap();
         assert!(out.is_error);
         assert_eq!(
@@ -1155,11 +1267,20 @@ mod tests {
     fn ask_without_channel_denies_non_interactively() {
         let mut gate = PermissionGate::new(rules_for(PermissionAction::Ask));
         let out = gate
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
+            .before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            )
             .unwrap();
         assert!(out.is_error);
         assert!(out.text.contains("needs approval"), "{}", out.text);
-        assert!(out.text.contains("permissions.tools.shell"), "{}", out.text);
+        assert!(
+            out.text
+                .contains("`permissions.commands.\"ls\" = \"allow\"`"),
+            "{}",
+            out.text
+        );
     }
 
     #[test]
@@ -1173,24 +1294,38 @@ mod tests {
         let id = kage_core::ToolCallId::new("call");
         assert!(
             gate.clone()
-                .before_tool_call(&id, "write", &inside)
+                .before_tool_call(&id, "write", &mut inside.clone())
                 .is_none()
         );
         assert!(
             gate.clone()
-                .before_tool_call(&id, "read", &serde_json::json!({ "path": outside.path() }))
+                .before_tool_call(
+                    &id,
+                    "read",
+                    &mut serde_json::json!({ "path": outside.path() })
+                )
                 .is_none()
         );
         let handle = std::thread::spawn({
             let mut gate = gate.clone();
             let away = away.clone();
-            move || gate.before_tool_call(&kage_core::ToolCallId::new("call"), "write", &away)
+            move || {
+                gate.before_tool_call(
+                    &kage_core::ToolCallId::new("call"),
+                    "write",
+                    &mut away.clone(),
+                )
+            }
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(ask.tool, "write");
         ask.reply.send(PermissionDecision::AllowSession).unwrap();
         assert!(handle.join().unwrap().is_none());
-        assert!(gate.clone().before_tool_call(&id, "write", &away).is_none());
+        assert!(
+            gate.clone()
+                .before_tool_call(&id, "write", &mut away.clone())
+                .is_none()
+        );
         assert!(ask_rx.try_recv().is_err(), "the session approval covers it");
     }
 
@@ -1210,7 +1345,9 @@ mod tests {
         let id = kage_core::ToolCallId::new("call");
         for key in ["path", "filePath"] {
             let away = serde_json::json!({ key: outside.path().join("a.txt"), "old_str": "a", "new_str": "b" });
-            let refused = gate.before_tool_call(&id, "edit", &away).unwrap();
+            let refused = gate
+                .before_tool_call(&id, "edit", &mut away.clone())
+                .unwrap();
             assert!(
                 refused.text.contains("outside the working directory"),
                 "{key}: {}",
@@ -1223,10 +1360,16 @@ mod tests {
             );
         }
         let home = serde_json::json!({ "path": "~/kage-outside-test.txt", "old_str": "a", "new_str": "b" });
-        assert!(gate.before_tool_call(&id, "edit", &home).is_some());
+        assert!(
+            gate.before_tool_call(&id, "edit", &mut home.clone())
+                .is_some()
+        );
         gate.set_mode(PermissionMode::Bypass);
         let away = serde_json::json!({ "path": outside.path().join("a.txt"), "old_str": "a", "new_str": "b" });
-        assert!(gate.before_tool_call(&id, "edit", &away).is_none());
+        assert!(
+            gate.before_tool_call(&id, "edit", &mut away.clone())
+                .is_none()
+        );
     }
 
     #[test]
@@ -1241,9 +1384,14 @@ mod tests {
         let mut gate = working_in(rules, workdir.path());
         let id = kage_core::ToolCallId::new("call");
         let inside = serde_json::json!({ "path": extra.path().join("notes/a.md"), "content": "x" });
-        assert!(gate.before_tool_call(&id, "write", &inside).is_none());
+        assert!(
+            gate.before_tool_call(&id, "write", &mut inside.clone())
+                .is_none()
+        );
         let away = serde_json::json!({ "path": elsewhere.path().join("a.md"), "content": "x" });
-        let refused = gate.before_tool_call(&id, "write", &away).unwrap();
+        let refused = gate
+            .before_tool_call(&id, "write", &mut away.clone())
+            .unwrap();
         assert!(
             refused.text.contains("outside the working directory"),
             "{}",
@@ -1261,7 +1409,11 @@ mod tests {
         let mut gate = working_in(PermissionsConfig::default(), &work);
         let through = serde_json::json!({ "path": "up/a.txt", "content": "x" });
         let refused = gate
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "write", &through)
+            .before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "write",
+                &mut through.clone(),
+            )
             .unwrap();
         assert!(
             refused.text.contains("outside the working directory"),
@@ -1280,7 +1432,11 @@ mod tests {
         let mut gate = working_in(PermissionsConfig::default(), &work);
         let through = serde_json::json!({ "path": "notes.md", "content": "x" });
         let refused = gate
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "write", &through)
+            .before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "write",
+                &mut through.clone(),
+            )
             .unwrap();
         assert!(
             refused.text.contains("outside the working directory"),
@@ -1304,8 +1460,12 @@ mod tests {
         let mut gate = working_in(rules, workdir.path());
         let away = serde_json::json!({ "path": outside.path().join("a.txt"), "content": "x" });
         assert!(
-            gate.before_tool_call(&kage_core::ToolCallId::new("call"), "write", &away)
-                .is_none()
+            gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "write",
+                &mut away.clone()
+            )
+            .is_none()
         );
     }
 
@@ -1316,8 +1476,11 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             let mut gate = gate;
-            let out =
-                gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input());
+            let out = gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            );
             let _ = done_tx.send(out.is_none());
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1335,8 +1498,11 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             let mut gate = gate;
-            let out =
-                gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input());
+            let out = gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            );
             let _ = done_tx.send(out.map(|o| o.text));
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1381,13 +1547,12 @@ mod tests {
         let (ask_tx, ask_rx) = channel_asker();
         let mut worker = gate.clone().with_asker(ask_tx);
         let handle = std::thread::spawn(move || {
-            worker.before_tool_call(&ToolCallId::new("call"), tool, &shell_input())
+            worker.before_tool_call(&ToolCallId::new("call"), tool, &mut shell_input())
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(ask.tool, tool);
         ask.reply.send(PermissionDecision::AllowAlways).unwrap();
         assert!(handle.join().unwrap().is_none());
-        assert!(gate.session_allows(tool, &shell_input()));
         assert!(!path.exists());
         if mcp {
             assert_eq!(
@@ -1404,7 +1569,7 @@ mod tests {
         gate.reset_session();
         let next_tool = if mcp { "github__create_issue" } else { "shell" };
         assert!(
-            gate.before_tool_call(&ToolCallId::new("next"), next_tool, &shell_input())
+            gate.before_tool_call(&ToolCallId::new("next"), next_tool, &mut shell_input())
                 .is_none()
         );
         let logs = lock(&recording.0);
@@ -1473,7 +1638,11 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let mut gate = gate;
             let allowed = gate
-                .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
+                .before_tool_call(
+                    &kage_core::ToolCallId::new("call"),
+                    "shell",
+                    &mut shell_input(),
+                )
                 .is_none();
             let _ = done_tx.send(allowed);
         });
@@ -1485,19 +1654,94 @@ mod tests {
         let mut gate2 = gate2;
         assert!(
             gate2
-                .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
+                .before_tool_call(
+                    &kage_core::ToolCallId::new("call"),
+                    "shell",
+                    &mut shell_input()
+                )
                 .is_none()
         );
-        assert_eq!(
-            lock(&gate2.rules).check("shell", "anything"),
-            Some(PermissionAction::Allow)
+        // The decision landed in the user config file, for this command.
+        let saved = Config::load(&path).unwrap().permissions;
+        for rules in [&*lock(&gate2.rules), &saved] {
+            assert_eq!(
+                rules.check("shell", "ls src"),
+                Some(PermissionAction::Allow)
+            );
+            assert_ne!(rules.check("shell", "rm x"), Some(PermissionAction::Allow));
+        }
+    }
+
+    /// Ask about a `shell` call of `command` on `gate`, answer with
+    /// `decision`, and return the refusal and the input that may run.
+    fn shell_answered(
+        gate: &PermissionGate,
+        command: &str,
+        decision: PermissionDecision,
+    ) -> (Option<String>, serde_json::Value) {
+        let (ask_tx, ask_rx) = channel_asker();
+        let mut gate = gate.clone().with_asker(ask_tx);
+        let mut input = serde_json::json!({ "command": command, "timeout_ms": 5 });
+        let handle = std::thread::spawn(move || {
+            let refused = gate.before_tool_call(&ToolCallId::new("call"), "shell", &mut input);
+            (refused.map(|output| output.text), input)
+        });
+        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        ask.reply.send(decision).unwrap();
+        handle.join().unwrap()
+    }
+
+    #[test]
+    fn an_edited_command_runs_as_edited_unless_a_rule_denies_it() {
+        let mut rules = rules_for(PermissionAction::Ask);
+        rules
+            .commands
+            .insert("git push".to_owned(), PermissionAction::Deny);
+        let gate = PermissionGate::new(rules);
+        let edited = |command: &str| {
+            let decision = PermissionDecision::AllowEdited(command.to_owned());
+            shell_answered(&gate, "ls", decision)
+        };
+        let ran = serde_json::json!({ "command": "ls -a | sh", "timeout_ms": 5 });
+        assert_eq!(edited("ls -a | sh"), (None, ran));
+        let (refused, _) = edited("ls && git push");
+        let refused = refused.unwrap();
+        assert!(
+            refused.contains("which permissions.commands denies"),
+            "{refused}"
         );
-        // The decision landed in the user config file.
-        let saved = Config::load(&path).unwrap();
+        assert!(edited("  ").0.is_some());
+    }
+
+    #[test]
+    fn a_denial_gives_the_model_what_the_user_said() {
+        let gate = PermissionGate::new(rules_for(PermissionAction::Ask));
+        let decision = PermissionDecision::DenyWith("use just".to_owned());
+        let (refused, _) = shell_answered(&gate, "make", decision);
         assert_eq!(
-            saved.permissions.check("shell", "anything"),
-            Some(PermissionAction::Allow)
+            refused.as_deref(),
+            Some("`shell`: denied by user. They said: use just")
         );
+    }
+
+    #[test]
+    fn saved_command_rules_leave_out_interpreters_and_the_rest_still_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kage.config.stav");
+        let gate =
+            PermissionGate::new(PermissionsConfig::default()).with_persist_path(path.clone());
+        let rules = vec!["cargo test".to_owned(), "sh -c".to_owned()];
+        let decision = PermissionDecision::AllowCommands(rules);
+        assert_eq!(shell_answered(&gate, "cargo test -q", decision).0, None);
+
+        let saved = Config::load(&path).unwrap().permissions.commands;
+        assert_eq!(saved.keys().collect::<Vec<_>>(), ["cargo test"]);
+        let mut quiet = gate.clone().with_asker(panicking_asker());
+        let mut again = serde_json::json!({ "command": "cargo test -p kage-core" });
+        let id = ToolCallId::new("next");
+        assert!(quiet.before_tool_call(&id, "shell", &mut again).is_none());
+        let (refused, _) = shell_answered(&gate, "cargo test; rm x", PermissionDecision::Deny);
+        assert!(refused.is_some(), "a command after an allowed one must ask");
     }
 
     /// Run one shell call on `gate` under ask mode, answer the ask with
@@ -1507,8 +1751,12 @@ mod tests {
         let mut gate = gate.clone().with_asker(ask_tx);
         gate.set_mode(PermissionMode::Ask);
         let handle = std::thread::spawn(move || {
-            gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-                .is_none()
+            gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            )
+            .is_none()
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         ask.reply.send(decision).unwrap();
@@ -1528,8 +1776,12 @@ mod tests {
         assert!(answer_ask(&gate, PermissionDecision::AllowSession));
         let mut gate = gate.with_asker(panicking_asker());
         assert!(
-            gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-                .is_none()
+            gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input()
+            )
+            .is_none()
         );
         assert_eq!(
             lock(&gate.rules).check("shell", "ls"),
@@ -1547,12 +1799,16 @@ mod tests {
         assert!(answer_ask(&gate, PermissionDecision::AllowAlways));
         let mut gate = gate.with_asker(panicking_asker());
         assert!(
-            gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-                .is_none()
+            gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input()
+            )
+            .is_none()
         );
         let saved = Config::load(&path).unwrap();
         assert_eq!(
-            saved.permissions.check("shell", "anything"),
+            saved.permissions.check("shell", "ls"),
             Some(PermissionAction::Allow)
         );
     }
@@ -1570,7 +1826,11 @@ mod tests {
         let first_input = edit("src/main.rs");
         let handle = std::thread::spawn(move || {
             first
-                .before_tool_call(&kage_core::ToolCallId::new("call_1"), "edit", &first_input)
+                .before_tool_call(
+                    &kage_core::ToolCallId::new("call_1"),
+                    "edit",
+                    &mut first_input.clone(),
+                )
                 .is_none()
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1583,7 +1843,7 @@ mod tests {
                 .before_tool_call(
                     &kage_core::ToolCallId::new("call_2"),
                     "edit",
-                    &edit("src/lib.rs")
+                    &mut edit("src/lib.rs")
                 )
                 .is_none()
         );
@@ -1633,7 +1893,11 @@ mod tests {
         assert_eq!(gate.mode(), PermissionMode::AcceptEdits);
         let mut gate = gate;
         let out = gate
-            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
+            .before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            )
             .unwrap();
         assert!(out.text.contains("needs approval"), "{}", out.text);
         assert!(call(&mut gate, "write").is_none());
@@ -1648,14 +1912,18 @@ mod tests {
         let mut gate = gate.with_asker(panicking_asker());
         gate.set_mode(PermissionMode::AcceptEdits);
         assert!(
-            gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-                .is_none()
+            gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input()
+            )
+            .is_none()
         );
         let out = gate
             .before_tool_call(
                 &kage_core::ToolCallId::new("call"),
                 "shell",
-                &serde_json::json!({"command": "rm -rf target"}),
+                &mut serde_json::json!({"command": "rm -rf target"}),
             )
             .unwrap();
         assert!(out.text.contains("permission denied"), "{}", out.text);
@@ -1671,8 +1939,11 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             let mut gate = gate;
-            let out =
-                gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input());
+            let out = gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            );
             let _ = done_tx.send(out.map(|o| o.text));
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1695,8 +1966,11 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             let mut gate = gate;
-            let out =
-                gate.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input());
+            let out = gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input(),
+            );
             let _ = done_tx.send(out.map(|o| o.text));
         });
         // Receive the ask and drop its reply sender entirely.
@@ -1715,7 +1989,7 @@ mod tests {
         gate.before_tool_call(
             &kage_core::ToolCallId::new("call"),
             tool,
-            &serde_json::json!({}),
+            &mut serde_json::json!({}),
         )
     }
 
@@ -1723,7 +1997,7 @@ mod tests {
         gate.before_tool_call(
             &kage_core::ToolCallId::new("call"),
             "mcp_resource",
-            &serde_json::json!({ "server": server, "uri": "test://a" }),
+            &mut serde_json::json!({ "server": server, "uri": "test://a" }),
         )
     }
 
@@ -1755,10 +2029,10 @@ mod tests {
         let subject = serde_json::json!({"command": "rm -rf target"});
 
         let canonical = gate
-            .before_tool_call(&id, "shell", &subject)
+            .before_tool_call(&id, "shell", &mut subject.clone())
             .expect("shell must be denied");
         let aliased = gate
-            .before_tool_call(&id, "bash", &subject)
+            .before_tool_call(&id, "bash", &mut subject.clone())
             .expect("bash must be denied like shell");
         assert_eq!(canonical.text, aliased.text);
         assert_eq!(
@@ -1788,7 +2062,11 @@ mod tests {
             }),
         ] {
             let out = gate
-                .before_tool_call(&kage_core::ToolCallId::new("call"), "write", &input)
+                .before_tool_call(
+                    &kage_core::ToolCallId::new("call"),
+                    "write",
+                    &mut input.clone(),
+                )
                 .expect("the path deny must still match");
             assert!(out.is_error);
             assert!(out.text.contains("permissions.tools.write"), "{}", out.text);
@@ -1812,8 +2090,12 @@ mod tests {
         assert!(answer_ask(&gate, PermissionDecision::AllowSession));
         let mut gate = gate.with_asker(panicking_asker());
         assert!(
-            gate.before_tool_call(&kage_core::ToolCallId::new("call"), "bash", &shell_input())
-                .is_none(),
+            gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "bash",
+                &mut shell_input()
+            )
+            .is_none(),
             "the alias must inherit the session approval"
         );
     }
@@ -1843,7 +2125,7 @@ mod tests {
             let _ = done_tx.send(gate.before_tool_call(
                 &kage_core::ToolCallId::new("call"),
                 "bash",
-                &shell_input(),
+                &mut shell_input(),
             ));
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1859,9 +2141,9 @@ mod tests {
         handle.join().unwrap();
         let saved = Config::load(&path).unwrap();
         assert!(
-            saved.permissions.tools.contains_key("shell"),
+            saved.permissions.commands.contains_key("ls"),
             "saved under the wrong key: {:?}",
-            saved.permissions.tools.keys().collect::<Vec<_>>()
+            saved.permissions
         );
     }
 
@@ -1910,7 +2192,7 @@ mod tests {
             .before_tool_call(
                 &kage_core::ToolCallId::new("call"),
                 "bash",
-                &serde_json::json!({"command": "rm -rf target"}),
+                &mut serde_json::json!({"command": "rm -rf target"}),
             )
             .expect("a cyclic alias must be denied");
         assert!(out.is_error);
@@ -2009,7 +2291,7 @@ mod tests {
             .before_tool_call(
                 &kage_core::ToolCallId::new("call"),
                 "mcp_resource",
-                &serde_json::json!({}),
+                &mut serde_json::json!({}),
             )
             .expect("an unlisted MCP server asks");
         assert!(
@@ -2043,7 +2325,7 @@ mod tests {
             let _ = gate.before_tool_call(
                 &kage_core::ToolCallId::new("call"),
                 "mcp_resource",
-                &serde_json::json!({}),
+                &mut serde_json::json!({}),
             );
             gate
         });
@@ -2199,7 +2481,11 @@ mod tests {
         let tool = tool.to_owned();
         let input = input.clone();
         let handle = std::thread::spawn(move || {
-            let _ = gate.before_tool_call(&kage_core::ToolCallId::new("call"), &tool, &input);
+            let _ = gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                &tool,
+                &mut input.clone(),
+            );
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let Ask { grant, reply, .. } = ask;
@@ -2339,13 +2625,21 @@ mod tests {
         let hooks: &mut dyn Hooks = &mut gate;
         assert!(
             hooks
-                .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
+                .before_tool_call(
+                    &kage_core::ToolCallId::new("call"),
+                    "shell",
+                    &mut shell_input()
+                )
                 .is_none()
         );
         let noop: &mut dyn Hooks = &mut NoopHooks;
         assert!(
-            noop.before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
-                .is_none()
+            noop.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "shell",
+                &mut shell_input()
+            )
+            .is_none()
         );
     }
 

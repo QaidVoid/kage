@@ -582,7 +582,7 @@ impl Hooks for RunHooks {
         &mut self,
         id: &kage_core::ToolCallId,
         name: &str,
-        input: &serde_json::Value,
+        input: &mut serde_json::Value,
     ) -> Option<ToolOutput> {
         let refused = self.gate.before_tool_call(id, name, input);
         if refused.is_none()

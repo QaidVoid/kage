@@ -3259,12 +3259,40 @@ pub struct KageMeta {
     /// its file, as a unified diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// What an answer to a permission request may carry, on the tool call
+    /// that waits, and what it does carry, on the response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Box<ApprovalMeta>>,
     /// Typed display details of the text block that carries this
     /// `_meta`, sent only to a peer that agreed to them. The value stays
     /// raw so that a version or kind this build does not know leaves the
     /// block's text intact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<Box<serde_json::Value>>,
+}
+
+/// What goes with a permission request and its answer beside the option.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalMeta {
+    /// On the request, whether the `allow` option may carry a changed
+    /// [`Self::command`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub editable: bool,
+    /// The command rules that `allow_always` saves: the ones suggested on
+    /// the request, and the ones to save instead on the response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<String>>,
+    /// On the request, the MCP server whose tools `allow_session` and
+    /// `allow_always` cover, instead of the one tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// On an `allow` response, the command to run instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// On a `reject` response, what the user tells the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// One question's payload. `prompt` rides the

@@ -1349,7 +1349,7 @@ impl Hooks for OrderRecording {
         &mut self,
         _id: &kage_core::ToolCallId,
         name: &str,
-        _input: &serde_json::Value,
+        _input: &mut serde_json::Value,
     ) -> Option<kage_core::ToolOutput> {
         self.order.borrow_mut().push(format!("before:{name}"));
         None

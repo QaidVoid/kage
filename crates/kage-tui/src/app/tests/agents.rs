@@ -182,7 +182,7 @@ fn an_agent_card_follows_its_latest_tool_and_asks() {
 }
 
 #[test]
-fn an_agent_ask_is_labeled_and_its_feedback_goes_to_the_agent() {
+fn an_agent_ask_is_labeled_and_its_denial_carries_the_message() {
     let (mut app, rx, events) = app_with_events();
     lock(app.session_usage.as_ref().unwrap()).working = true;
     let child = spawn_agent(&mut app, &events, "a1", "explore");
@@ -217,27 +217,12 @@ fn an_agent_ask_is_labeled_and_its_feedback_goes_to_the_agent() {
     app.approval_key_at(code(KeyCode::Enter), now);
     assert_eq!(
         resolutions(&rx),
-        [
-            RunRequest::ResolvePermission {
-                request_id: kage_core::protocol::RequestId(5),
-                decision: PermissionDecision::Deny,
-            },
-            RunRequest::Submit {
-                text: "use ls".to_owned(),
-                images: Vec::new(),
-                pastes: Box::default(),
-                queue: false,
-                session: Some(child),
-            },
-        ]
+        [RunRequest::ResolvePermission {
+            request_id: kage_core::protocol::RequestId(5),
+            decision: PermissionDecision::DenyWith("use ls".to_owned()),
+        }]
     );
-    assert_eq!(app.pending.len(), 1, "the feedback row must stay tracked");
-    assert!(
-        app.pending
-            .iter()
-            .all(|(session, _)| *session == Some(child)),
-        "no main pending row for the agent"
-    );
+    assert!(app.pending.is_empty());
 }
 
 #[test]

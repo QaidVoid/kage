@@ -13,6 +13,7 @@ use super::tool_view::{
 };
 use super::widget::CardSize;
 use kage_core::diff::{EditDiff, group_digits};
+use kage_core::event::{denial_message, split_edited};
 
 /// Output lines a folded row shows for shell, errors and unknown tools.
 const FOLDED_BODY_LINES: usize = 5;
@@ -29,6 +30,7 @@ const UNFOLDED_MAX_LINES: usize = 500;
 const UNFOLDED_MAX_BYTES: usize = 256 * 1024;
 
 /// One tool call as the row renderer sees it.
+#[derive(Clone, Copy)]
 pub(crate) struct ToolRow<'a> {
     /// Tool name as the model invoked it.
     pub(crate) name: &'a str,
@@ -65,9 +67,29 @@ pub(crate) struct ToolRow<'a> {
 /// tail for shell, the diff for edits, and the first lines for errors
 /// and other tools. A running call shows its latest progress line.
 /// Unfolded rows show the full body up to
-/// [`UNFOLDED_MAX_LINES`].
+/// [`UNFOLDED_MAX_LINES`]. A call the user changed before it ran shows
+/// what ran, and what it was below that.
 pub(crate) fn tool_row_lines(
     row: &ToolRow<'_>,
+    width: u16,
+    emphasis: Emphasis,
+) -> Vec<Line<'static>> {
+    let Some((before, after, output)) = split_edited(row.output) else {
+        return row_lines(row, None, width, emphasis);
+    };
+    let row = ToolRow {
+        input: &after,
+        output,
+        ..*row
+    };
+    let was = describe(row.name, &before).full_target;
+    row_lines(&row, Some(&was), width, emphasis)
+}
+
+/// [`tool_row_lines`], with what the call `was` before the user changed it.
+fn row_lines(
+    row: &ToolRow<'_>,
+    was: Option<&str>,
     width: u16,
     emphasis: Emphasis,
 ) -> Vec<Line<'static>> {
@@ -117,6 +139,20 @@ pub(crate) fn tool_row_lines(
     } else {
         wrapped_header(verb, &label.full_target, stats, right, max)
     };
+    if let Some(was) = was {
+        let muted = Style::default().fg(theme.muted_fg);
+        let was = was.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = Line::styled(format!("You changed it from: {was}"), muted);
+        if row.folded {
+            content.push(clip_line(line, max));
+        } else {
+            content.extend(
+                split_line_hanging(line, max, 0, 0)
+                    .into_iter()
+                    .map(Line::from),
+            );
+        }
+    }
     let plan = label.body == ToolBody::Plan;
     let mut body = if plan {
         plan_body(row.input)
@@ -382,7 +418,10 @@ fn wrapped_header(
 /// line whatever its kind.
 fn folded_body(row: &ToolRow<'_>, label: &ToolLabel, output: Vec<BodyLine>) -> Vec<Line<'static>> {
     match (row.phase, label.body) {
-        (ToolPhase::Denied, _) => Vec::new(),
+        (ToolPhase::Denied, _) => denial_message(row.output)
+            .map(|said| Line::styled(format!("You said: {said}"), tool_result_style()))
+            .into_iter()
+            .collect(),
         (_, ToolBody::Tail) => tail(output, FOLDED_BODY_LINES),
         (ToolPhase::Running, _) => output
             .into_iter()

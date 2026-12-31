@@ -236,11 +236,8 @@ permissions = {
     # "dont-ask" or "bypass". see the permissions guide.
     # mode = "accept-edits"
     # extra_dirs = ["~/notes"]   # write and edit here without asking
-    # tools.shell = {
-    #     default = "ask"
-    #     allow = ["git *"]
-    #     deny = ["rm -rf *"]
-    # }
+    # commands."cargo test" = "allow"   # by the first words of a command
+    # tools.shell.deny = ["rm -rf *"]
     # mcp.github = "allow"   # action for every tool of one MCP server
 }
 

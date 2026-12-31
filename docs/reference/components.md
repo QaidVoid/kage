@@ -21,7 +21,7 @@ Customization can neither remove nor replace these.
 These are the default settings.
 
 ```text
-host:approval = Permissions { mode = none, tools = {}, mcp = {}, extra_dirs = [] }
+host:approval = Permissions { mode = none, tools = {}, mcp = {}, commands = {}, extra_dirs = [] }
 ```
 
 ## tools
@@ -852,6 +852,7 @@ The rules that judge tool calls.
 | `mode` | `Option<PermissionMode>` | The mode new sessions start in. Unset means `accept_edits`. |
 | `tools` | `Map<Str, ToolRules>` | Rules by the real name of a tool. |
 | `mcp` | `Map<Str, PermissionAction>` | What happens to the tools of an MCP server, by server name or `*` for all. |
+| `commands` | `Map<Str, PermissionAction>` | What happens to a shell command, by its first words such as `cargo test`. |
 | `extra_dirs` | `List<Str>` | Directories outside the working directory that file tools change without asking. |
 
 ### `ToolToggle`

@@ -976,3 +976,39 @@ fn capture_diffs() {
     settle(&mut app);
     snap(&mut app, "44-diff-approval");
 }
+
+#[test]
+#[ignore = "writes captures for a person to look at"]
+fn capture_a_command_approval() {
+    let (mut app, state) = shell();
+    state.store.borrow_mut().absorb(Frame::Request {
+        id: kage_client::RequestId::Number(901),
+        method: "session/request_permission".to_owned(),
+        params: json!({"sessionId": "drive",
+        "toolCall": {
+            "toolCallId": "shell-ask", "title": "shell", "status": "pending",
+            "rawInput": {"command": "cargo test -p kage-core && git push"},
+            "_meta": {"kage": {"approval": {
+                "editable": true, "commands": ["cargo test", "git push"]
+            }}},
+        },
+        "options": [
+            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]}),
+    });
+    state.refresh();
+    settle(&mut app);
+    snap(&mut app, "45-command-approval");
+    state
+        .detail
+        .approval_text
+        .set("cargo test; git push".to_owned());
+    state
+        .detail
+        .approval_field
+        .set(Some(kage_desktop::ui::detail::ApprovalField::Rules));
+    settle(&mut app);
+    snap(&mut app, "46-command-approval-rules");
+}

@@ -532,15 +532,12 @@ fn tools(items: &[TranscriptItem]) -> impl Iterator<Item = &ToolCallItem> {
 }
 
 fn terminal_line(call: &ToolCallItem) -> TerminalLine {
-    let command = call
-        .input
-        .as_ref()
-        .and_then(|input| input.get("command"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(&call.title)
-        .trim()
-        .to_owned();
-    let text = call.text();
+    let run = super::tool_output::shell_run(call);
+    let command = match run.command.trim() {
+        "" => call.title.clone(),
+        command => command.to_owned(),
+    };
+    let text = run.output;
     let (body, framed_exit) = shell_text(&text);
     let (output, hidden) = tail(&super::tool_output::strip_ansi(body));
     let exit = call

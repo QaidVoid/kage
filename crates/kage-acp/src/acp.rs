@@ -29,11 +29,11 @@ use kage_core::permissions::PermissionsConfig;
 use kage_core::protocol::McpServerStatus;
 
 pub use kage_acp_wire::schema::{
-    AcpProbe, AgentCapabilities, AgentMeta, AuthSetRequest, AvailableCommandsUpdate, BlobContent,
-    CancelNotification, ChangedFiles, ChunkMeta, ClientCapabilities, CloseSessionRequest,
-    CloseSessionResponse, CompactionPhase, CompactionUpdate, ConfigGetRequest, ConfigOptionUpdate,
-    ConfigSetRequest, ConfigTestRequest, ConfigTestResult, ContentBlock, Cost, CostStatus,
-    CurrentModeUpdate, DiffContent, DirectoryCost, DirectoryModel, DirectoryProvider,
+    AcpProbe, AgentCapabilities, AgentMeta, ApprovalMeta, AuthSetRequest, AvailableCommandsUpdate,
+    BlobContent, CancelNotification, ChangedFiles, ChunkMeta, ClientCapabilities,
+    CloseSessionRequest, CloseSessionResponse, CompactionPhase, CompactionUpdate, ConfigGetRequest,
+    ConfigOptionUpdate, ConfigSetRequest, ConfigTestRequest, ConfigTestResult, ContentBlock, Cost,
+    CostStatus, CurrentModeUpdate, DiffContent, DirectoryCost, DirectoryModel, DirectoryProvider,
     DirectoryRequest, DirectoryResult, EmbeddedResource, EnvVariable, EnvironmentNotification,
     FileEdit, FoldersRequest, FoldersResult, FsCapability, FsEntry, FsKind, FsListResult, FsOp,
     FsReadResult, FsRequest, FsResult, HttpHeader, ImageSaveRequest, Implementation,

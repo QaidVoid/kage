@@ -37,7 +37,7 @@ impl ToolCaller for GatedCalls {
     fn call(
         &self,
         name: &str,
-        input: serde_json::Value,
+        mut input: serde_json::Value,
         cx: &ToolContext<'_>,
     ) -> Result<ToolOutput, ToolError> {
         let refused = |why: &str| Err(ToolError::Other(format!("`{name}`: {why}")));
@@ -50,7 +50,7 @@ impl ToolCaller for GatedCalls {
         let made = self.made.fetch_add(1, Ordering::Relaxed);
         let parent = cx.call_id().map_or("call", |id| id.0.as_str());
         let id = ToolCallId::new(format!("{parent}:{made}"));
-        if let Some(refusal) = self.gate.clone().before_tool_call(&id, name, &input) {
+        if let Some(refusal) = self.gate.clone().before_tool_call(&id, name, &mut input) {
             return Ok(refusal);
         }
         tool.execute(input, &cx.clone().with_call_id(&id))

@@ -66,6 +66,8 @@ struct Permissions {
     tools: Map<Str, ToolRules>
     ## What happens to the tools of an MCP server, by server name or `*` for all.
     mcp: Map<Str, PermissionAction>
+    ## What happens to a shell command, by its first words such as `cargo test`.
+    commands: Map<Str, PermissionAction>
     ## Directories outside the working directory that file tools change without asking.
     extra_dirs: List<Str>
 }
@@ -562,6 +564,7 @@ struct Components {
         mode = none
         tools = {}
         mcp = {}
+        commands = {}
         extra_dirs = []
     }
     ## Records sessions and saves settings.

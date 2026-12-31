@@ -17,17 +17,18 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 
-use kage_client::wire::{PermissionOptionKind, QuestionPrompt, SubagentState};
+use kage_client::wire::{ApprovalMeta, PermissionOptionKind, QuestionPrompt, SubagentState};
 use kage_client::{
     PermissionAsk, PermissionDecision, RequestId, SUBJECT_KEYS, Session, Subagent, ToolCallItem,
     TranscriptItem,
 };
+use kage_core::permissions::commands;
 use serde_json::Value;
 use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
 use smudge::markdown::{MarkdownSource, markdown_blocks};
 use smudge::prelude::*;
-use smudge::text::{Span, SpanStyle, rich_text};
+use smudge::text::{Span, SpanStyle, rich_text, text_area};
 
 use super::edit_diff::{Changes, ask_change, change_view};
 use super::kage_palette::{
@@ -204,6 +205,12 @@ pub struct DetailState {
     pub revise_text: RwSignal<String>,
     /// The text typed into an approval's own-words field.
     pub answer_text: RwSignal<String>,
+    /// The field an approval shows below its options.
+    pub approval_field: RwSignal<Option<ApprovalField>>,
+    /// The text of that field.
+    pub approval_text: RwSignal<String>,
+    /// Why the text of that field was not taken.
+    pub approval_error: RwSignal<Option<String>>,
     /// The choices toggled on a multi-select question.
     pub picks: RwSignal<Vec<usize>>,
     /// Whether one of the detail fields holds the keyboard.
@@ -212,6 +219,15 @@ pub struct DetailState {
     pub cursor: RwSignal<Option<usize>>,
     /// The workbench signals an agent card opens a member through.
     pub agent_jump: AgentJump,
+}
+
+/// What the text of an approval's field is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalField {
+    /// The command to run instead.
+    Command,
+    /// The command rules to save.
+    Rules,
 }
 
 /// The workbench signals that show one subagent's transcript.
@@ -255,6 +271,9 @@ impl DetailState {
             revise_open: RwSignal::new(None),
             revise_text: RwSignal::new(String::new()),
             answer_text: RwSignal::new(String::new()),
+            approval_field: RwSignal::new(None),
+            approval_text: RwSignal::new(String::new()),
+            approval_error: RwSignal::new(None),
             picks: RwSignal::new(Vec::new()),
             typing: RwSignal::new(false),
             cursor: RwSignal::new(None),
@@ -434,13 +453,15 @@ pub fn plan_decision(session: &Session, ix: usize) -> Option<PlanChoice> {
     })
 }
 
-/// What a 1-based digit does to `ask`.
+/// What a digit or letter key does to `ask`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DigitAction {
     /// Toggle the choice at this zero-based index.
     Toggle(usize),
     /// Answer with the option at this zero-based index.
     Answer(usize),
+    /// Edit the command before answering.
+    Edit,
 }
 
 /// Decides what the 1-based `digit` does to `ask`, bounded by the
@@ -461,6 +482,43 @@ pub fn digit_action(digit: usize, ask: &PermissionAsk) -> Option<DigitAction> {
     } else {
         Some(DigitAction::Answer(index))
     }
+}
+
+/// Whether an answer to `ask` may carry a changed command.
+fn can_edit(ask: &PermissionAsk) -> bool {
+    ask.approval().is_some_and(|approval| approval.editable)
+}
+
+/// Decides what `letter` does to `ask`, with the letters the approval
+/// panel of the terminal has. Only the asks of kage have them.
+#[must_use]
+pub fn letter_action(letter: char, ask: &PermissionAsk) -> Option<DigitAction> {
+    ask.approval()?;
+    let id = match letter {
+        'y' => "allow",
+        's' => "allow_session",
+        'a' => "allow_always",
+        'n' => "reject",
+        'e' if can_edit(ask) => return Some(DigitAction::Edit),
+        _ => return None,
+    };
+    let index = ask
+        .options
+        .iter()
+        .position(|option| option.option_id == id)?;
+    Some(DigitAction::Answer(index))
+}
+
+/// The letter an event types without a modifier.
+fn letter_from_key(event: &smudge::core::input::KeyEvent) -> Option<char> {
+    use smudge::core::input::Key;
+
+    let held = event.modifiers;
+    let Key::Character(text) = &event.key else {
+        return None;
+    };
+    let plain = event.pressed && !held.control && !held.alt && !held.meta;
+    plain.then(|| text.chars().next()).flatten()
 }
 
 /// The 1-based digit an event types, when it types one from 1 to 9.
@@ -1179,42 +1237,33 @@ pub fn approval_card(
     let subject = subject_of(&ask);
     let reason = reason_of(&ask);
 
-    let key_ask = ask.clone();
-    let key_store = Rc::clone(store);
-    let key_rows = rows.clone();
-    let key_lines = lines.clone();
-    let key_view = view.clone();
-    let key_session = session_id.clone();
+    let open = OpenAsk {
+        store: Rc::clone(store),
+        rows: rows.clone(),
+        lines: lines.clone(),
+        view: view.clone(),
+        session: session_id.clone(),
+        ask: ask.clone(),
+    };
+    let keyed = open.clone();
     let key_handler = move |event: &smudge::core::input::KeyEvent| {
         use smudge::core::input::Handled;
-        if key_view.typing.get() {
+        if keyed.view.typing.get() {
             return Handled::No;
         }
-        let Some(digit) = digit_from_key(event) else {
-            return Handled::No;
+        let action = match digit_from_key(event) {
+            Some(digit) => digit_action(digit, &keyed.ask),
+            None => letter_from_key(event).and_then(|letter| letter_action(letter, &keyed.ask)),
         };
-        match digit_action(digit, &key_ask) {
+        match action {
             Some(DigitAction::Toggle(index)) => {
-                key_view.picks.update(|picks| toggle_pick(picks, index));
-                Handled::Yes
+                keyed.view.picks.update(|picks| toggle_pick(picks, index));
             }
-            Some(DigitAction::Answer(index)) => {
-                let Some(decision) = choice_decision(&key_ask, index) else {
-                    return Handled::No;
-                };
-                reply(
-                    &key_store,
-                    &key_rows,
-                    &key_lines,
-                    &key_view,
-                    &key_session,
-                    key_ask.request_id.clone(),
-                    decision,
-                );
-                Handled::Yes
-            }
-            None => Handled::No,
+            Some(DigitAction::Answer(index)) => keyed.press(index),
+            Some(DigitAction::Edit) => keyed.edit_command(),
+            None => return Handled::No,
         }
+        Handled::Yes
     };
 
     let mut card = panel()
@@ -1248,34 +1297,146 @@ pub fn approval_card(
             question,
         ));
     } else {
-        card = card.child(ask_body(
-            store,
-            rows,
-            lines,
-            view,
-            &session_id,
-            &ask,
-            subject,
-            reason,
-        ));
+        card = card.child(ask_body(&open, subject, reason));
     }
 
     Some(card.into_any())
 }
 
-/// A plain permission ask: its subject, reason, numbered options and
-/// the feedback field a reject option allows.
-#[allow(clippy::too_many_arguments)]
-fn ask_body(
-    store: &Rc<StoreCell>,
-    rows: &RwSignal<Vec<TranscriptRow>>,
-    lines: &RwSignal<Vec<String>>,
-    view: &DetailState,
-    session_id: &str,
-    ask: &PermissionAsk,
-    subject: Option<String>,
-    reason: Option<String>,
-) -> AnyElement {
+/// The ask an approval card shows, with what an answer needs.
+#[derive(Clone)]
+struct OpenAsk {
+    store: Rc<StoreCell>,
+    rows: RwSignal<Vec<TranscriptRow>>,
+    lines: RwSignal<Vec<String>>,
+    view: DetailState,
+    session: String,
+    ask: PermissionAsk,
+}
+
+impl OpenAsk {
+    fn reply(&self, decision: PermissionDecision) {
+        reply(
+            &self.store,
+            &self.rows,
+            &self.lines,
+            &self.view,
+            &self.session,
+            self.ask.request_id.clone(),
+            decision,
+        );
+    }
+
+    /// Answers with the option or choice at `index`. The option that saves
+    /// command rules shows them first.
+    fn press(&self, index: usize) {
+        let rules = self
+            .ask
+            .options
+            .get(index)
+            .filter(|option| option.option_id == "allow_always")
+            .and(self.ask.approval())
+            .and_then(|approval| approval.commands.as_deref());
+        if let Some(rules) = rules {
+            self.open_field(ApprovalField::Rules, &commands::joined(rules));
+        } else if let Some(decision) = choice_decision(&self.ask, index) {
+            self.reply(decision);
+        }
+    }
+
+    fn command(&self) -> &str {
+        let input = self.ask.tool_call.raw_input.as_ref();
+        input
+            .and_then(|input| input.get("command")?.as_str())
+            .unwrap_or("")
+    }
+
+    fn edit_command(&self) {
+        self.open_field(ApprovalField::Command, self.command());
+    }
+
+    /// Shows the field for `what`, or closes it when it shows already.
+    fn open_field(&self, what: ApprovalField, text: &str) {
+        self.view.approval_error.set(None);
+        if self.view.approval_field.get() == Some(what) {
+            self.view.approval_field.set(None);
+            self.view.typing.set(false);
+            return;
+        }
+        self.view.approval_text.set(text.to_owned());
+        self.view.approval_field.set(Some(what));
+    }
+
+    /// Answers with the text of the open field.
+    fn send_field(&self) {
+        let text = self.view.approval_text.get().trim().to_owned();
+        let Some(what) = self.view.approval_field.get() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let (option_id, approval) = match what {
+            ApprovalField::Command => {
+                let changed = text != self.command().trim();
+                (
+                    "allow",
+                    ApprovalMeta {
+                        command: changed.then_some(text),
+                        ..ApprovalMeta::default()
+                    },
+                )
+            }
+            ApprovalField::Rules => match commands::parse_allowed(&text) {
+                Ok(rules) => (
+                    "allow_always",
+                    ApprovalMeta {
+                        commands: Some(rules),
+                        ..ApprovalMeta::default()
+                    },
+                ),
+                Err(why) => {
+                    self.view.approval_error.set(Some(why));
+                    return;
+                }
+            },
+        };
+        self.reply(PermissionDecision::Approval {
+            option_id: option_id.to_owned(),
+            approval,
+        });
+    }
+
+    /// Refuses with the text of the own-words field, for the model.
+    fn send_words(&self) {
+        let text = self.view.answer_text.get().trim().to_owned();
+        let Some(option_id) = reject_option_id(&self.ask).map(str::to_owned) else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.reply(if self.ask.approval().is_some() {
+            PermissionDecision::Approval {
+                option_id,
+                approval: ApprovalMeta {
+                    message: Some(text),
+                    ..ApprovalMeta::default()
+                },
+            }
+        } else {
+            PermissionDecision::Feedback {
+                option_id,
+                feedback: text,
+            }
+        });
+    }
+}
+
+/// A plain permission ask: its subject, reason, numbered options, the
+/// field an option opens and the feedback field a reject option allows.
+fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> AnyElement {
+    let ask = &open.ask;
     let mut body = column().gap(CARD_GAP);
     if let Some(subject) = subject {
         body = body.child(
@@ -1304,77 +1465,48 @@ fn ask_body(
     // reject option reads as a refusal in the danger tone.
     let mut options = row().wrap(true).gap(CARD_GAP).align_items(Align::Center);
     for (index, option) in ask.options.iter().enumerate() {
-        let decision = PermissionDecision::Option(option.option_id.clone());
-        let store = Rc::clone(store);
-        let rows = rows.clone();
-        let lines = lines.clone();
-        let view = view.clone();
-        let session = session_id.to_owned();
-        let request = ask.request_id.clone();
         let text = option_label(index, &option.name);
-        let reject = is_reject_option(option.kind);
-        let ink = if reject {
-            ColorToken::ERROR
+        let pressed = open.clone();
+        let button = if is_reject_option(option.kind) {
+            button("").child(label(text).text_color(ColorToken::ERROR))
+        } else if index == 0 {
+            button(text).primary()
         } else {
-            ColorToken::TEXT
-        };
-        let mut button = button("")
-            .child(label(text).text_color(ink))
-            .cursor(Cursor::Pointer)
-            .on_press(move || {
-                reply(
-                    &store,
-                    &rows,
-                    &lines,
-                    &view,
-                    &session,
-                    request.clone(),
-                    decision.clone(),
-                );
-            });
-        if index == 0 && !reject {
-            button = button.primary();
+            button(text)
         }
+        .cursor(Cursor::Pointer)
+        .on_press(move || pressed.press(index));
         options = options.child(button);
+    }
+    if can_edit(ask) {
+        let pressed = open.clone();
+        options = options.child(
+            button("Edit the command first")
+                .cursor(Cursor::Pointer)
+                .on_press(move || pressed.edit_command()),
+        );
     }
     body = body.child(options);
 
-    if let Some(reject) = reject_option_id(ask).map(str::to_owned) {
-        let store_text = Rc::clone(store);
-        let rows_text = rows.clone();
-        let lines_text = lines.clone();
-        let view_text = view.clone();
-        let session_text = session_id.to_owned();
-        let request_text = ask.request_id.clone();
-        let submit = move || {
-            let text = view_text.answer_text.get();
-            if text.trim().is_empty() {
-                return;
-            }
-            reply(
-                &store_text,
-                &rows_text,
-                &lines_text,
-                &view_text,
-                &session_text,
-                request_text.clone(),
-                PermissionDecision::Feedback {
-                    option_id: reject.clone(),
-                    feedback: text.trim().to_owned(),
-                },
-            );
-        };
-        let submit_button = Rc::new(submit);
-        let submit_enter = Rc::clone(&submit_button);
-        let typing = view.typing.clone();
-        let field = text_input(view.answer_text.clone())
+    let shown = open.view.approval_field.clone();
+    let field = open.clone();
+    body = body.child(show(
+        move || shown.get().is_some(),
+        move || approval_field(&field),
+    ));
+
+    if reject_option_id(ask).is_some() {
+        let pressed = open.clone();
+        let entered = open.clone();
+        let typing = open.view.typing.clone();
+        let field = text_input(open.view.answer_text.clone())
             .placeholder("Reject with feedback...")
             .grow(1.0)
             .on_focus_within(move |focused| typing.set(focused))
             .on_key_first(move |event| {
                 use smudge::core::input::{Handled, Key};
                 if event.pressed && event.key == Key::Enter {
-                    submit_enter();
+                    entered.send_words();
                     Handled::Yes
                 } else {
                     Handled::No
@@ -1388,12 +1520,73 @@ fn ask_body(
                 .child(
                     button("Send feedback")
                         .cursor(Cursor::Pointer)
-                        .on_press(move || submit_button()),
+                        .on_press(move || pressed.send_words()),
                 ),
         );
     }
 
     body.into_any()
+}
+
+/// The field an approval's option opened: the command to run instead, or
+/// the rules to save. Enter sends it and Shift with Enter starts a line.
+fn approval_field(open: &OpenAsk) -> AnyElement {
+    let rules = open.view.approval_field.get() == Some(ApprovalField::Rules);
+    let (help, send) = if rules {
+        (
+            "Commands that start with these words always run, whatever follows them. \
+             Separate rules with a semicolon.",
+            "Save and run",
+        )
+    } else {
+        ("Change the command before it runs.", "Run it")
+    };
+    let typing = open.view.typing.clone();
+    let entered = open.clone();
+    let pressed = open.clone();
+    let field = text_area(open.view.approval_text.clone())
+        .min_lines(1)
+        .grow(1.0)
+        .padding(px(8.0))
+        .background(ColorToken::SURFACE_HOVER)
+        .corner_radius(4.0)
+        .autofocus()
+        .on_focus_within(move |focused| typing.set(focused))
+        .on_key_first(move |event| {
+            use smudge::core::input::{Handled, Key};
+            if event.pressed && event.key == Key::Enter && !event.modifiers.shift {
+                entered.send_field();
+                Handled::Yes
+            } else {
+                Handled::No
+            }
+        });
+    let failed = open.view.approval_error.clone();
+    let reason = open.view.approval_error.clone();
+    column()
+        .gap(CARD_GAP)
+        .child(label(help).text_color(ColorToken::TEXT_MUTED))
+        .child(
+            row()
+                .gap(ROW_GAP)
+                .align_items(Align::Center)
+                .child(field)
+                .child(
+                    button(send)
+                        .primary()
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || pressed.send_field()),
+                ),
+        )
+        .child(show(
+            move || failed.get().is_some(),
+            move || {
+                label(reason.get().unwrap_or_default())
+                    .text_color(ColorToken::ERROR)
+                    .into_any()
+            },
+        ))
+        .into_any()
 }
 
 /// A question ask: the header, the question, its choices, an own-words
@@ -1634,6 +1827,8 @@ fn reply(
         .borrow_mut()
         .reply_permission(session, request, &decision);
     view.answer_text.set(String::new());
+    view.approval_field.set(None);
+    view.approval_error.set(None);
     view.picks.set(Vec::new());
     view.typing.set(false);
     refresh(store, rows, lines);

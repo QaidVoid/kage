@@ -307,6 +307,32 @@ mod tests {
     }
 
     #[test]
+    fn a_call_the_user_changed_shows_what_ran_and_what_it_was() {
+        let before = json!({"command": "rm -rf build"});
+        let note = kage_core::event::edited_note(&before, &json!({"command": "ls build"}));
+        let output = format!("{note}stdout:\nmain.o\n\nexit: 0");
+        let rows = rows("shell", before, &output, false);
+        assert!(rows[0].contains("Ran ls build"), "{rows:?}");
+        assert!(
+            rows[1].ends_with("You changed it from: rm -rf build"),
+            "{rows:?}"
+        );
+        assert!(rows[2].ends_with("main.o"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_denied_call_shows_what_the_user_said() {
+        let mut buf = Buffer::new();
+        buf.push_tool_call("c1", "shell", json!({"command": "make"}));
+        buf.set_tool_phase("c1", ToolPhase::Denied);
+        let reason = kage_core::event::denied_with("use just");
+        buf.push_tool_result("c1", format!("`shell`: {reason}"), true);
+        let w = ToolPairBlockWidget::from_pair(&buf.blocks()[0], &buf.blocks()[1]).unwrap();
+        let rows = testutil::aligned_rows(&w.lines(80, &testutil::ctx(&Theme::default())));
+        assert!(rows[1].ends_with("You said: use just"), "{rows:?}");
+    }
+
+    #[test]
     fn unknown_tools_name_themselves_once() {
         let rows = rows("my_tool", json!({"foo": "bar"}), "done", false);
         assert!(rows[0].contains("Called my_tool foo: bar"), "{rows:?}");

@@ -120,7 +120,8 @@ response, then send `session/prompt` with the user's text as a
 `ContentBlock` array. Replace the `session/request_permission` branch
 with `vim.ui.select` so a human approves each tool call. The options
 are `allow`, `allow_session` (allow the tool for the rest of the
-session) and `reject`. Route `agent_message_chunk` and
+session), `allow_always` (save a rule, offered when one can be saved) and
+`reject`. Route `agent_message_chunk` and
 `agent_thought_chunk` content into a scratch buffer. Send
 `{ method = "session/cancel", params = { sessionId = session } }` (a
 notification, no `id`) to stop the in-flight turn.

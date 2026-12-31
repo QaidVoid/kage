@@ -61,6 +61,9 @@ pub fn apply_loop_event(buf: &mut Buffer, event: &LoopEvent) {
             buf.upsert_tool_call(id.clone(), name, input_partial.clone());
             buf.set_tool_phase(&id, ToolPhase::Queued);
         }
+        LoopEvent::ToolCallEdited { id, input } => {
+            buf.refresh_tool_input(id.to_string(), input.clone());
+        }
         LoopEvent::ToolExecutionStart { id } => {
             buf.set_tool_phase(&id.to_string(), ToolPhase::Running);
         }

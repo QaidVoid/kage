@@ -462,6 +462,13 @@ impl PermissionAsk {
             .unwrap_or_else(|| self.tool_call.tool_call_id.clone())
     }
 
+    /// What an answer to this ask may carry beside the option it picks.
+    /// `None` for an ask of another agent than kage.
+    #[must_use]
+    pub fn approval(&self) -> Option<&kage_acp_wire::ApprovalMeta> {
+        self.tool_call.meta.as_ref()?.kage.approval.as_deref()
+    }
+
     /// The id of the first option of `kind`, when the ask offers one.
     #[must_use]
     pub fn option_of(&self, kind: PermissionOptionKind) -> Option<&str> {

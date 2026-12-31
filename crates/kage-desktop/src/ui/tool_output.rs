@@ -72,6 +72,35 @@ pub fn is_live_shell(call: &ToolCallItem) -> bool {
     call.title == "shell" && call.status == ToolCallStatus::InProgress && !call.text().is_empty()
 }
 
+/// A `shell` call as it ran.
+pub struct ShellRun {
+    /// The command that ran.
+    pub command: String,
+    /// The command the model asked for, when the user changed it.
+    pub was: Option<String>,
+    /// What the call returned.
+    pub output: String,
+}
+
+/// The run of the `shell` call `call`.
+#[must_use]
+pub fn shell_run(call: &ToolCallItem) -> ShellRun {
+    let text = call.text();
+    let command = |input: &serde_json::Value| input["command"].as_str().unwrap_or("").to_owned();
+    match kage_core::event::split_edited(&text) {
+        Some((before, after, output)) => ShellRun {
+            command: command(&after),
+            was: Some(command(&before)),
+            output: output.to_owned(),
+        },
+        None => ShellRun {
+            command: input_str(call, "command"),
+            was: None,
+            output: text,
+        },
+    }
+}
+
 /// The detail box of one call, under its head.
 pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement {
     let path = input_str(call, "path");
@@ -103,7 +132,21 @@ pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement
             ),
         )
     } else if call.title == "shell" && !output.is_empty() {
-        shell_detail(&input_str(call, "command"), &output)
+        let run = shell_run(call);
+        let detail = shell_detail(&run.command, &run.output);
+        match run.was {
+            Some(was) => panel()
+                .column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 4.0,
+                })
+                .child(
+                    label(format!("You changed it from: {was}")).text_color(ColorToken::TEXT_MUTED),
+                )
+                .child(detail),
+            None => detail,
+        }
     } else if let Some(results) = search_results(call) {
         detail_box(None, search_body(&results))
     } else {

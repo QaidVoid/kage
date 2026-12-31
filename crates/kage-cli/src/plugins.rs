@@ -245,7 +245,7 @@ impl<H: Hooks> Hooks for PluginEventHooks<H> {
         &mut self,
         id: &kage_core::ToolCallId,
         name: &str,
-        input: &serde_json::Value,
+        input: &mut serde_json::Value,
     ) -> Option<ToolOutput> {
         self.inner.before_tool_call(id, name, input)
     }

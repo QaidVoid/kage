@@ -652,6 +652,11 @@ pub enum PermissionGrant {
     /// Every tool of one MCP server, by server name. `"*"` covers
     /// every server, for a call that names none.
     Server(String),
+    /// The named tool for the session, and these command rules when the
+    /// answer is saved.
+    Commands(Vec<String>),
+    /// The named tool for the session. No rule can be saved.
+    Unsaved,
 }
 
 impl PermissionGrant {
@@ -663,19 +668,34 @@ impl PermissionGrant {
 }
 
 /// Answer to a [`HostEvent::PermissionRequested`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionDecision {
     /// Run this one call. The next identical call asks again.
     AllowOnce,
+    /// Run this one call with the command the user wrote instead. A rule
+    /// that denies the new command still refuses it.
+    AllowEdited(String),
     /// Run this call and allow the tool for the rest of the session
     /// without persisting anything.
     AllowSession,
     /// Run this call, allow the tool for the rest of the session, and
     /// persist an allow rule for it.
     AllowAlways,
+    /// Run this call and save a rule for each of these commands.
+    AllowCommands(Vec<String>),
     /// Refuse the call.
     Deny,
+    /// Refuse the call and tell the model what the user said.
+    DenyWith(String),
+}
+
+impl PermissionDecision {
+    /// Whether the call runs, unless a rule denies its new command.
+    #[must_use]
+    pub fn allows(&self) -> bool {
+        !matches!(self, Self::Deny | Self::DenyWith(_))
+    }
 }
 
 /// How a prompt submitted during a run is delivered.

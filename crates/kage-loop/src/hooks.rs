@@ -125,14 +125,17 @@ pub trait Hooks {
     /// Return `None` to let the tool execute normally. Return `Some(output)`
     /// to short-circuit: the loop skips the real tool and treats the
     /// returned [`ToolOutput`] as if the tool produced it. Use this for
-    /// permission denials, dry-run modes, or test fixtures. `id` is the
+    /// permission denials, dry-run modes, or test fixtures. A host may
+    /// also change `input`, as when the user edits a call before approving
+    /// it: the tool then runs with that input, and its result starts with
+    /// [`kage_core::event::edited_note`]. `id` is the
     /// provider's correlation id for the call, the same id carried by
     /// [`kage_core::LoopEvent::ToolCallStart`].
     fn before_tool_call(
         &mut self,
         id: &kage_core::ToolCallId,
         name: &str,
-        input: &serde_json::Value,
+        input: &mut serde_json::Value,
     ) -> Option<ToolOutput> {
         let _ = (id, name, input);
         None
@@ -284,7 +287,7 @@ mod tests {
             &mut self,
             _id: &kage_core::ToolCallId,
             name: &str,
-            _input: &serde_json::Value,
+            _input: &mut serde_json::Value,
         ) -> Option<ToolOutput> {
             self.tool_calls_before.push(name.to_owned());
             None
@@ -311,7 +314,7 @@ mod tests {
             h.before_tool_call(
                 &kage_core::ToolCallId::new("call"),
                 "read",
-                &serde_json::Value::Null
+                &mut serde_json::Value::Null
             )
             .is_none()
         );
@@ -334,7 +337,7 @@ mod tests {
         h.before_tool_call(
             &kage_core::ToolCallId::new("call"),
             "shell",
-            &serde_json::json!({}),
+            &mut serde_json::json!({}),
         );
         h.after_tool_call(
             "shell",

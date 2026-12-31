@@ -126,8 +126,16 @@ fn serve_verdict(
     name: &str,
     input: &serde_json::Value,
 ) -> Option<String> {
-    let action = permissions.check_input(name, input);
-    match action.unwrap_or(PermissionAction::Allow) {
+    let action = permissions
+        .check_input(name, input)
+        .unwrap_or(PermissionAction::Allow);
+    let subject = PermissionsConfig::subject_for_tool(name, input);
+    let rule = if permissions.command_action(name, &subject) == Some(action) {
+        "permissions.commands".to_owned()
+    } else {
+        format!("permissions.tools.{name}")
+    };
+    match action {
         PermissionAction::Allow
             if !permissions.allows_by_default(name)
                 && crate::permissions::writes_outside(
@@ -144,12 +152,10 @@ fn serve_verdict(
         }
         PermissionAction::Allow => None,
         PermissionAction::Ask => Some(format!(
-            "`{name}`: permission is `ask` (permissions.tools.{name}) and \
+            "`{name}`: permission is `ask` ({rule}) and \
              `kage mcp serve` cannot prompt; denied"
         )),
-        PermissionAction::Deny => Some(format!(
-            "`{name}`: permission denied by permissions.tools.{name}"
-        )),
+        PermissionAction::Deny => Some(format!("`{name}`: permission denied by {rule}")),
     }
 }
 

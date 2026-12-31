@@ -24,7 +24,7 @@ use kage_acp::acp::{
 use kage_acp::agent::{PromptContext, send_update};
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, AgentNode, AgentState, AgentTree, Command, CommandKind, Envelope,
-    Event, HostEvent, NoticeLevel, RequestId, RunOutcome, SwarmMember, Usage,
+    Event, HostEvent, NoticeLevel, PermissionGrant, RequestId, RunOutcome, SwarmMember, Usage,
 };
 use kage_core::sync::lock;
 use kage_core::{LoopError, LoopEvent, MessageId, SessionId, ToolCallId};
@@ -32,8 +32,8 @@ use kage_jsonrpc::RpcError;
 
 use super::CliAcpAgent;
 use super::bridge::{
-    Attempt, HeldUpdates, ask_kind, permission_call, question_input, spawn_ask, to_update,
-    tool_kind, tool_title, top_agent,
+    Attempt, HeldUpdates, approval_meta, ask_kind, permission_call, question_input, spawn_ask,
+    to_update, tool_kind, tool_title, top_agent,
 };
 use super::options::{Settings, Shown, config_options};
 use crate::engine::Commander;
@@ -131,6 +131,7 @@ pub(super) struct OpenAsk {
     pub(super) tool_call_id: Option<ToolCallId>,
     pub(super) tool: String,
     pub(super) input: serde_json::Value,
+    pub(super) grant: PermissionGrant,
 }
 
 /// What a bridge seeded at attach applies before its next envelope.
@@ -403,6 +404,15 @@ impl Live {
             } => {
                 self.flight(session).tool(id, name, input_partial);
             }
+            LoopEvent::ToolCallEdited { id, input } => {
+                if let Some(tool) = self
+                    .flight
+                    .get_mut(&session)
+                    .and_then(|flight| flight.tools.iter_mut().find(|tool| &tool.id == id))
+                {
+                    tool.input = input.clone();
+                }
+            }
             LoopEvent::ToolExecutionStart { id } => {
                 if let Some(tool) = self
                     .flight
@@ -448,6 +458,7 @@ impl Live {
                 tool_call_id,
                 tool,
                 input,
+                grant,
                 ..
             } => OpenAsk {
                 session,
@@ -455,6 +466,7 @@ impl Live {
                 tool_call_id: tool_call_id.clone(),
                 tool: tool.clone(),
                 input: input.clone(),
+                grant: grant.clone(),
             },
             HostEvent::QuestionAsked {
                 request_id,
@@ -466,6 +478,7 @@ impl Live {
                 tool_call_id: tool_call_id.clone(),
                 tool: ASK_USER_QUESTION_TOOL.to_owned(),
                 input: question_input(questions),
+                grant: PermissionGrant::Tool,
             },
             _ => return,
         };
@@ -1211,11 +1224,11 @@ impl CliAcpAgent {
             let ask = &seed.ask;
             let (tool_call, client_id) = match &seed.top {
                 None => (
-                    permission_call(ask.tool_call_id.as_ref(), &ask.tool, &ask.input),
+                    permission_call(ask.tool_call_id.as_ref(), &ask.tool, &ask.input, &ask.grant),
                     client.to_owned(),
                 ),
                 Some(_) if subagents => (
-                    permission_call(ask.tool_call_id.as_ref(), &ask.tool, &ask.input),
+                    permission_call(ask.tool_call_id.as_ref(), &ask.tool, &ask.input, &ask.grant),
                     ask.session.to_string(),
                 ),
                 Some((call_id, agent)) => (
@@ -1224,6 +1237,7 @@ impl CliAcpAgent {
                         title: Some(format!("{agent}: {}", tool_title(&ask.tool))),
                         kind: Some(tool_kind(&ask.tool)),
                         raw_input: Some(ask.input.clone()),
+                        meta: Some(approval_meta(&ask.tool, &ask.grant)),
                         ..ToolCallUpdate::default()
                     },
                     client.to_owned(),
@@ -1355,6 +1369,7 @@ mod tests {
                 tool_call_id: Some(ToolCallId("call_tool".into())),
                 tool: "shell".into(),
                 input: serde_json::json!({}),
+                grant: PermissionGrant::Tool,
             },
         );
         live.observe(&Envelope {

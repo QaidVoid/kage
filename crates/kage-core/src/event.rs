@@ -295,6 +295,42 @@ pub enum LoopError {
 /// call as interrupted rather than failed.
 pub const TOOL_CANCELLED_TEXT: &str = "tool call cancelled before completion";
 
+const EDITED_LEAD: &str = "The user changed this call before it ran, from ";
+const EDITED_INTO: &str = " to ";
+
+/// The first line of the result of a call the user changed from `before`
+/// to `after`, so the model and the transcript know both.
+#[must_use]
+pub fn edited_note(before: &serde_json::Value, after: &serde_json::Value) -> String {
+    format!("{EDITED_LEAD}{before}{EDITED_INTO}{after}\n")
+}
+
+/// The inputs before and after the user's change and the output itself,
+/// from a result `text` that starts with an [`edited_note`].
+#[must_use]
+pub fn split_edited(text: &str) -> Option<(serde_json::Value, serde_json::Value, &str)> {
+    let (note, output) = text.strip_prefix(EDITED_LEAD)?.split_once('\n')?;
+    let mut before = serde_json::Deserializer::from_str(note).into_iter();
+    let first = before.next()?.ok()?;
+    let after = note[before.byte_offset()..].strip_prefix(EDITED_INTO)?;
+    Some((first, serde_json::from_str(after).ok()?, output))
+}
+
+const DENIED_WITH: &str = "denied by user. They said: ";
+
+/// The reason a call was refused with when the user said `message`.
+#[must_use]
+pub fn denied_with(message: &str) -> String {
+    format!("{DENIED_WITH}{message}")
+}
+
+/// What the user said when they refused a call, from its result `text`.
+#[must_use]
+pub fn denial_message(text: &str) -> Option<&str> {
+    let (lead, message) = text.split_once(DENIED_WITH)?;
+    (lead.starts_with('`') && !lead.contains('\n')).then_some(message)
+}
+
 /// Body of the `agent` tool result for an agent that ended without a
 /// reply. Hosts match it to say the agent was stopped before replying.
 pub const AGENT_NO_REPLY_TEXT: &str = "(the agent produced no reply)";
@@ -365,6 +401,15 @@ pub enum LoopEvent {
         /// Arguments parsed so far. An empty object until the first
         /// fragment forms valid JSON.
         input_partial: serde_json::Value,
+    },
+    /// The user changed the call before approving it. Comes before its
+    /// [`LoopEvent::ToolExecutionStart`]. The history keeps the input the
+    /// model sent, and the result names both, see [`edited_note`]. Live.
+    ToolCallEdited {
+        /// Correlation id matching the prior [`LoopEvent::ToolCallStart`].
+        id: ToolCallId,
+        /// The input the tool runs with.
+        input: serde_json::Value,
     },
     /// A tool call passed `before_tool_call`, including any approval,
     /// and its tool begins executing now. Not emitted for a call the
@@ -498,6 +543,18 @@ pub enum LoopEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edited_note_gives_back_both_inputs_and_the_output() {
+        let before = serde_json::json!({"command": "echo \" to {}\"\nls"});
+        let after = serde_json::json!({"command": "ls -la"});
+        let text = format!("{}stdout:\na\nexit: 0", edited_note(&before, &after));
+        assert_eq!(
+            split_edited(&text),
+            Some((before, after, "stdout:\na\nexit: 0"))
+        );
+        assert_eq!(split_edited("stdout:\na\nexit: 0"), None);
+    }
 
     #[test]
     fn token_usage_default_is_zero() {

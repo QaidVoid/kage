@@ -283,11 +283,14 @@ fn approval_feedback_paste_keeps_the_draft() {
     assert!(app.drain_engine_events());
     let ready = Instant::now() + crate::overlay::approval::TYPE_AHEAD_GUARD;
     app.approval_key_at(key('t'), ready);
-    assert!(app.approval_panel.as_ref().unwrap().in_feedback());
+    assert!(app.approval_panel.as_ref().unwrap().in_field());
     app.handle_paste("use a read-only command instead");
     app.approval_key_at(code(KeyCode::Enter), ready);
     let feedback = rx.try_iter().find_map(|request| match request {
-        RunRequest::Submit { text, .. } => Some(text),
+        RunRequest::ResolvePermission {
+            decision: PermissionDecision::DenyWith(text),
+            ..
+        } => Some(text),
         _ => None,
     });
     assert_eq!(feedback.as_deref(), Some("use a read-only command instead"));

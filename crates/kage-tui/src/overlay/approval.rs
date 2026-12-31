@@ -3,9 +3,9 @@
 //! Shown in place of the input box while a tool call waits for the
 //! user's decision. The title names the action, the summary shows what
 //! the call does (a command, a diff, a file head, or its arguments),
-//! and five options with a key each answer it. The last one turns the panel into
-//! a one-line field whose text goes to the model with the denial. A
-//! request from an agent carries the agent's name and task in the title
+//! and options with a key each answer it. Three of them open a field
+//! first: the command to run instead, the command rules to save, and what
+//! the model reads with the denial. A request from an agent carries the agent's name and task in the title
 //! and its name in the last option, since the text goes to that agent.
 //!
 //! An `exit_plan` call is plan mode's review instead: approve and
@@ -22,6 +22,7 @@
 
 use std::time::{Duration, Instant};
 
+use kage_core::permissions::commands;
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision, PermissionGrant,
 };
@@ -32,11 +33,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 use serde_json::Value;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use super::question::{QuestionFlow, Questions, Step};
-use crate::cmdline::{CommandLine, CommandLineEvent};
-use crate::cmdparse::EmptyResolver;
+use crate::input::{InputAction, InputState};
 use crate::theme::Theme;
 use crate::view::diff::{DiffLook, SPLIT_WIDTH, edit_rows};
 use crate::view::frame::{
@@ -56,9 +56,8 @@ const DIFF_LINES: usize = 10;
 /// Lines the page keys move an opened diff by.
 const DIFF_STEP: usize = 10;
 const WRITE_LINES: usize = 6;
-const OPTIONS: usize = 5;
-const NO: usize = 3;
-const TELL: usize = 4;
+/// Rows an open field shows at most.
+const FIELD_LINES: usize = 6;
 const PLAN_OPTIONS: usize = 3;
 const PLAN_REVISE: usize = 1;
 const PLAN_REJECT: usize = 2;
@@ -68,6 +67,41 @@ const MIN_TASK_WIDTH: usize = 8;
 /// Cells a description needs beside its label.
 const MIN_DESCRIPTION: usize = 10;
 
+/// One answer to a request that is not a plan or a question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    Yes,
+    Session,
+    Always,
+    Edit,
+    No,
+    Tell,
+}
+
+impl Choice {
+    fn key(self) -> char {
+        match self {
+            Self::Yes => 'y',
+            Self::Session => 's',
+            Self::Always => 'a',
+            Self::Edit => 'e',
+            Self::No => 'n',
+            Self::Tell => 't',
+        }
+    }
+}
+
+/// What the text of an open field is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    /// The reason of a denial, a change to the plan, or an own answer.
+    Words,
+    /// The command to run instead.
+    Command,
+    /// The command rules to save.
+    Rules,
+}
+
 /// What a key did to the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApprovalOutcome {
@@ -75,7 +109,7 @@ pub enum ApprovalOutcome {
     Stay,
     /// Answer the request with this decision.
     Decide(PermissionDecision),
-    /// Deny the request, then send this text to the model.
+    /// Keep planning, and send this text to the model.
     Feedback(String),
     /// Deny the plan under review and turn plan mode off.
     RejectPlan,
@@ -95,10 +129,12 @@ pub struct ApprovalPanel {
     /// asks.
     agent: Option<(String, String)>,
     selected: usize,
-    feedback: Option<CommandLine>,
-    /// The feedback field closed with `Esc`, restored when the last
-    /// option opens it again.
-    parked: Option<CommandLine>,
+    field: Option<(Field, InputState)>,
+    /// Fields closed with `Esc`, restored when their option opens them
+    /// again.
+    parked: Vec<(Field, InputState)>,
+    /// Why the text of the open field was not taken.
+    error: Option<String>,
     opened_at: Instant,
     /// The change an `edit` call makes.
     diff: Option<EditDiff>,
@@ -141,8 +177,9 @@ impl ApprovalPanel {
             question: tool_view::question(tool, input),
             agent: agent.map(|(name, task)| (name.to_owned(), task.to_owned())),
             selected: 0,
-            feedback: None,
-            parked: None,
+            field: None,
+            parked: Vec::new(),
+            error: None,
             opened_at,
             diff: (tool == "edit").then(|| EditDiff::from_input(input)),
             diff_top: None,
@@ -205,17 +242,123 @@ impl ApprovalPanel {
         format!("{name}: {task}{SEP}{}", self.question)
     }
 
-    /// Whether the feedback field is open.
+    /// Whether a field is open.
     #[must_use]
-    pub fn in_feedback(&self) -> bool {
-        self.feedback.is_some()
+    pub fn in_field(&self) -> bool {
+        self.field.is_some()
+    }
+
+    /// The answers on offer, in the order they show.
+    fn choices(&self) -> Vec<Choice> {
+        let mut choices = vec![Choice::Yes, Choice::Session];
+        if self.grant != PermissionGrant::Unsaved {
+            choices.push(Choice::Always);
+        }
+        choices.extend([Choice::No, Choice::Tell]);
+        if self.tool == "shell" {
+            choices.push(Choice::Edit);
+        }
+        choices
+    }
+
+    /// Open the field for `what`, with the text it was left with, else
+    /// `text`.
+    fn open_field(&mut self, what: Field, text: &str) -> ApprovalOutcome {
+        self.error = None;
+        let left = self.parked.iter().position(|(field, _)| *field == what);
+        self.field = Some(if let Some(at) = left {
+            self.parked.swap_remove(at)
+        } else {
+            let mut input = InputState::new();
+            input.set_modeless(true);
+            input.insert_text(text);
+            (what, input)
+        });
+        ApprovalOutcome::Stay
+    }
+
+    /// Handle `key` in the open field.
+    fn field_key(&mut self, key: KeyEvent) -> ApprovalOutcome {
+        let Some((what, input)) = self.field.as_mut() else {
+            return ApprovalOutcome::Stay;
+        };
+        let what = *what;
+        self.error = None;
+        match key.code {
+            KeyCode::Esc => {
+                self.parked.extend(self.field.take());
+                return ApprovalOutcome::Stay;
+            }
+            KeyCode::Char(c @ ('!' | '?')) if input.text().is_empty() => {
+                input.insert_text(&c.to_string());
+                return ApprovalOutcome::Stay;
+            }
+            _ => {}
+        }
+        let typed = input.text().to_owned();
+        let sent = input
+            .handle_key(key)
+            .into_iter()
+            .find_map(|action| match action {
+                InputAction::Submit(text) => Some(text.trim().to_owned()),
+                _ => None,
+            });
+        let Some(text) = sent else {
+            return ApprovalOutcome::Stay;
+        };
+        let outcome = self.field_sent(what, text);
+        if outcome == ApprovalOutcome::Stay
+            && let Some((_, input)) = self.field.as_mut()
+            && input.text().is_empty()
+        {
+            input.insert_text(&typed);
+        }
+        outcome
+    }
+
+    /// Use the `text` of the field for `what`. The field stays open when
+    /// it cannot be used.
+    fn field_sent(&mut self, what: Field, text: String) -> ApprovalOutcome {
+        if text.is_empty() {
+            return ApprovalOutcome::Stay;
+        }
+        if let Some(flow) = self.flow.as_mut() {
+            let step = flow.own_words(&text);
+            if step != Step::Stay {
+                self.field = None;
+            }
+            return self.step(step);
+        }
+        ApprovalOutcome::Decide(match what {
+            Field::Words if self.is_plan() => return ApprovalOutcome::Feedback(text),
+            Field::Words => PermissionDecision::DenyWith(text),
+            Field::Command => {
+                let same = self.input["command"].as_str().map(str::trim) == Some(text.as_str());
+                if same {
+                    PermissionDecision::AllowOnce
+                } else {
+                    PermissionDecision::AllowEdited(text)
+                }
+            }
+            Field::Rules => match commands::parse_allowed(&text) {
+                Ok(rules) => PermissionDecision::AllowCommands(rules),
+                Err(why) => {
+                    self.error = Some(why);
+                    return ApprovalOutcome::Stay;
+                }
+            },
+        })
     }
 
     /// The footer hint for the panel's keys.
     #[must_use]
     pub fn hint(&self) -> String {
-        let parts: &[&str] = if self.in_feedback() {
-            &["enter to send", "esc to go back"]
+        let parts: &[&str] = if let Some((what, _)) = &self.field {
+            match what {
+                Field::Words => &["enter to send", "esc to go back"],
+                Field::Command => &["enter to run it", "esc to go back"],
+                Field::Rules => &["enter to save and run", "esc to go back"],
+            }
         } else if let Some(flow) = &self.flow {
             &[flow.hint()]
         } else if self.is_plan() {
@@ -264,24 +407,8 @@ impl ApprovalPanel {
         {
             return ApprovalOutcome::Stay;
         }
-        if let Some(field) = self.feedback.as_mut() {
-            if key.code == KeyCode::Esc {
-                self.parked = self.feedback.take();
-                return ApprovalOutcome::Stay;
-            }
-            return match field.handle_key(key, &[], &EmptyResolver) {
-                CommandLineEvent::Submit(text) => match self.flow.as_mut() {
-                    Some(flow) => {
-                        let step = flow.own_words(&text);
-                        if step != Step::Stay {
-                            self.feedback = None;
-                        }
-                        self.step(step)
-                    }
-                    None => ApprovalOutcome::Feedback(text),
-                },
-                CommandLineEvent::Pending | CommandLineEvent::Cancelled => ApprovalOutcome::Stay,
-            };
+        if self.field.is_some() {
+            return self.field_key(key);
         }
         if self.diff_key(key) || key.modifiers.contains(KeyModifiers::CONTROL) {
             return ApprovalOutcome::Stay;
@@ -293,37 +420,51 @@ impl ApprovalPanel {
         if self.is_plan() {
             return self.plan_key(key.code);
         }
-        let choice = match key.code {
-            KeyCode::Esc => NO,
+        let choices = self.choices();
+        let last = choices.len() - 1;
+        let at = match key.code {
+            KeyCode::Esc => return ApprovalOutcome::Decide(PermissionDecision::Deny),
             KeyCode::Up => {
-                self.selected = (self.selected + OPTIONS - 1) % OPTIONS;
+                self.selected = self.selected.checked_sub(1).unwrap_or(last);
                 return ApprovalOutcome::Stay;
             }
             KeyCode::Down => {
-                self.selected = (self.selected + 1) % OPTIONS;
+                self.selected = if self.selected == last {
+                    0
+                } else {
+                    self.selected + 1
+                };
                 return ApprovalOutcome::Stay;
             }
-            KeyCode::Enter => self.selected,
-            KeyCode::Char(c) => match c.to_ascii_lowercase() {
-                '1' | 'y' => 0,
-                '2' | 's' => 1,
-                '3' | 'a' => 2,
-                '4' | 'n' => NO,
-                '5' | 't' => TELL,
-                _ => return ApprovalOutcome::Stay,
+            KeyCode::Enter => Some(self.selected),
+            KeyCode::Char(c) => match c.to_digit(10) {
+                Some(digit) => usize::try_from(digit).ok().and_then(|n| n.checked_sub(1)),
+                None => choices
+                    .iter()
+                    .position(|choice| choice.key() == c.to_ascii_lowercase()),
             },
-            _ => return ApprovalOutcome::Stay,
+            _ => None,
         };
-        self.selected = choice;
+        let Some((at, choice)) = at.and_then(|at| Some((at, *choices.get(at)?))) else {
+            return ApprovalOutcome::Stay;
+        };
+        self.selected = at;
         match choice {
-            0 => ApprovalOutcome::Decide(PermissionDecision::AllowOnce),
-            1 => ApprovalOutcome::Decide(PermissionDecision::AllowSession),
-            2 => ApprovalOutcome::Decide(PermissionDecision::AllowAlways),
-            TELL => {
-                self.feedback = Some(self.parked.take().unwrap_or_default());
-                ApprovalOutcome::Stay
+            Choice::Yes => ApprovalOutcome::Decide(PermissionDecision::AllowOnce),
+            Choice::Session => ApprovalOutcome::Decide(PermissionDecision::AllowSession),
+            Choice::Always => match &self.grant {
+                PermissionGrant::Commands(rules) => {
+                    let rules = commands::joined(rules);
+                    self.open_field(Field::Rules, &rules)
+                }
+                _ => ApprovalOutcome::Decide(PermissionDecision::AllowAlways),
+            },
+            Choice::Edit => {
+                let command = self.input["command"].as_str().unwrap_or("").to_owned();
+                self.open_field(Field::Command, &command)
             }
-            _ => ApprovalOutcome::Decide(PermissionDecision::Deny),
+            Choice::No => ApprovalOutcome::Decide(PermissionDecision::Deny),
+            Choice::Tell => self.open_field(Field::Words, ""),
         }
     }
 
@@ -331,10 +472,7 @@ impl ApprovalPanel {
     fn step(&mut self, step: Step) -> ApprovalOutcome {
         match step {
             Step::Stay | Step::NextQuestion => ApprovalOutcome::Stay,
-            Step::OwnWords => {
-                self.feedback = Some(CommandLine::default());
-                ApprovalOutcome::Stay
-            }
+            Step::OwnWords => self.open_field(Field::Words, ""),
             Step::Done(answers) => ApprovalOutcome::Answer(Some(answers)),
             Step::Decline => ApprovalOutcome::Answer(None),
         }
@@ -365,18 +503,15 @@ impl ApprovalPanel {
         self.selected = choice;
         match choice {
             0 => ApprovalOutcome::Decide(PermissionDecision::AllowOnce),
-            PLAN_REVISE => {
-                self.feedback = Some(self.parked.take().unwrap_or_default());
-                ApprovalOutcome::Stay
-            }
+            PLAN_REVISE => self.open_field(Field::Words, ""),
             _ => ApprovalOutcome::RejectPlan,
         }
     }
 
-    /// Insert pasted text into the feedback field, when it is open.
+    /// Insert pasted text into the open field, if any.
     pub fn paste(&mut self, text: &str) {
-        if let Some(field) = self.feedback.as_mut() {
-            field.paste_str(text, &[], &EmptyResolver);
+        if let Some((_, input)) = self.field.as_mut() {
+            input.insert_text(text);
         }
     }
 
@@ -423,7 +558,7 @@ impl ApprovalPanel {
         }
         lines.splice(0..0, summary.into_iter().take(room));
         lines.truncate(usize::from(inner.height));
-        let field_row = u16::try_from(lines.len().saturating_sub(1)).unwrap_or(u16::MAX);
+        let end = lines.len();
 
         let buf = frame.buffer_mut();
         panel.clear(buf);
@@ -434,11 +569,12 @@ impl ApprovalPanel {
         let title = panel.title(&title, color);
         panel.paint_frame(buf, title, count.as_slice(), color);
 
-        if let Some(field) = &self.feedback {
-            let (_, cursor) = field_view(field, inner.width);
-            let x = inner.x + INDENT_WIDTH + u16::try_from(cursor).unwrap_or(u16::MAX);
-            if x < inner.right() && field_row < inner.height {
-                frame.set_cursor_position((x, inner.y + field_row));
+        if let Some((_, input)) = &self.field {
+            let (rows, (row, column)) = field_rows(input, inner.width);
+            let y = u16::try_from(end - rows.len().min(end) + row).unwrap_or(u16::MAX);
+            let x = inner.x + INDENT_WIDTH + u16::try_from(column).unwrap_or(u16::MAX);
+            if x < inner.right() && y < inner.height {
+                frame.set_cursor_position((x, inner.y + y));
             }
         }
     }
@@ -554,115 +690,125 @@ impl ApprovalPanel {
         } else {
             Vec::new()
         };
-        if let Some(field) = &self.feedback
-            && self.flow.is_some()
-        {
-            let help = "Answer in your own words. Press enter to send it, or esc to go back.";
-            let muted = theme.group_style("KageMuted");
-            lines.push(Line::styled(format!("{INDENT}{help}"), muted));
-            let (visible, _) = field_view(field, width);
-            lines.push(Line::from(vec![
-                Span::styled(POINTER, approval),
-                Span::styled(visible, text),
-            ]));
+        if let Some((what, input)) = &self.field {
+            let (help, style) = match &self.error {
+                Some(error) => (error.clone(), Style::default().fg(theme.tool_error_fg)),
+                None => (self.field_help(*what), theme.group_style("KageMuted")),
+            };
+            let wrap = width.saturating_sub(INDENT_WIDTH);
+            lines.extend(
+                crate::view::wrap_input_rows(&help, wrap)
+                    .into_iter()
+                    .map(|(s, e)| Line::styled(format!("{INDENT}{}", &help[s..e]), style)),
+            );
+            let (rows, _) = field_rows(input, width);
+            lines.extend(rows.into_iter().enumerate().map(|(i, row)| {
+                let lead = if i == 0 { POINTER } else { INDENT };
+                Line::from(vec![Span::styled(lead, approval), Span::styled(row, text)])
+            }));
             return lines;
         }
         if let Some(flow) = &self.flow {
             lines.extend(flow.rows_lines(width));
             return lines;
         }
-        if let Some(field) = &self.feedback {
-            let what = if self.tool == "shell" {
-                "command"
-            } else {
-                "call"
-            };
-            let help = if self.is_plan() {
-                format!(
-                    "Tell {} what to change in the plan. Press enter to send it, or esc to go back.",
-                    self.asker()
-                )
-            } else {
-                format!(
-                    "Tell {} what to do instead. Press enter to send it and deny the {what}, or esc to go back.",
-                    self.asker()
-                )
-            };
-            let muted = theme.group_style("KageMuted");
-            let wrap = width.saturating_sub(INDENT_WIDTH);
-            lines.extend(
-                crate::view::wrap_input_rows(&help, wrap)
-                    .into_iter()
-                    .map(|(s, e)| Line::styled(format!("{INDENT}{}", &help[s..e]), muted)),
-            );
-            let (visible, _) = field_view(field, width);
-            lines.push(Line::from(vec![
-                Span::styled(POINTER, approval),
-                Span::styled(visible, text),
-            ]));
-            return lines;
-        }
-        let tool = &self.tool;
-        let (session_label, always_label) = match &self.grant {
-            PermissionGrant::Server(server) => (
-                format!("Yes, and allow all {server} tools for the rest of this session"),
-                format!("Yes, and always allow all {server} tools"),
-            ),
-            PermissionGrant::Tool => (
-                format!("Yes, and allow {tool} for the rest of this session"),
-                format!("Yes, and always allow {tool}"),
-            ),
-        };
-        let labels = if self.is_plan() {
+        let options: Vec<(char, String)> = if self.is_plan() {
             vec![
-                "Yes, approve and build it".to_owned(),
-                format!("No, tell {} what to change", self.asker()),
-                "No, and leave plan mode".to_owned(),
+                ('y', "Yes, approve and build it".to_owned()),
+                ('r', format!("No, tell {} what to change", self.asker())),
+                ('n', "No, and leave plan mode".to_owned()),
             ]
         } else {
-            vec![
-                "Yes".to_owned(),
-                session_label,
-                always_label,
-                "No".to_owned(),
-                format!("No, and tell {} what to do instead", self.asker()),
-            ]
+            self.choices()
+                .into_iter()
+                .map(|choice| (choice.key(), self.label(choice)))
+                .collect()
         };
-        let keys = if self.is_plan() { "yrn" } else { "ysant" };
-        lines.extend(
-            keys.chars()
-                .zip(labels)
-                .enumerate()
-                .map(|(idx, (key, label))| {
-                    let note = if key == 'a' {
-                        "saved for later sessions"
-                    } else {
-                        ""
-                    };
-                    option_line(&key.to_string(), &label, note, idx == self.selected, width)
-                }),
-        );
+        lines.extend(options.into_iter().enumerate().map(|(idx, (key, label))| {
+            let note = if key == 'a' {
+                "saved for later sessions"
+            } else {
+                ""
+            };
+            option_line(&key.to_string(), &label, note, idx == self.selected, width)
+        }));
         lines
+    }
+
+    /// What `choice` does, as its row says it.
+    fn label(&self, choice: Choice) -> String {
+        let scope = match &self.grant {
+            PermissionGrant::Server(server) => format!("all {server} tools"),
+            _ => self.tool.clone(),
+        };
+        match choice {
+            Choice::Yes => "Yes".to_owned(),
+            Choice::Session => format!("Yes, and allow {scope} for the rest of this session"),
+            Choice::Always => match &self.grant {
+                PermissionGrant::Commands(rules) => {
+                    let rules: Vec<_> = rules.iter().map(|rule| format!("`{rule}`")).collect();
+                    format!("Yes, and always allow {}", rules.join(" and "))
+                }
+                _ => format!("Yes, and always allow {scope}"),
+            },
+            Choice::Edit => "Edit the command first".to_owned(),
+            Choice::No => "No".to_owned(),
+            Choice::Tell => format!("No, and tell {} what to do instead", self.asker()),
+        }
+    }
+
+    /// The line above the open field for `what`.
+    fn field_help(&self, what: Field) -> String {
+        let call = if self.tool == "shell" {
+            "command"
+        } else {
+            "call"
+        };
+        match what {
+            Field::Words if self.flow.is_some() => {
+                "Answer in your own words. Press enter to send it, or esc to go back.".to_owned()
+            }
+            Field::Words if self.is_plan() => format!(
+                "Tell {} what to change in the plan. Press enter to send it, or esc to go back.",
+                self.asker()
+            ),
+            Field::Words => format!(
+                "Tell {} what to do instead. Press enter to send it and deny the {call}, or esc to go back.",
+                self.asker()
+            ),
+            Field::Command => {
+                "Change the command. Press enter to run it, or esc to go back.".to_owned()
+            }
+            Field::Rules => {
+                "Commands that start with these words always run, whatever follows them. \
+                             Separate rules with a semicolon. Press enter to save and run, or esc \
+                             to go back."
+                    .to_owned()
+            }
+        }
     }
 }
 
-/// The part of the field's text that fits after the indent at `width`,
-/// scrolled so the cursor stays visible, and the cursor's column in it.
-fn field_view(field: &CommandLine, width: u16) -> (String, usize) {
-    let room = usize::from(width.saturating_sub(INDENT_WIDTH + 1)).max(1);
-    let text = field.text();
-    let before = text[..field.cursor()].width();
-    let mut skip = (before + 1).saturating_sub(room);
-    let mut start = 0;
-    for (idx, c) in text.char_indices() {
-        if skip == 0 {
-            break;
-        }
-        start = idx + c.len_utf8();
-        skip = skip.saturating_sub(UnicodeWidthChar::width(c).unwrap_or(0));
-    }
-    let visible = crate::view::truncate_to_width(&text[start..], room, "");
-    (visible, before - text[..start].width())
+/// The rows of the field's text at `width`, at most [`FIELD_LINES`] around
+/// the cursor, and the row and column of the cursor in them.
+fn field_rows(input: &InputState, width: u16) -> (Vec<String>, (usize, usize)) {
+    let text = input.text();
+    let room = width.saturating_sub(INDENT_WIDTH + 1).max(1);
+    let rows = crate::view::wrap_input_rows(text, room);
+    let cursor = input.cursor();
+    let row = rows
+        .iter()
+        .rposition(|(start, _)| *start <= cursor)
+        .unwrap_or(0);
+    let column = text[rows[row].0..cursor].width().min(usize::from(room));
+    let top = (row + 1).saturating_sub(FIELD_LINES);
+    let shown = rows
+        .iter()
+        .skip(top)
+        .take(FIELD_LINES)
+        .map(|(start, end)| text[*start..*end].to_owned())
+        .collect();
+    (shown, (row - top, column))
 }
 
 /// A note for the `more` lines that are not shown.
@@ -756,9 +902,10 @@ mod tests {
     }
 
     #[test]
-    fn shell_shows_the_command_and_five_options() {
+    fn shell_shows_the_command_and_its_options() {
         let at = Instant::now();
-        let panel = ApprovalPanel::new("shell", &json!({"command": "cargo test"}), None, at);
+        let panel = ApprovalPanel::new("shell", &json!({"command": "cargo test"}), None, at)
+            .with_grant(&PermissionGrant::Commands(vec!["cargo test".to_owned()]));
         let rows = rows(&panel, 80, 0);
         assert!(rows[0].contains("Run this command?"), "{rows:#?}");
         assert_eq!(rows[1], "  $ cargo test");
@@ -769,10 +916,11 @@ mod tests {
         );
         assert_eq!(
             rows[5],
-            "  a  Yes, and always allow shell  saved for later sessions"
+            "  a  Yes, and always allow `cargo test`  saved for later sessions"
         );
+        assert_eq!(rows[8], "  e  Edit the command first");
         assert_eq!(rows[7], "  t  No, and tell kage what to do instead");
-        assert!(rows[8].starts_with('\u{2570}'), "{rows:#?}");
+        assert!(rows[9].starts_with('\u{2570}'), "{rows:#?}");
         assert!(rows.iter().all(|r| !r.contains('{')), "{rows:#?}");
     }
 
@@ -962,12 +1110,12 @@ mod tests {
     fn yes_is_preselected_and_arrows_move() {
         let (mut panel, now) = opened();
         panel.handle_key_at(key(KeyCode::Up), now);
-        assert!(!panel.in_feedback());
+        assert!(!panel.in_field());
         assert_eq!(
             panel.handle_key_at(key(KeyCode::Enter), now),
             ApprovalOutcome::Stay
         );
-        assert!(panel.in_feedback());
+        assert!(panel.in_field());
 
         let (mut panel, now) = opened();
         panel.handle_key_at(key(KeyCode::Down), now);
@@ -987,7 +1135,7 @@ mod tests {
     fn feedback_field_sends_its_text() {
         let (mut panel, now) = opened();
         panel.handle_key_at(key(KeyCode::Char('t')), now);
-        assert!(panel.in_feedback());
+        assert!(panel.in_field());
         assert_eq!(
             panel.handle_key_at(key(KeyCode::Enter), now),
             ApprovalOutcome::Stay
@@ -1003,7 +1151,81 @@ mod tests {
         assert_eq!(rows[4], "\u{203a} use ls -a");
         assert_eq!(
             panel.handle_key_at(key(KeyCode::Enter), now),
-            ApprovalOutcome::Feedback("use ls -a".to_owned())
+            ApprovalOutcome::Decide(PermissionDecision::DenyWith("use ls -a".to_owned()))
+        );
+    }
+
+    fn type_text(panel: &mut ApprovalPanel, text: &str, now: Instant) {
+        for c in text.chars() {
+            panel.handle_key_at(key(KeyCode::Char(c)), now);
+        }
+    }
+
+    #[test]
+    fn an_edited_command_runs_and_an_unchanged_one_is_a_plain_yes() {
+        let (mut panel, now) = opened();
+        panel.handle_key_at(key(KeyCode::Char('e')), now);
+        assert_eq!(rows(&panel, 80, 0)[4], "\u{203a} ls");
+        assert_eq!(
+            panel.handle_key_at(key(KeyCode::Enter), now),
+            ApprovalOutcome::Decide(PermissionDecision::AllowOnce)
+        );
+
+        let (mut panel, now) = opened();
+        panel.handle_key_at(key(KeyCode::Char('e')), now);
+        type_text(&mut panel, " -a", now);
+        panel.handle_key_at(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT), now);
+        type_text(&mut panel, "pwd", now);
+        let shown = rows(&panel, 80, 0);
+        assert_eq!(&shown[4..6], ["\u{203a} ls -a", "  pwd"]);
+        assert_eq!(
+            panel.handle_key_at(key(KeyCode::Enter), now),
+            ApprovalOutcome::Decide(PermissionDecision::AllowEdited("ls -a\npwd".to_owned()))
+        );
+    }
+
+    #[test]
+    fn always_shows_the_rules_to_save_and_refuses_one_for_an_interpreter() {
+        let (panel, now) = opened();
+        let rules = vec!["cargo test".to_owned(), "tail -5".to_owned()];
+        let mut panel = panel.with_grant(&PermissionGrant::Commands(rules));
+        panel.handle_key_at(key(KeyCode::Char('a')), now);
+        let text = rows(&panel, 100, 0).join("\n");
+        assert!(
+            text.contains("always run, whatever follows them."),
+            "{text}"
+        );
+        assert!(text.contains("\u{203a} cargo test; tail -5"), "{text}");
+
+        type_text(&mut panel, "; sh -c", now);
+        assert_eq!(
+            panel.handle_key_at(key(KeyCode::Enter), now),
+            ApprovalOutcome::Stay
+        );
+        let text = rows(&panel, 100, 0).join("\n");
+        assert!(text.contains("`sh` runs whatever it is given"), "{text}");
+        assert!(text.contains("cargo test; tail -5; sh -c"), "{text}");
+
+        for _ in 0.."; tail -5; sh -c".len() {
+            panel.handle_key_at(key(KeyCode::Backspace), now);
+        }
+        assert_eq!(
+            panel.handle_key_at(key(KeyCode::Enter), now),
+            ApprovalOutcome::Decide(PermissionDecision::AllowCommands(vec![
+                "cargo test".to_owned()
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_call_no_rule_can_cover_is_not_offered_one() {
+        let (panel, now) = opened();
+        let mut panel = panel.with_grant(&PermissionGrant::Unsaved);
+        let text = rows(&panel, 100, 0).join("\n");
+        assert!(!text.contains("always allow"), "{text}");
+        assert_eq!(
+            panel.handle_key_at(key(KeyCode::Char('a')), now),
+            ApprovalOutcome::Stay
         );
     }
 
@@ -1022,7 +1244,7 @@ mod tests {
             panel.handle_key_at(key(KeyCode::Char('3')), now),
             ApprovalOutcome::Stay
         );
-        assert!(panel.in_feedback());
+        assert!(panel.in_field());
         for c in "in redis".chars() {
             panel.handle_key_at(key(KeyCode::Char(c)), now);
         }
@@ -1030,7 +1252,7 @@ mod tests {
             panel.handle_key_at(key(KeyCode::Enter), now),
             ApprovalOutcome::Stay
         );
-        assert!(!panel.in_feedback(), "the answer field closes on advance");
+        assert!(!panel.in_field(), "the answer field closes on advance");
         assert!(rows(&panel, 80, 0)[0].contains("Store (2 of 2)"));
         assert_eq!(
             panel.handle_key_at(key(KeyCode::Char('2')), now),
@@ -1050,7 +1272,7 @@ mod tests {
             panel.handle_key_at(key(KeyCode::Esc), now),
             ApprovalOutcome::Stay
         );
-        assert!(!panel.in_feedback());
+        assert!(!panel.in_field());
         assert!(
             rows(&panel, 80, 0)
                 .iter()
@@ -1060,7 +1282,7 @@ mod tests {
         panel.handle_key_at(key(KeyCode::Char('y')), now);
         assert_eq!(
             panel.handle_key_at(key(KeyCode::Enter), now),
-            ApprovalOutcome::Feedback("xy".to_owned())
+            ApprovalOutcome::Decide(PermissionDecision::DenyWith("xy".to_owned()))
         );
     }
 
@@ -1114,7 +1336,7 @@ mod tests {
         let at = Instant::now();
         let command = (0..6).map(|i| format!("s{i}")).collect::<Vec<_>>();
         let panel = ApprovalPanel::new("shell", &json!({"command": command.join("\n")}), None, at);
-        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 11)).unwrap();
         terminal
             .draw(|frame| panel.render(frame, frame.area(), 0))
             .unwrap();
@@ -1172,7 +1394,7 @@ mod tests {
         let (mut panel, now) = plan_panel();
         panel.handle_key_at(key(KeyCode::Down), now);
         panel.handle_key_at(key(KeyCode::Enter), now);
-        assert!(panel.in_feedback());
+        assert!(panel.in_field());
         let rows = rows(&panel, 100, 0);
         assert!(
             rows[3].starts_with("  Tell kage what to change in the plan."),

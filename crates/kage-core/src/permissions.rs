@@ -8,9 +8,14 @@
 //! line": the `command` string for shell-style tools, otherwise the
 //! compact JSON encoding of the whole input.
 //!
+//! A `permissions.commands` entry judges the commands a `shell` call runs
+//! by their first words, see [`commands`].
+//!
 //! MCP tools (`<server>__<tool>`) without a verdict from a
 //! `permissions.tools.<name>` entry take that of `permissions.mcp`. A
 //! call no rule covers is up to the session's [`PermissionMode`].
+
+pub mod commands;
 
 use std::collections::BTreeMap;
 
@@ -265,6 +270,10 @@ pub struct PermissionsConfig {
     /// the wildcard. Servers matching neither are up to the mode.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp: BTreeMap<String, PermissionAction>,
+    /// Action for shell commands by their first words, such as
+    /// `cargo test`. See [`commands`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub commands: BTreeMap<String, PermissionAction>,
     /// Directories outside the working directory that `write` and
     /// `edit` change without asking, as absolute or `~` paths. Secret
     /// files inside them stay refused like anywhere else.
@@ -304,8 +313,9 @@ impl PermissionsConfig {
 
     /// Reject structurally broken configuration so `kage` refuses to
     /// start on rules it would silently misapply: empty tool names
-    /// and server names, empty or uncompilable glob patterns, and extra
-    /// directories that are not absolute or `~` paths.
+    /// and server names, empty or uncompilable glob patterns, command
+    /// rules that [`commands::check`] refuses, and extra directories that
+    /// are not absolute or `~` paths.
     ///
     /// # Errors
     ///
@@ -323,6 +333,10 @@ impl PermissionsConfig {
                 "permissions.mcp keys must be non-empty server names".to_owned(),
             ));
         }
+        for (rule, action) in &self.commands {
+            commands::check(rule, *action)
+                .map_err(|why| config_error(format!("permissions.commands: {why}")))?;
+        }
         for (tool, rules) in &self.tools {
             if tool.is_empty() {
                 return Err(config_error(
@@ -339,18 +353,37 @@ impl PermissionsConfig {
 
     /// Evaluate the rules for `tool` against `subject` (see the
     /// module docs for extraction). `deny` wins over `allow`, and
-    /// `default` applies when neither list matches. `None` when no rule
-    /// covers the call, which leaves it to the permission mode.
+    /// `default` applies when neither list matches. A `shell` subject is
+    /// also judged by the command rules, which come after `deny`: one
+    /// that denies or asks wins over `allow`, and one that allows wins
+    /// over `default`. `None` when no rule covers the call, which leaves
+    /// it to the permission mode.
     #[must_use]
     pub fn check(&self, tool: &str, subject: &str) -> Option<PermissionAction> {
-        let rules = self.tools.get(tool)?;
-        if matches_any(&rules.deny, subject) {
+        let rules = self.tools.get(tool);
+        if rules.is_some_and(|rules| matches_any(&rules.deny, subject)) {
             return Some(PermissionAction::Deny);
         }
-        if matches_any(&rules.allow, subject) {
+        let by_command = self.command_action(tool, subject);
+        if matches!(
+            by_command,
+            Some(PermissionAction::Deny | PermissionAction::Ask)
+        ) {
+            return by_command;
+        }
+        if rules.is_some_and(|rules| matches_any(&rules.allow, subject)) {
             return Some(PermissionAction::Allow);
         }
-        rules.default
+        by_command.or_else(|| rules?.default)
+    }
+
+    /// What the command rules say about a call of `tool` on `subject`.
+    /// `None` for every tool but `shell`.
+    #[must_use]
+    pub fn command_action(&self, tool: &str, subject: &str) -> Option<PermissionAction> {
+        (tool == "shell")
+            .then(|| commands::verdict(&self.commands, subject))
+            .flatten()
     }
 
     /// Whether the user's own entry for `tool` writes out

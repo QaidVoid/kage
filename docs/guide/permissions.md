@@ -61,18 +61,25 @@ replacement when you use an old name.
 
 ## rules
 
-The `permissions` table says what happens to one tool or one MCP server,
-whatever the mode would do:
+The `permissions` table says what happens to a command, one tool or one
+MCP server, whatever the mode would do:
 
 ```stav
-permissions.tools.shell = {
+permissions.commands = {
+    # "allow", "ask" or "deny" for the shell commands that start with
+    # these words. see "rules for commands" below.
+    "cargo test" = "allow"
+    "git push" = "ask"
+}
+
+permissions.tools.write = {
     # what happens when neither the deny nor the allow list matches:
     # "allow", "ask" or "deny". without it, the mode decides.
     default = "ask"
     # glob patterns. a match runs the call without asking.
-    allow = ["git *", "cargo *"]
+    allow = ["*\"path\":\"docs/*"]
     # glob patterns. a match refuses the call outright.
-    deny = ["rm -rf *"]
+    deny = ["*\"path\":\"docs/reference/*"]
 }
 
 permissions.mcp = {
@@ -91,6 +98,32 @@ A `permissions` table in a project's `.kage/kage.config.stav` applies only
 once you trust the project (see
 [project config and trust](/guide/config#project-config-and-trust)).
 
+## rules for commands
+
+A rule in `permissions.commands` covers every `shell` command that starts
+with its words. `"cargo test"` covers `cargo test` and
+`cargo test -p app`, but not `cargo testing` or `cargo build`.
+
+kage splits a command line into the commands it runs, at `&&`, `||`, `;`,
+`|`, `&` and line breaks, and looks at each of them:
+
+- One denied command refuses the whole line, and one command that asks
+  makes the whole line ask.
+- The line runs without asking only when a rule allows every command in
+  it. With `"cargo test" = "allow"`, `cargo test && rm -rf dist` still
+  asks.
+- A line that does more than run its commands is never allowed by a rule.
+  That is a line with a substitution such as `$(...)`, a redirection to a
+  file, a variable set for one command, or anything else kage cannot read
+  for certain.
+
+`allow` is refused for programs that run whatever they are given, such as
+`sh`, `python`, `sudo`, `env`, `xargs` and `find`. kage does not start with
+such a rule. `ask` and `deny` work for every program.
+
+A `deny` rule guards against accidents. It is not a sandbox, since a script
+can run anything without naming it on the command line.
+
 ## how rules evaluate
 
 Tool names are literal: `shell`, `write`, `edit`, `web_fetch`,
@@ -102,6 +135,10 @@ When an entry exists, the `deny` patterns are checked first, then the
 patterns are tried in written order. When nothing matches and the entry
 has no `default`, the mode decides.
 
+For `shell`, the rules for commands are part of this order: `deny`
+patterns, commands that are denied, commands that ask, `allow` patterns,
+commands that are allowed, then `default`.
+
 Patterns match against the tool's command line: the `command` string
 for `shell`, or the compact JSON encoding of the whole input, with
 keys sorted, for every other tool. A `deny` pattern also matches the
@@ -109,6 +146,10 @@ keys sorted, for every other tool. A `deny` pattern also matches the
 tool that runs commands. An `allow` pattern never does, so a
 stray `command` field cannot hide what a tool really acts on. The
 globs are the standard `globset` syntax (`*`, `?`, `[...]`).
+
+An `allow` pattern for `shell` matches the whole command line as text, so
+`cargo *` also allows `cargo test; rm -rf dist`. Use `permissions.commands`
+to allow commands, since it looks at each of them.
 
 An entry with only a `deny` list leaves every other call to the mode, so
 you can block a few dangerous calls even in Bypass Permissions:
@@ -179,7 +220,7 @@ are part of your prompt, not tool calls.
 |---|---|
 | TUI | an approval panel replaces the input box. See [approving in the TUI](#approving-in-the-tui). |
 | print (`kage -p`) | the call is refused, since there is no one to ask. The error names the rule and the `--permission-mode` that would allow it. |
-| ACP (`kage rpc`) | the editor client is asked through `session/request_permission`, with the options allow, allow for this session, and reject. When the last client holding the session disconnects while a request is open, the request is denied, so the run goes on. |
+| ACP (`kage rpc`) | the editor client is asked through `session/request_permission`, with the options allow, allow for this session, always allow when a rule can be saved, and reject. When the last client holding the session disconnects while a request is open, the request is denied, so the run goes on. |
 | MCP server (`kage mcp serve`) | only rules apply here, not modes: a tool without a rule runs, and a call that would ask is refused. |
 
 `ask_user_question` never asks for approval, since the
@@ -188,7 +229,8 @@ config `deny` refuses it.
 
 Over ACP, "Allow for this session" works like the TUI's session
 scope below: the tool stops asking until the session closes, for the
-session and its agents, and nothing is written to disk. The editor's
+session and its agents, and nothing is written to disk. "Always allow"
+saves a rule as it does in the TUI. The editor's
 Mode selector sets the session's permission mode (see
 [zed](/editors/zed#config-options)).
 
@@ -198,18 +240,18 @@ The panel's title names the action, such as `Run this command?`,
 `Edit src/lib.rs?` or `Allow github.create_issue?`. Below it, a shell
 call shows its command, an edit shows its diff, a write shows the path
 and the first lines, and any other tool shows its arguments as
-`key value` rows. Five options follow, naming the tool, with `Yes`
-selected:
+`key value` rows. The options follow, with `Yes` selected:
 
 | Option | Keys | Effect |
 |---|---|---|
 | Yes | `y`, `1` | Run this call. The next call of the tool asks again. |
 | Yes, and allow `<tool>` for the rest of this session | `s`, `2` | Run this call and stop asking for this tool for the rest of the session. Nothing is written to disk. |
-| Yes, and always allow `<tool>` | `a`, `3` | Run this call, stop asking for this tool for the rest of the session, and save the rule described below. |
+| Yes, and always allow `<tool>` | `a`, `3` | Run this call, stop asking for this tool for the rest of the session, and save the rule described below. For a command, see [allowing a command for good](#allowing-a-command-for-good). |
 | No | `n`, `4`, `esc` | Refuse the call. The model sees `denied by user`. |
-| No, and tell kage what to do instead | `t`, `5` | Open a one-line field. `enter` refuses the call and sends your text to the model with the denial. `esc` goes back to the options. |
+| No, and tell kage what to do instead | `t`, `5` | Open a field. `enter` refuses the call, and the model reads your text as the reason. `esc` goes back to the options. |
+| Edit the command first | `e`, `6` | Only for `shell`. Open the command in a field. `enter` runs it as you changed it, and `esc` goes back to the options. |
 
-Each option shows its letter, the numbers 1 to 5 work as well, and
+Each option shows its letter, the numbers count the options shown, and
 `up`, `down` and `enter` pick an option too. Keys pressed in the first 400 ms
 after the panel opens are dropped, so typing meant for the prompt
 cannot answer it. When several calls wait, the panel shows `1 of 3`,
@@ -217,6 +259,28 @@ and the panels come one after another. `ctrl+c` interrupts the run,
 which refuses the call, and `ctrl+t` opens the agents list so you
 can look before you answer. The tool's row in the conversation reads
 `waiting` until you answer, then runs or reads `denied`.
+
+In the fields, `alt+enter` or `shift+enter` starts a new line.
+
+### editing a command
+
+A command you edit runs once, exactly as you wrote it, and no further
+question follows. Only a rule that denies the new command still refuses
+it. The model reads both what it asked for and what ran, and the
+conversation shows the command that ran with the original below it.
+
+### allowing a command for good
+
+For a command, the third option names the words it would allow, such as
+`Yes, and always allow` followed by `cargo test`. Picking it opens these
+rules in a field, where you can make them shorter or longer, with a
+semicolon between two rules. `enter` saves them in `permissions.commands`
+and runs the command. Other commands keep asking.
+
+The option is missing when no rule can allow the command, for example when
+it writes to a file with `>`, runs `python`, or matches a rule that asks.
+
+### what the other answers cover
 
 For an MCP tool the panel says so. When the server rule is what
 asked, the grants widen to the whole server: `s` allows every
@@ -229,14 +293,14 @@ noise an approval is meant to end. A resource call that names no
 server is not tied to a single server: its approval covers every MCP
 server, and option 3 saves `permissions.mcp."*" = "allow"`.
 
-Both allow scopes cover the tool (or server) by name, every call, for
-the rest of the session. `/new`, a session opened from the picker and a
+Apart from the rules for commands, both allow scopes cover the tool (or
+server) by name, every call, for the rest of the session. `/new`, a session opened from the picker and a
 clone start without them. They are checked before the mode, so an
 approved tool stops asking in Ask First too, and switching modes keeps
 them. They never lift a refusal: Plan mode and the tool's `deny`
-patterns in `permissions` still apply.
+patterns and denied commands in `permissions` still apply.
 
-"Always allow" also saves `permissions.tools.<name>.default = "allow"`
+For every tool but `shell`, "Always allow" also saves `permissions.tools.<name>.default = "allow"`
 in `~/.config/kage/kage.managed.stav`, the file kage keeps beside your
 own. After a restart the saved rule applies like any other, so the
 tool's `deny` patterns count again.
@@ -315,7 +379,8 @@ SSH private keys such as `id_ed25519` and their copies (but not the
 and `grep` leaves them out of its results.
 
 None of this is a sandbox: `shell`, MCP servers and external ACP
-agents reach the whole filesystem. Confine `shell` with `deny` rules.
+agents reach the whole filesystem. Guard `shell` with
+[rules for commands](#rules-for-commands).
 A [worktree agent](/guide/agents#worktree-agents) is the exception:
 its file tools stay inside its own checkout.
 
@@ -332,5 +397,6 @@ goes back to the mode it was in before.
 ## validation
 
 Broken configuration refuses to start: empty tool or server names,
-empty patterns, patterns that do not compile, or an unknown
+empty patterns, patterns that do not compile, a command rule that is not
+plain words or allows a program such as `sh`, or an unknown
 `permissions.mode` print an error and exit 1.

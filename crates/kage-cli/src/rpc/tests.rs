@@ -509,6 +509,9 @@ fn test_host_with_plugins(
                     deny: Vec::new(),
                 },
             );
+            rules
+                .commands
+                .insert("printf".into(), PermissionAction::Ask);
             let mut tools = builtin_registry();
             let mcp = mcp_manager(&mut tools, servers, mcp);
             let names = mcp.iter().flat_map(kage_mcp::McpManager::server_names);
@@ -2217,6 +2220,7 @@ fn allow_for_this_session_stops_the_next_identical_ask() {
         [
             ("allow", "allow_once"),
             ("allow_session", "allow_always"),
+            ("allow_always", "allow_always"),
             ("reject", "reject_once"),
         ]
     );
@@ -2241,6 +2245,55 @@ fn allow_for_this_session_stops_the_next_identical_ask() {
         })
         .collect();
     assert_eq!(results, [false, false]);
+}
+
+#[test]
+fn a_command_edited_in_the_approval_runs_and_the_model_reads_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = serde_json::json!({ "command": "printf one" });
+    let h = serve(
+        vec![
+            tool_turn("call_1", "shell", input.clone()),
+            tool_turn("call_2", "shell", input),
+            text_turn("done"),
+        ],
+        dir.path(),
+        dir.path(),
+    );
+    let prompt_end = prompt_async(&h.client, &h.session, "go");
+
+    let mut updates = Vec::new();
+    let (ask, params) = until_ask(&h.inbox, &mut updates);
+    let approval = &params["toolCall"]["_meta"]["kage"]["approval"];
+    assert_eq!(approval["editable"], true, "{params}");
+    let options = params["options"].as_array().unwrap();
+    assert!(
+        options.iter().all(|o| o["optionId"] != "allow_always"),
+        "a rule asks for this command, so no rule can allow it: {params}"
+    );
+    let answer = |option: &str, approval: serde_json::Value| {
+        serde_json::json!({
+            "outcome": {"outcome": "selected", "optionId": option},
+            "_meta": {"kage": {"approval": approval}},
+        })
+    };
+    let edited = answer("allow", serde_json::json!({ "command": "printf two" }));
+    h.client.respond(&ask, Ok(edited)).unwrap();
+    let (ask, _) = until_ask(&h.inbox, &mut updates);
+    let refused = answer("reject", serde_json::json!({ "message": "use echo" }));
+    h.client.respond(&ask, Ok(refused)).unwrap();
+    prompt_end.recv_timeout(WAIT).unwrap().unwrap();
+
+    let told = serde_json::to_string(&h.mock.requests().swap_remove(2).messages).unwrap();
+    for part in ["printf one", "printf two", "two", "They said: use echo"] {
+        assert!(told.contains(part), "{part} is missing from {told}");
+    }
+    assert!(
+        updates
+            .iter()
+            .any(|update| update["update"]["rawInput"]["command"] == "printf two"),
+        "the client must learn the command that ran"
+    );
 }
 
 #[test]
@@ -5475,6 +5528,7 @@ fn a_malformed_question_ask_shows_as_an_ordinary_permission() {
         Some(&ToolCallId::new("call_q")),
         "ask_user_question",
         &malformed,
+        &kage_core::protocol::PermissionGrant::Tool,
     );
     let kind = ask_kind("ask_user_question", &malformed, tool_call, None);
     let AskKind::Permission(update) = kind else {

@@ -882,6 +882,49 @@ fn tool_error_converts_to_error_output() {
 }
 
 #[test]
+fn a_call_the_host_edits_runs_as_edited_and_its_result_names_both() {
+    struct Editor;
+    impl Hooks for Editor {
+        fn before_tool_call(
+            &mut self,
+            _id: &kage_core::ToolCallId,
+            _name: &str,
+            input: &mut serde_json::Value,
+        ) -> Option<ToolOutput> {
+            input["message"] = "after".into();
+            None
+        }
+    }
+    let before = serde_json::json!({"message": "before"});
+    let after = serde_json::json!({"message": "after"});
+    let (tx, events) = std::sync::mpsc::channel();
+    let mut emit = |event| tx.send(event).unwrap();
+    for dispatch in [dispatch_tool_calls, dispatch_tool_calls_parallel] {
+        let results = dispatch(
+            vec![pending("echo", before.clone())],
+            &registry_with_echo(),
+            std::path::Path::new("/tmp"),
+            &CancelFlag::new(),
+            &ToolScope::default(),
+            &[],
+            MessageId::new(),
+            &mut Editor as &mut dyn Hooks,
+            &mut emit,
+        )
+        .results;
+        let Content::ToolResultBlock { output, .. } = &results[0].content[0] else {
+            panic!("expected a tool result")
+        };
+        let (was, ran, text) = kage_core::event::split_edited(output).unwrap();
+        assert_eq!((&was, &ran), (&before, &after));
+        assert!(text.contains("after"), "{text}");
+        assert!(events.try_iter().any(
+            |event| matches!(event, LoopEvent::ToolCallEdited { input, .. } if input == after)
+        ));
+    }
+}
+
+#[test]
 fn before_tool_call_can_short_circuit_execution() {
     struct Allowlist;
     impl Hooks for Allowlist {
@@ -889,7 +932,7 @@ fn before_tool_call_can_short_circuit_execution() {
             &mut self,
             _id: &kage_core::ToolCallId,
             name: &str,
-            _input: &serde_json::Value,
+            _input: &mut serde_json::Value,
         ) -> Option<ToolOutput> {
             if name == "err" {
                 Some(ToolOutput {
@@ -1096,7 +1139,7 @@ fn parallel_dispatch_honors_before_tool_call_short_circuit() {
             &mut self,
             _id: &kage_core::ToolCallId,
             _name: &str,
-            _input: &serde_json::Value,
+            _input: &mut serde_json::Value,
         ) -> Option<ToolOutput> {
             self.seen = self.seen.saturating_add(1);
             if self.seen == 2 {
@@ -1573,7 +1616,7 @@ impl Hooks for BlockErr {
         &mut self,
         _id: &kage_core::ToolCallId,
         name: &str,
-        _input: &serde_json::Value,
+        _input: &mut serde_json::Value,
     ) -> Option<ToolOutput> {
         (name == "err").then(|| ToolOutput {
             is_error: true,

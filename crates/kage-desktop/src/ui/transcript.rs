@@ -1124,10 +1124,8 @@ pub fn tool_card_subtitle(call: &ToolCallItem) -> String {
         if let Some(description) = input.get("description").and_then(Value::as_str) {
             return truncate(description, 80);
         }
-        if call.title == "shell"
-            && let Some(command) = input.get("command").and_then(Value::as_str)
-        {
-            return truncate(command, 80);
+        if call.title == "shell" && input.get("command").is_some() {
+            return truncate(&super::tool_output::shell_run(call).command, 80);
         }
     }
     let text = call.text();

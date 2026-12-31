@@ -28,6 +28,7 @@ permissions.tools.shell.allow = ["git *"]
 permissions.tools.shell.deny = ["rm *", "echo \"\#{x}\" \\ *"]
 permissions.mcp."*" = "deny"
 permissions.mcp.srv = "allow"
+permissions.commands."git push" = "ask"
 shell.program = "fish"
 shell.scrub_env = ["SECRET_*"]
 agents.max_depth = 3

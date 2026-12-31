@@ -1152,13 +1152,12 @@ impl App {
         let Some(approval) = self.pending_permission.take() else {
             return;
         };
+        let covers_more = matches!(
+            decision,
+            PermissionDecision::AllowSession | PermissionDecision::AllowAlways
+        );
         let mut answered = vec![(approval.clone(), decision)];
-        if !self.plan_mode()
-            && matches!(
-                decision,
-                PermissionDecision::AllowSession | PermissionDecision::AllowAlways
-            )
-        {
+        if covers_more && !self.plan_mode() {
             let (same, rest) = std::mem::take(&mut self.permission_queue)
                 .into_iter()
                 .partition(|a| a.tool == approval.tool && a.session == approval.session);
@@ -1169,26 +1168,24 @@ impl App {
             );
         }
         for (approval, decision) in answered {
+            let phase = if decision.allows() {
+                ToolPhase::Approved
+            } else {
+                ToolPhase::Denied
+            };
             let _ = self.send_request(RunRequest::ResolvePermission {
                 request_id: approval.request_id,
                 decision,
             });
             if let Some(id) = &approval.tool_call_id {
-                let phase = if decision == PermissionDecision::Deny {
-                    ToolPhase::Denied
-                } else {
-                    ToolPhase::Approved
-                };
                 lock(&self.buffer_of(approval.session)).set_tool_phase(id, phase);
             }
         }
         self.advance_approvals();
     }
 
-    /// Deny the request on screen, then send `text` as a prompt to the
-    /// session that asked, so it reads the denial and the instruction
-    /// together at the next turn boundary. The draft and its
-    /// attachments stay.
+    /// Keep planning, then send `text` as a prompt to the session that
+    /// presented the plan. The draft and its attachments stay.
     pub(crate) fn answer_with_feedback(&mut self, text: String) {
         let agent = self
             .pending_permission

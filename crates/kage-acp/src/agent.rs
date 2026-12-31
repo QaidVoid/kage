@@ -33,23 +33,23 @@ use crate::acp::{
 };
 
 use crate::acp::{
-    AuthSetRequest, CloseSessionRequest, CloseSessionResponse, ConfigGetRequest, ConfigGetResult,
-    ConfigSetRequest, ConfigTestRequest, ConfigTestResult, DirectoryRequest, DirectoryResult,
-    FoldersRequest, FoldersResult, FsRequest, FsResult, ImageSaveRequest, InitializeRequest,
-    InitializeResponse, KageMeta, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
-    LoadSessionResponse, Marks, MarksSetRequest, McpRestartRequest, MediaReadRequest,
-    MediaReadResponse, ModelsResponse, NewSessionRequest, NewSessionResponse, OptionSetRequest,
-    OptionsResponse, PermissionOption, PermissionOptionKind, PermissionOutcome, PlanReview,
-    PluginRemoveRequest, PromptRequest, PromptResponse, PromptWithdrawn, QuestionMeta,
+    ApprovalMeta, AuthSetRequest, CloseSessionRequest, CloseSessionResponse, ConfigGetRequest,
+    ConfigGetResult, ConfigSetRequest, ConfigTestRequest, ConfigTestResult, DirectoryRequest,
+    DirectoryResult, FoldersRequest, FoldersResult, FsRequest, FsResult, ImageSaveRequest,
+    InitializeRequest, InitializeResponse, KageMeta, ListSessionsRequest, ListSessionsResponse,
+    LoadSessionRequest, LoadSessionResponse, Marks, MarksSetRequest, McpRestartRequest,
+    MediaReadRequest, MediaReadResponse, ModelsResponse, NewSessionRequest, NewSessionResponse,
+    OptionSetRequest, OptionsResponse, PermissionOption, PermissionOptionKind, PermissionOutcome,
+    PlanReview, PluginRemoveRequest, PromptRequest, PromptResponse, PromptWithdrawn, QuestionMeta,
     QuestionPrompt, RegistryInstallRequest, RegistryInstallResult, RegistrySearchRequest,
-    RegistrySearchResult, RequestMeta, RequestPermissionRequest, RequestPermissionResponse,
-    RequestPermissionResult, RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest,
-    ResumeSessionResponse, SessionExportResponse, SessionForkRequest, SessionForkResponse,
-    SessionHistoryRequest, SessionHistoryResponse, SessionNotification, SessionPromptsResponse,
-    SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
-    SessionUsageResponse, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    ShellRequest, SwarmResumeRequest, SwarmResumeResponse, ThemesRequest, ThemesResult,
-    ToolCallUpdate, WithdrawRequest,
+    RegistrySearchResult, RequestMeta, RequestPermissionRequest, RequestPermissionResult,
+    RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest, ResumeSessionResponse,
+    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
+    SessionHistoryResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
+    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest,
+    SwarmResumeRequest, SwarmResumeResponse, ThemesRequest, ThemesResult, ToolCallUpdate,
+    WithdrawRequest,
 };
 
 /// The client's answer to a `session/request_permission`.
@@ -57,9 +57,14 @@ use crate::acp::{
 pub enum PermissionDecision {
     /// Run the tool call.
     Allow,
+    /// Run the tool call with this command instead of its own.
+    AllowEdited(String),
     /// Run the tool call and allow the tool for the rest of the session.
     AllowSession,
-    /// Block it, with an optional reason for the model.
+    /// Run the tool call and save what the request offered, or these
+    /// command rules instead.
+    AllowAlways(Option<Vec<String>>),
+    /// Block it, with what the user says to the model.
     Deny(Option<String>),
     /// The ask was withdrawn or the connection closed before an answer
     /// arrived. No decision is sent, so the request the ask came from
@@ -67,8 +72,59 @@ pub enum PermissionDecision {
     Unanswered,
 }
 
-/// Ask the client to allow `tool_call` once or for the session, or to
-/// deny it. Blocks until the client answers, `cancel` withdraws the ask,
+/// The options for `tool_call`, which `title` names. It can be allowed
+/// always when its `_meta.kage.approval` says what that would save.
+fn permission_options(tool_call: &ToolCallUpdate, title: &str) -> Vec<PermissionOption> {
+    let approval = tool_call
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.kage.approval.as_deref());
+    let server = approval.and_then(|approval| approval.server.as_deref());
+    let scope = server.map_or_else(|| title.to_owned(), |server| format!("all {server} tools"));
+    let always = match approval {
+        Some(ApprovalMeta {
+            commands: Some(rules),
+            ..
+        }) => Some(format!(
+            "Always allow commands that start with {}",
+            rules
+                .iter()
+                .map(|rule| format!("`{rule}`"))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        )),
+        Some(approval) if !approval.editable => Some(format!("Always allow {scope}")),
+        _ => None,
+    };
+    let option = |id: &str, name, kind| PermissionOption {
+        option_id: id.to_owned(),
+        name,
+        kind,
+    };
+    let mut options = vec![
+        option(
+            "allow",
+            format!("Allow {title}"),
+            PermissionOptionKind::AllowOnce,
+        ),
+        option(
+            "allow_session",
+            format!("Allow {scope} for this session"),
+            PermissionOptionKind::AllowAlways,
+        ),
+    ];
+    options
+        .extend(always.map(|name| option("allow_always", name, PermissionOptionKind::AllowAlways)));
+    options.push(option(
+        "reject",
+        format!("Reject {title}"),
+        PermissionOptionKind::RejectOnce,
+    ));
+    options
+}
+
+/// Ask the client to allow `tool_call` once, for the session or always,
+/// or to deny it. Blocks until the client answers, `cancel` withdraws the ask,
 /// or the connection closes. A rejection and a decode failure resolve to
 /// [`PermissionDecision::Deny`]. A withdrawn ask and a closed connection
 /// resolve to [`PermissionDecision::Unanswered`], which sends no
@@ -81,49 +137,42 @@ pub fn request_permission(
     title: &str,
     cancel: &CancelFlag,
 ) -> PermissionDecision {
+    let options = permission_options(&tool_call, title);
     let req = RequestPermissionRequest {
         session_id: session_id.to_owned(),
         tool_call,
-        options: vec![
-            PermissionOption {
-                option_id: "allow".to_owned(),
-                name: format!("Allow {title}"),
-                kind: PermissionOptionKind::AllowOnce,
-            },
-            PermissionOption {
-                option_id: "allow_session".to_owned(),
-                name: format!("Allow {title} for this session"),
-                kind: PermissionOptionKind::AllowAlways,
-            },
-            PermissionOption {
-                option_id: "reject".to_owned(),
-                name: format!("Reject {title}"),
-                kind: PermissionOptionKind::RejectOnce,
-            },
-        ],
+        options,
         meta: None,
     };
     let Ok(params) = serde_json::to_value(&req) else {
         return PermissionDecision::Deny(Some("encode permission request".to_owned()));
     };
     match peer.request_cancellable("session/request_permission", params, cancel) {
-        Ok(value) => match serde_json::from_value::<RequestPermissionResponse>(value) {
-            Ok(resp) => match resp.outcome {
-                PermissionOutcome::Selected(sel) => match sel.option_id.as_str() {
-                    "allow" => PermissionDecision::Allow,
-                    "allow_session" => PermissionDecision::AllowSession,
-                    _ => PermissionDecision::Deny(Some("rejected by client".to_owned())),
-                },
-                PermissionOutcome::Cancelled => {
-                    PermissionDecision::Deny(Some("cancelled".to_owned()))
+        Ok(value) => match serde_json::from_value::<RequestPermissionResult>(value) {
+            Ok(resp) => {
+                let given = resp
+                    .meta
+                    .and_then(|meta| meta.kage.approval)
+                    .map(|approval| *approval)
+                    .unwrap_or_default();
+                match resp.outcome {
+                    PermissionOutcome::Selected(sel) => match sel.option_id.as_str() {
+                        "allow" => given
+                            .command
+                            .map_or(PermissionDecision::Allow, PermissionDecision::AllowEdited),
+                        "allow_session" => PermissionDecision::AllowSession,
+                        "allow_always" => PermissionDecision::AllowAlways(given.commands),
+                        _ => PermissionDecision::Deny(given.message),
+                    },
+                    PermissionOutcome::Cancelled => PermissionDecision::Deny(None),
                 }
-            },
-            Err(e) => PermissionDecision::Deny(Some(format!("decode outcome: {e}"))),
+            }
+            Err(_) => PermissionDecision::Deny(None),
         },
         Err(e) if e.code == -32800 || e.message == "connection closed" => {
             PermissionDecision::Unanswered
         }
-        Err(e) => PermissionDecision::Deny(Some(e.message)),
+        Err(_) => PermissionDecision::Deny(None),
     }
 }
 

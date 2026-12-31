@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use kage_client::paste::{self, Paste};
 use kage_client::wire::UiCompletion;
 use kage_client::wire::{
-    BlobContent, ChangedFiles, ClientCapabilities, ClientMeta, ContentBlock,
+    ApprovalMeta, BlobContent, ChangedFiles, ClientCapabilities, ClientMeta, ContentBlock,
     EnvironmentNotification, Implementation, KageClientCapabilities, NewSessionKage,
     NewSessionMeta, PermissionOptionKind, PromptDelivery, RewindWhat, SessionNotification,
     SessionOpt, SessionUpdate, SubagentState, TextContent, ToolCallStatus,
@@ -362,6 +362,24 @@ fn child_events(items: &[kage_client::TranscriptItem], track: &mut ChildTrack) -
         track.committed = index;
     }
     out
+}
+
+/// What an allow answer to `ask` covers. An agent other than kage saves
+/// no rules.
+fn grant_of(ask: &kage_client::PermissionAsk) -> PermissionGrant {
+    match ask.approval() {
+        None => PermissionGrant::Unsaved,
+        Some(ApprovalMeta {
+            commands: Some(rules),
+            ..
+        }) => PermissionGrant::Commands(rules.clone()),
+        Some(ApprovalMeta {
+            server: Some(server),
+            ..
+        }) => PermissionGrant::Server(server.clone()),
+        Some(approval) if approval.editable => PermissionGrant::Unsaved,
+        Some(_) => PermissionGrant::Tool,
+    }
 }
 
 /// Announces child tool call `call`, at transcript `index`, the
@@ -2812,7 +2830,7 @@ impl Pump {
                     tool: ask.tool_call.title.clone().unwrap_or_else(|| ask.subject()),
                     subject: ask.subject(),
                     input: ask.tool_call.raw_input.clone().unwrap_or(Value::Null),
-                    grant: PermissionGrant::Tool,
+                    grant: grant_of(&ask),
                 },
             );
         }
@@ -3029,7 +3047,7 @@ impl Pump {
                     tool: ask.tool_call.title.clone().unwrap_or_else(|| ask.subject()),
                     subject: ask.subject(),
                     input: ask.tool_call.raw_input.clone().unwrap_or(Value::Null),
-                    grant: PermissionGrant::Tool,
+                    grant: grant_of(&ask),
                 });
             }
         }
@@ -3978,32 +3996,77 @@ impl Pump {
         let Some((session, wire_id)) = self.ask_ids.get(&request_id.0).cloned() else {
             return;
         };
+        let ask = self.store.state().session(&session).and_then(|session| {
+            session
+                .permissions
+                .iter()
+                .find(|ask| ask.request_id == wire_id)
+        });
+        let (ours, has_always) = ask.map_or((false, false), |ask| {
+            let always = ask.option_of(PermissionOptionKind::AllowAlways);
+            (ask.approval().is_some(), always.is_some())
+        });
+        let mut said = None;
         let answer = match decision {
-            kage_tui::PermissionDecision::AllowOnce => PermissionDecision::Allow,
+            kage_tui::PermissionDecision::AllowAlways if ours => {
+                PermissionDecision::Option("allow_always".to_owned())
+            }
             kage_tui::PermissionDecision::AllowSession
-            | kage_tui::PermissionDecision::AllowAlways => {
-                let has_always = self
-                    .store
-                    .state()
-                    .session(&session)
-                    .and_then(|session| {
-                        session
-                            .permissions
-                            .iter()
-                            .find(|ask| ask.request_id == wire_id)
-                    })
-                    .is_some_and(|ask| ask.option_of(PermissionOptionKind::AllowAlways).is_some());
-                if has_always {
-                    PermissionDecision::AllowAlways
-                } else {
-                    PermissionDecision::Allow
+            | kage_tui::PermissionDecision::AllowAlways
+                if has_always =>
+            {
+                PermissionDecision::AllowAlways
+            }
+            kage_tui::PermissionDecision::AllowOnce
+            | kage_tui::PermissionDecision::AllowSession
+            | kage_tui::PermissionDecision::AllowAlways => PermissionDecision::Allow,
+            kage_tui::PermissionDecision::AllowEdited(command) if ours => {
+                PermissionDecision::Approval {
+                    option_id: "allow".to_owned(),
+                    approval: ApprovalMeta {
+                        command: Some(command),
+                        ..ApprovalMeta::default()
+                    },
                 }
             }
-            kage_tui::PermissionDecision::Deny => PermissionDecision::Reject,
+            kage_tui::PermissionDecision::AllowCommands(rules) if ours => {
+                PermissionDecision::Approval {
+                    option_id: "allow_always".to_owned(),
+                    approval: ApprovalMeta {
+                        commands: Some(rules),
+                        ..ApprovalMeta::default()
+                    },
+                }
+            }
+            kage_tui::PermissionDecision::DenyWith(message) if ours => {
+                PermissionDecision::Approval {
+                    option_id: "reject".to_owned(),
+                    approval: ApprovalMeta {
+                        message: Some(message),
+                        ..ApprovalMeta::default()
+                    },
+                }
+            }
+            kage_tui::PermissionDecision::DenyWith(message) => {
+                said = Some(message);
+                PermissionDecision::Reject
+            }
+            kage_tui::PermissionDecision::AllowEdited(_)
+            | kage_tui::PermissionDecision::AllowCommands(_)
+            | kage_tui::PermissionDecision::Deny => PermissionDecision::Reject,
         };
         self.store
             .client()
             .reply_permission(&session, wire_id, &answer);
+        if let Some(text) = said {
+            self.handle(RunRequest::Submit {
+                text,
+                images: Vec::new(),
+                pastes: Box::default(),
+                queue: false,
+                session: self.app_of(&session).filter(|_| session != self.wire),
+            });
+        }
     }
 
     /// Answers the one question each wire ask carries. A row picks the

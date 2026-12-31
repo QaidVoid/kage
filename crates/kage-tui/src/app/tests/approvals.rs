@@ -375,7 +375,7 @@ fn s_allows_the_tool_for_the_session() {
 }
 
 #[test]
-fn feedback_denies_then_submits_the_text() {
+fn a_denial_carries_what_the_user_said_and_the_row_shows_it() {
     let (mut app, rx, events) = app_with_events();
     feed(&mut app, &events, vec![permission_request("c1", 1)]);
     let now = past_guard();
@@ -386,19 +386,10 @@ fn feedback_denies_then_submits_the_text() {
     app.approval_key_at(code(KeyCode::Enter), now);
     assert_eq!(
         resolutions(&rx),
-        [
-            RunRequest::ResolvePermission {
-                request_id: kage_core::protocol::RequestId(1),
-                decision: PermissionDecision::Deny,
-            },
-            RunRequest::Submit {
-                text: "use ls".to_owned(),
-                images: Vec::new(),
-                pastes: Box::default(),
-                queue: false,
-                session: None,
-            },
-        ]
+        [RunRequest::ResolvePermission {
+            request_id: kage_core::protocol::RequestId(1),
+            decision: PermissionDecision::DenyWith("use ls".to_owned()),
+        }]
     );
 }
 

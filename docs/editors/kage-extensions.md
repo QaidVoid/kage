@@ -128,6 +128,21 @@ real line numbers and three lines around each change. It is absent when
 the file cannot be read or does not hold the text to replace, and for the
 edits of an agent.
 
+The tool call of a `session/request_permission` request also carries
+`_meta.kage.approval`. Its `editable` is true when the answer may change
+the command, `commands` lists the command rules that `allow_always` would
+save, and `server` names the MCP server an answer covers. The response may
+carry its own `_meta.kage.approval`:
+
+| Field | With the option | Effect |
+| --- | --- | --- |
+| `command` | `allow` | run this command instead |
+| `commands` | `allow_always` | save these command rules instead of the suggested ones |
+| `message` | `reject` | give the model this text as the reason |
+
+When a command was changed, a `tool_call_update` carries the input that ran
+in `rawInput`.
+
 `session/list` entries carry `_meta.kage.parentSessionId` for a
 session forked from another, so a client can draw the fork tree. An
 external session's entry carries `_meta.kage.externalAgent`, the name of

@@ -13,17 +13,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use kage_acp_wire::{
-    CancelNotification, ChangedFiles, ClientCapabilities, CloseSessionRequest, CompactionPhase,
-    ConfigGetRequest, ContentBlock, FsOp, FsRequest, Implementation, InitializeRequest, KageMeta,
-    ListSessionsRequest, LoadSessionRequest, McpRestartRequest, McpServer, MessagePhase,
-    ModelsResponse, NewSessionKage, NewSessionMeta, NewSessionRequest, NoticeUpdate,
-    OptionSetRequest, OptionsResponse, PROTOCOL_VERSION, PermissionOptionKind, PermissionOutcome,
-    PlanReview, PromptDelivery, PromptRef, PromptRequest, PromptResponse, QuestionMeta,
-    RequestMeta, RequestPermissionRequest, RequestPermissionResult, RestoreFilesRequest,
-    RestoreFilesResponse, ResumeSessionRequest, RewindWhat, SelectedOption, SessionExportResponse,
-    SessionForkRequest, SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse,
-    SessionNotification, SessionPromptsResponse, SessionRenameRequest, SessionRequest,
-    SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
+    ApprovalMeta, CancelNotification, ChangedFiles, ClientCapabilities, CloseSessionRequest,
+    CompactionPhase, ConfigGetRequest, ContentBlock, FsOp, FsRequest, Implementation,
+    InitializeRequest, KageMeta, ListSessionsRequest, LoadSessionRequest, McpRestartRequest,
+    McpServer, MessagePhase, ModelsResponse, NewSessionKage, NewSessionMeta, NewSessionRequest,
+    NoticeUpdate, OptionSetRequest, OptionsResponse, PROTOCOL_VERSION, PermissionOptionKind,
+    PermissionOutcome, PlanReview, PromptDelivery, PromptRef, PromptRequest, PromptResponse,
+    QuestionMeta, RequestMeta, RequestPermissionRequest, RequestPermissionResult,
+    RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest, RewindWhat, SelectedOption,
+    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
+    SessionHistoryResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
+    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
     SetSessionConfigOptionRequest, ShellRequest, SubagentState, SubagentUpdate, SwarmResumeRequest,
     UiCommandRequest, UiCompleteRequest, UiCompletions, UiDialogRequest, UiNotice, UiSnapshot,
     UiUpdate,
@@ -100,6 +100,15 @@ pub enum PermissionDecision {
     /// Pick the option with this id verbatim, for asks whose options
     /// a host shows by id.
     Option(String),
+    /// Pick the option with this id and carry what goes with it, such as
+    /// a changed command, the rules to save or a message to the model,
+    /// through `_meta.kage.approval`.
+    Approval {
+        /// The offered option the answer picks, verbatim.
+        option_id: String,
+        /// What goes with it.
+        approval: ApprovalMeta,
+    },
     /// Answer a question: pick the option with this id and carry the
     /// whole answer, several choices or the user's own words, through
     /// `_meta.kage.question`.
@@ -811,6 +820,18 @@ impl Client {
                 PermissionDecision::Reject => ask
                     .option_of(PermissionOptionKind::RejectOnce)
                     .map(str::to_owned),
+                PermissionDecision::Approval {
+                    option_id,
+                    approval,
+                } => {
+                    meta = Some(RequestMeta {
+                        kage: KageMeta {
+                            approval: Some(Box::new(approval.clone())),
+                            ..KageMeta::default()
+                        },
+                    });
+                    Some(option_id.clone())
+                }
                 PermissionDecision::Answer { option_id, answer } => {
                     meta = Some(RequestMeta {
                         kage: KageMeta {
@@ -3074,6 +3095,7 @@ fn decision_record(
     });
     let feedback = match decision {
         PermissionDecision::Feedback { feedback, .. } => Some(feedback.clone()),
+        PermissionDecision::Approval { approval, .. } => approval.message.clone(),
         _ => None,
     };
     TranscriptItem::Decision {

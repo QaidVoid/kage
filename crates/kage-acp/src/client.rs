@@ -197,9 +197,12 @@ fn permission_result(
     }
     let decision = resolver.map(|r| r(req));
     let (kind, denied) = match decision {
-        Some(PermissionDecision::Allow | PermissionDecision::AllowSession) => {
-            (PermissionOptionKind::AllowOnce, None)
-        }
+        Some(
+            PermissionDecision::Allow
+            | PermissionDecision::AllowEdited(_)
+            | PermissionDecision::AllowSession
+            | PermissionDecision::AllowAlways(_),
+        ) => (PermissionOptionKind::AllowOnce, None),
         Some(PermissionDecision::Deny(why)) => (PermissionOptionKind::RejectOnce, why),
         _ => (PermissionOptionKind::RejectOnce, None),
     };
@@ -1285,7 +1288,9 @@ mod tests {
             );
             let verdict = match decision {
                 crate::agent::PermissionDecision::Allow
-                | crate::agent::PermissionDecision::AllowSession => "allowed",
+                | crate::agent::PermissionDecision::AllowEdited(_)
+                | crate::agent::PermissionDecision::AllowSession
+                | crate::agent::PermissionDecision::AllowAlways(_) => "allowed",
                 crate::agent::PermissionDecision::Deny(_) => "denied",
                 crate::agent::PermissionDecision::Unanswered => "unanswered",
             };

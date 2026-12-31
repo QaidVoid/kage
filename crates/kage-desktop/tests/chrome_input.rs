@@ -565,6 +565,64 @@ fn feedback_typed_into_an_approval_is_sent_on_enter() {
     assert!(answer.to_string().contains("\"no\""), "{answer}");
 }
 
+/// Shows the ask of kage about running `cargo test -q`, presses `letter`
+/// on it, types `typed` at the end of the field that opens, presses Enter,
+/// and returns the answer.
+fn approval_answer(letter: &str, typed: &str) -> serde_json::Value {
+    let (mut app, state) = shell();
+    state.store.borrow_mut().absorb(Frame::Request {
+        id: RequestId::Number(901),
+        method: "session/request_permission".to_owned(),
+        params: json!({"sessionId": "first",
+        "toolCall": {
+            "toolCallId": "ask", "title": "shell", "status": "pending",
+            "rawInput": {"command": "cargo test -q"},
+            "_meta": {"kage": {"approval": {"editable": true, "commands": ["cargo test"]}}}
+        },
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "allow_always", "name": "Always", "kind": "allow_always"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]}),
+    });
+    state.refresh();
+    app.frame();
+    app.frame();
+    key(&mut app, Key::Character(letter.to_owned()));
+    app.frame();
+    key(&mut app, Key::End);
+    for typed in typed.chars() {
+        key(&mut app, Key::Character(typed.to_string()));
+    }
+    key(&mut app, Key::Enter);
+    let sent = state.store.borrow_mut().take_outgoing();
+    sent.into_iter()
+        .find_map(|frame| match frame {
+            Frame::Success {
+                id: RequestId::Number(901),
+                result,
+            } => Some(result),
+            _ => None,
+        })
+        .expect("Enter answers the approval")
+}
+
+#[test]
+fn an_approval_sends_the_edited_command_or_the_edited_rules() {
+    let answer = approval_answer("e", "q");
+    assert_eq!(answer["outcome"]["optionId"], "allow");
+    assert_eq!(
+        answer["_meta"]["kage"]["approval"]["command"],
+        "cargo test -qq"
+    );
+    let answer = approval_answer("a", "s");
+    assert_eq!(answer["outcome"]["optionId"], "allow_always");
+    assert_eq!(
+        answer["_meta"]["kage"]["approval"]["commands"],
+        json!(["cargo tests"])
+    );
+}
+
 /// Presses `letter` with Ctrl in the focused field.
 fn chord(app: &mut App, letter: &str) {
     app.handle_event(InputEvent::Key(KeyEvent {

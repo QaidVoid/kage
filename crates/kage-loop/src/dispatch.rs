@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use crossbeam_channel::Sender;
 use kage_core::environment::Environment;
-use kage_core::event::TOOL_CANCELLED_TEXT;
+use kage_core::event::{TOOL_CANCELLED_TEXT, edited_note};
 use kage_core::secrets;
 use kage_core::{
     CancelFlag, Content, LoopError, LoopEvent, MediaSource, Message, MessageId, Modality, Role,
@@ -362,6 +362,26 @@ fn post_cancel_result(result: Result<ToolOutput, LoopError>) -> Result<ToolOutpu
     }
 }
 
+/// Asks the host about `call`, which it may change. Returns the output
+/// that answers the call without running it, and the note its result
+/// starts with when the host changed it.
+fn consult<F: FnMut(LoopEvent)>(
+    hooks: &mut dyn Hooks,
+    call: &mut PendingToolCall,
+    emit: &mut F,
+) -> (Option<ToolOutput>, Option<String>) {
+    let before = call.input.clone();
+    let output = hooks.before_tool_call(&call.id, &call.name, &mut call.input);
+    if output.is_some() || call.input == before {
+        return (output, None);
+    }
+    emit(LoopEvent::ToolCallEdited {
+        id: call.id.clone(),
+        input: call.input.clone(),
+    });
+    (None, Some(edited_note(&before, &call.input)))
+}
+
 /// Outcome of [`Hooks::before_tool_call`] for one entry: either a
 /// short-circuit output the host produced, or run the real tool.
 enum Slot {
@@ -401,6 +421,14 @@ fn synthesized_output(error: &LoopError) -> ToolOutput {
         terminate: matches!(error, LoopError::Cancelled),
         media: Vec::new(),
     }
+}
+
+/// `output` with the `note` of an edited call before its text.
+fn noted(mut output: ToolOutput, note: Option<String>) -> ToolOutput {
+    if let Some(note) = note {
+        output.text.insert_str(0, &note);
+    }
+    output
 }
 
 /// Cap a finished output for events and history. Text goes through
@@ -610,9 +638,11 @@ pub(crate) fn dispatch_tool_calls<F: FnMut(LoopEvent)>(
     let mut all_terminate = !pending.is_empty();
     let mut error: Option<LoopError> = None;
     let mut grace_deadline = None;
-    for call in pending {
+    for mut call in pending {
+        let mut note = None;
         let raw = if error.is_none() && !cancel.is_cancelled() {
-            let pre = hooks.before_tool_call(&call.id, &call.name, &call.input);
+            let (pre, edited) = consult(hooks, &mut call, emit);
+            note = edited;
             if let Some(out) = pre {
                 Some(out)
             } else if runs_alone_in_batch(tools, &call, batch) {
@@ -659,7 +689,7 @@ pub(crate) fn dispatch_tool_calls<F: FnMut(LoopEvent)>(
                 synthesized_output(error.as_ref().unwrap_or(&LoopError::Cancelled)),
             ),
         };
-        let output = cap_output(output);
+        let output = cap_output(noted(output, note));
         all_terminate &= output.terminate;
 
         emit(LoopEvent::ToolCallEnd {
@@ -698,13 +728,9 @@ pub(crate) fn dispatch_tool_calls<F: FnMut(LoopEvent)>(
 /// carried in [`DispatchOutcome::error`]. On cancel the batch returns as
 /// soon as the cancel is observed, with synthesized results for every
 /// unfinished call, while straggler tools finish in the background.
-#[expect(
-    clippy::too_many_arguments,
-    clippy::needless_pass_by_value,
-    reason = "matches dispatch_tool_calls"
-)]
+#[expect(clippy::too_many_arguments, reason = "matches dispatch_tool_calls")]
 pub(crate) fn dispatch_tool_calls_parallel<F: FnMut(LoopEvent)>(
-    pending: Vec<PendingToolCall>,
+    mut pending: Vec<PendingToolCall>,
     tools: &ToolRegistry,
     workdir: &Path,
     cancel: &CancelFlag,
@@ -715,13 +741,16 @@ pub(crate) fn dispatch_tool_calls_parallel<F: FnMut(LoopEvent)>(
     emit: &mut F,
 ) -> DispatchOutcome {
     let batch = pending.len();
+    let mut notes: Vec<Option<String>> = vec![None; batch];
     // Resolve hook short-circuits up front, single-threaded. Skipped
     // entirely when the batch is already cancelled: nothing will run.
     let entry_cancelled = cancel.is_cancelled();
     let mut slots: Vec<Slot> = Vec::with_capacity(pending.len());
     if !entry_cancelled {
-        for call in &pending {
-            match hooks.before_tool_call(&call.id, &call.name, &call.input) {
+        for (call, note) in pending.iter_mut().zip(&mut notes) {
+            let (output, edited) = consult(hooks, call, emit);
+            *note = edited;
+            match output {
                 Some(out) => slots.push(Slot::Short(out)),
                 None if runs_alone_in_batch(tools, call, batch) => {
                     slots.push(Slot::Short(alone_output(&call.name)));
@@ -745,7 +774,7 @@ pub(crate) fn dispatch_tool_calls_parallel<F: FnMut(LoopEvent)>(
                 hooks.after_tool_call(&call.name, synthesized_output(&kind))
             }
         };
-        let output = cap_output(output);
+        let output = cap_output(noted(output, notes[index].take()));
         all_terminate &= output.terminate;
         emit(LoopEvent::ToolCallEnd {
             id: call.id.clone(),

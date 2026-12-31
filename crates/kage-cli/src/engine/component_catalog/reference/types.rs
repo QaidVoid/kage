@@ -249,6 +249,11 @@ pub(super) static TYPES: &[TypeDecl] = &[
                 "What happens to the tools of an MCP server, by server name or `*` for all.",
             ),
             field(
+                "commands",
+                "Map<Str, PermissionAction>",
+                "What happens to a shell command, by its first words such as `cargo test`.",
+            ),
+            field(
                 "extra_dirs",
                 "List<Str>",
                 "Directories outside the working directory that file tools change without asking.",

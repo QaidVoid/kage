@@ -6,14 +6,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use kage_acp::acp::{
-    AvailableCommandsUpdate, BlobContent, CompactionPhase, CompactionUpdate, ConfigOptionUpdate,
-    ContentBlock, Cost, CurrentModeUpdate, DiffContent, KageMeta, McpServersUpdate,
-    McpStatusUpdate, MessageChunk, MessagePhase, MessageUpdate, NoticeTone, NoticeUpdate, Plan,
-    PromptDelivery, PromptWithdrawn, ProviderRetryUpdate, QuestionChoice, QuestionPrompt, RunPhase,
-    RunUpdate, SessionConfigSelectOption, SessionInfoUpdate, SessionUpdate, ShellUpdate,
-    SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate, SubagentUsage,
-    SwarmMeta, ToolCall, ToolCallContent, ToolCallMeta, ToolCallStatus, ToolCallUpdate, ToolKind,
-    TurnPhase, TurnReason, TurnUpdate, UsageMeta, UsageTokens, UsageUpdate,
+    ApprovalMeta, AvailableCommandsUpdate, BlobContent, CompactionPhase, CompactionUpdate,
+    ConfigOptionUpdate, ContentBlock, Cost, CurrentModeUpdate, DiffContent, KageMeta,
+    McpServersUpdate, McpStatusUpdate, MessageChunk, MessagePhase, MessageUpdate, NoticeTone,
+    NoticeUpdate, Plan, PromptDelivery, PromptWithdrawn, ProviderRetryUpdate, QuestionChoice,
+    QuestionPrompt, RunPhase, RunUpdate, SessionConfigSelectOption, SessionInfoUpdate,
+    SessionUpdate, ShellUpdate, SubagentSessionCapabilities, SubagentState, SubagentSwarm,
+    SubagentUpdate, SubagentUsage, SwarmMeta, ToolCall, ToolCallContent, ToolCallMeta,
+    ToolCallStatus, ToolCallUpdate, ToolKind, TurnPhase, TurnReason, TurnUpdate, UsageMeta,
+    UsageTokens, UsageUpdate,
 };
 use kage_acp::agent::{
     AgentPeer, PermissionDecision, PlanReviewDecision, QuestionsAnswer, request_plan_review,
@@ -23,8 +24,8 @@ use kage_core::diff::{EditDiff, EditSide};
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, AgentNode, AgentTree, Command, CommandKind, Delivery, EXIT_PLAN_TOOL,
     Envelope, Event, HostEvent, McpServerInfo, McpServerStatus, NoticeLevel,
-    PermissionDecision as Decision, Question, RequestId, RunOutcome, SessionState, Usage,
-    with_canonical_tool_names,
+    PermissionDecision as Decision, PermissionGrant, Question, RequestId, RunOutcome, SessionState,
+    Usage, with_canonical_tool_names,
 };
 use kage_core::sync::lock;
 use kage_core::{
@@ -364,8 +365,14 @@ pub(super) fn spawn_ask(
             let decision = match decision {
                 PermissionDecision::Unanswered => return,
                 PermissionDecision::Allow => Decision::AllowOnce,
+                PermissionDecision::AllowEdited(command) => Decision::AllowEdited(command),
                 PermissionDecision::AllowSession => Decision::AllowSession,
-                PermissionDecision::Deny(_) => Decision::Deny,
+                PermissionDecision::AllowAlways(rules) => {
+                    rules.map_or(Decision::AllowAlways, Decision::AllowCommands)
+                }
+                PermissionDecision::Deny(message) => {
+                    message.map_or(Decision::Deny, Decision::DenyWith)
+                }
             };
             (decision, None)
         };
@@ -476,9 +483,10 @@ impl Bridge {
                 tool_call_id,
                 tool,
                 input,
+                grant,
                 ..
             }) => {
-                let tool_call = permission_call(tool_call_id.as_ref(), tool, input);
+                let tool_call = permission_call(tool_call_id.as_ref(), tool, input, grant);
                 let workdir = lock(&self.workdirs).get(&session).cloned();
                 let kind = ask_kind(tool, input, tool_call, workdir);
                 self.ask(session, *request_id, client_id, kind);
@@ -1329,6 +1337,7 @@ impl Bridge {
                 tool_call_id,
                 tool,
                 input,
+                grant,
                 ..
             }) => {
                 let line = describe_call(tool, input);
@@ -1341,6 +1350,7 @@ impl Bridge {
                     title: Some(format!("{agent}: {}", tool_title(tool))),
                     kind: Some(tool_kind(tool)),
                     raw_input: Some(input.clone()),
+                    meta: Some(approval_meta(tool, grant)),
                     ..ToolCallUpdate::default()
                 };
                 self.ask(
@@ -1386,7 +1396,12 @@ impl Bridge {
             return;
         };
         let input = question_input(questions);
-        let tool_call = permission_call(tool_call_id.as_ref(), ASK_USER_QUESTION_TOOL, &input);
+        let tool_call = permission_call(
+            tool_call_id.as_ref(),
+            ASK_USER_QUESTION_TOOL,
+            &input,
+            &PermissionGrant::Tool,
+        );
         let kind = ask_kind(ASK_USER_QUESTION_TOOL, &input, tool_call, None);
         self.ask(session, *request_id, client_id, kind);
     }
@@ -1556,6 +1571,7 @@ pub(super) fn permission_call(
     tool_call_id: Option<&ToolCallId>,
     tool: &str,
     input: &serde_json::Value,
+    grant: &PermissionGrant,
 ) -> ToolCallUpdate {
     ToolCallUpdate {
         tool_call_id: tool_call_id.map_or_else(String::new, ToString::to_string),
@@ -1563,7 +1579,28 @@ pub(super) fn permission_call(
         kind: Some(tool_kind(tool)),
         status: Some(ToolCallStatus::Pending),
         raw_input: Some(input.clone()),
+        meta: Some(approval_meta(tool, grant)),
         ..ToolCallUpdate::default()
+    }
+}
+
+/// The `_meta` of a call of `tool` that waits for permission: what an
+/// answer may change, and what it saves as `grant` says.
+pub(super) fn approval_meta(tool: &str, grant: &PermissionGrant) -> ToolCallMeta {
+    let mut approval = ApprovalMeta {
+        editable: tool == "shell",
+        ..ApprovalMeta::default()
+    };
+    match grant {
+        PermissionGrant::Tool | PermissionGrant::Unsaved => {}
+        PermissionGrant::Server(server) => approval.server = Some(server.clone()),
+        PermissionGrant::Commands(rules) => approval.commands = Some(rules.clone()),
+    }
+    ToolCallMeta {
+        kage: KageMeta {
+            approval: Some(Box::new(approval)),
+            ..KageMeta::default()
+        },
     }
 }
 
@@ -1658,6 +1695,16 @@ pub(super) fn to_update(
             name,
             input_partial,
         } => streamed_call(seen, id, name, input_partial),
+        LoopEvent::ToolCallEdited { id, input } => {
+            if let Some(call) = seen.get_mut(&id.to_string()) {
+                call.input = input.clone();
+            }
+            Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                tool_call_id: id.to_string(),
+                raw_input: Some(input.clone()),
+                ..ToolCallUpdate::default()
+            }))
+        }
         LoopEvent::ToolExecutionStart { id } => {
             Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: id.to_string(),
@@ -1676,26 +1723,7 @@ pub(super) fn to_update(
                 ..ToolCallUpdate::default()
             }))
         }
-        LoopEvent::ToolCallEnd { id, output } => {
-            let mut content = vec![text_content(output.text.clone())];
-            content.extend(output.media.iter().map(tool_media_content));
-            if !output.is_error
-                && let Some(call) = seen.get(&id.to_string())
-            {
-                content.extend(diff_contents(&call.name, &call.input));
-            }
-            Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
-                tool_call_id: id.to_string(),
-                status: Some(if output.is_error {
-                    ToolCallStatus::Failed
-                } else {
-                    ToolCallStatus::Completed
-                }),
-                content: Some(content),
-                raw_output: output.structured.clone(),
-                ..ToolCallUpdate::default()
-            }))
-        }
+        LoopEvent::ToolCallEnd { id, output } => Some(ended_call(seen, id, output)),
         LoopEvent::TurnStarted { .. } => Some(SessionUpdate::Turn(TurnUpdate {
             phase: TurnPhase::Start,
             reason: None,
@@ -1731,6 +1759,32 @@ pub(super) fn to_update(
         }
         _ => None,
     }
+}
+
+/// The update that ends the call `id` with its result.
+fn ended_call(
+    seen: &HashMap<String, SeenCall>,
+    id: &ToolCallId,
+    output: &ToolOutput,
+) -> SessionUpdate {
+    let mut content = vec![text_content(output.text.clone())];
+    content.extend(output.media.iter().map(tool_media_content));
+    if !output.is_error
+        && let Some(call) = seen.get(&id.to_string())
+    {
+        content.extend(diff_contents(&call.name, &call.input));
+    }
+    SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+        tool_call_id: id.to_string(),
+        status: Some(if output.is_error {
+            ToolCallStatus::Failed
+        } else {
+            ToolCallStatus::Completed
+        }),
+        content: Some(content),
+        raw_output: output.structured.clone(),
+        ..ToolCallUpdate::default()
+    })
 }
 
 /// The `aborted` phase update that closes a compaction whose

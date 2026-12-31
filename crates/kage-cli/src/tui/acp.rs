@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use kage_client::paste::{self, Paste};
 use kage_client::wire::UiCompletion;
 use kage_client::wire::{
     BlobContent, ChangedFiles, ClientCapabilities, ClientMeta, ContentBlock,
@@ -1980,13 +1981,14 @@ impl Pump {
             if let RunRequest::Submit {
                 text,
                 images,
+                pastes,
                 queue,
                 session,
             } = request
             {
                 self.return_prompt(
                     session.unwrap_or(self.app_session),
-                    submission_content(text, &images),
+                    submission_content(text, &images, &pastes),
                     queue,
                     message.to_owned(),
                 );
@@ -3356,13 +3358,14 @@ impl Pump {
         if let RunRequest::Submit {
             text,
             images,
+            pastes,
             queue,
             session,
         } = request
         {
             self.return_prompt(
                 session.unwrap_or(self.app_session),
-                submission_content(text, &images),
+                submission_content(text, &images, &pastes),
                 queue,
                 DETACHED.to_owned(),
             );
@@ -3379,17 +3382,24 @@ impl Pump {
         // A stop-and-send with nothing to stop, or nothing settled to
         // stop yet, is an ordinary prompt and takes its path.
         let request = match request {
-            RunRequest::SteerNow { text, images } if !self.can_stop_and_send() => {
-                RunRequest::Submit {
-                    text,
-                    images,
-                    queue: false,
-                    session: None,
-                }
-            }
-            RunRequest::SteerNow { text, images } => {
+            RunRequest::SteerNow {
+                text,
+                images,
+                pastes,
+            } if !self.can_stop_and_send() => RunRequest::Submit {
+                text,
+                images,
+                pastes,
+                queue: false,
+                session: None,
+            },
+            RunRequest::SteerNow {
+                text,
+                images,
+                pastes,
+            } => {
                 let wire = self.wire.clone();
-                self.submit_to(&wire, text, images, Sending::Now);
+                self.submit_to(&wire, text, images, &pastes, Sending::Now);
                 return;
             }
             request => request,
@@ -3445,6 +3455,7 @@ impl Pump {
             RunRequest::Submit {
                 text,
                 images,
+                pastes,
                 queue,
                 session,
             } => match self.route_of(session) {
@@ -3454,11 +3465,11 @@ impl Pump {
                     } else {
                         Sending::Steer
                     };
-                    self.submit_to(&wire, text, images, how);
+                    self.submit_to(&wire, text, images, &pastes, how);
                 }
                 None => self.return_prompt(
                     session.unwrap_or(self.app_session),
-                    submission_content(text, &images),
+                    submission_content(text, &images, &pastes),
                     queue,
                     GONE_AGENT.to_owned(),
                 ),
@@ -3612,11 +3623,12 @@ impl Pump {
             RunRequest::Submit {
                 text,
                 images,
+                pastes,
                 queue,
                 session,
             } => self.return_prompt(
                 session.unwrap_or(self.app_session),
-                submission_content(text, &images),
+                submission_content(text, &images, &pastes),
                 queue,
                 NO_SESSION.to_owned(),
             ),
@@ -3714,6 +3726,7 @@ impl Pump {
         wire: &str,
         text: String,
         images: Vec<kage_tui::image::AttachedImage>,
+        pastes: &[Paste],
         how: Sending,
     ) {
         let queue = how == Sending::Queue;
@@ -3732,15 +3745,15 @@ impl Pump {
             if let Some(message) = refusal {
                 self.return_prompt(
                     self.app_of(wire).unwrap_or(self.app_session),
-                    submission_content(text, &images),
+                    submission_content(text, &images, pastes),
                     queue,
                     message.to_owned(),
                 );
                 return;
             }
         }
-        let _ = crate::history::append(&text);
-        let blocks = self.prompt_blocks(text, images);
+        let _ = crate::history::append(&paste::expand(&text, pastes));
+        let blocks = self.prompt_blocks(text, images, pastes);
         if wire != self.wire {
             if let Err(error) = self.store.client().steer(wire, blocks.clone()) {
                 self.return_prompt(
@@ -3798,17 +3811,19 @@ impl Pump {
         self.store.client().prompt(wire, blocks);
     }
 
-    /// `text` and `images` as the blocks of a `session/prompt`, with a
+    /// `text`, `pastes` and `images` as the blocks of a `session/prompt`, with a
     /// word about attachments that cannot ride the ACP link.
     fn prompt_blocks(
         &mut self,
         text: String,
         images: Vec<kage_tui::image::AttachedImage>,
+        pastes: &[Paste],
     ) -> Vec<ContentBlock> {
         let mut blocks = Vec::new();
         if !text.is_empty() || images.is_empty() {
             blocks.push(ContentBlock::Text(TextContent { text }));
         }
+        blocks.extend(pastes.iter().map(Paste::block));
         let mut dropped = 0usize;
         for image in images {
             match &image.source {
@@ -4624,7 +4639,9 @@ fn content_of(blocks: &[ContentBlock]) -> Vec<Content> {
                 source: media_source(blob),
                 mime: blob.mime_type.clone(),
             }),
-            _ => None,
+            block => Paste::from_block(block).map(|paste| Content::Text {
+                text: paste.inline(),
+            }),
         })
         .collect()
 }
@@ -4644,11 +4661,15 @@ fn media_source(blob: &BlobContent) -> MediaSource {
 fn submission_content(
     text: String,
     images: &[kage_tui::image::AttachedImage],
+    pastes: &[Paste],
 ) -> Vec<kage_core::Content> {
     let mut content = Vec::new();
     if !text.is_empty() || images.is_empty() {
         content.push(kage_core::Content::Text { text });
     }
+    content.extend(pastes.iter().map(|paste| kage_core::Content::Text {
+        text: paste.inline(),
+    }));
     content.extend(images.iter().map(|image| kage_core::Content::Image {
         source: image.source.clone(),
         mime: image.mime.clone(),
@@ -5240,12 +5261,14 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "early".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
         pump.handle(RunRequest::Submit {
             text: "later".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -5286,6 +5309,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "early".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -5356,6 +5380,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "later".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -5388,6 +5413,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "plan this".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -5423,6 +5449,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "early".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -5880,6 +5907,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "work".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -6690,6 +6718,7 @@ mod tests {
             pump.handle(RunRequest::Submit {
                 text: "keep this draft".to_owned(),
                 images: Vec::new(),
+                pastes: Box::default(),
                 queue,
                 session: Some(child),
             });
@@ -6719,6 +6748,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "steer this child".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: Some(child),
         });
@@ -7290,6 +7320,7 @@ mod tests {
                 label: "image".into(),
                 bytes: 0,
             }],
+            pastes: vec![Paste::new(1, "pasted")].into(),
             queue: false,
             session: Some(child),
         });
@@ -7308,6 +7339,9 @@ mod tests {
             vec![
                 kage_core::Content::Text {
                     text: "not delivered".into()
+                },
+                kage_core::Content::Text {
+                    text: Paste::new(1, "pasted").inline()
                 },
                 kage_core::Content::Image {
                     source: MediaSource::Url {
@@ -7345,6 +7379,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "unconsumed".into(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: Some(child),
         });
@@ -7440,6 +7475,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "keep going".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: Some(child),
         });
@@ -7806,6 +7842,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "hi".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: Some(child),
         });
@@ -7840,6 +7877,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "go".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -8486,6 +8524,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "hello".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -8506,6 +8545,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "go".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9039,6 +9079,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "design it".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9066,6 +9107,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "design it".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9290,6 +9332,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "hello".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9325,6 +9368,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "work".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9332,6 +9376,7 @@ mod tests {
         pump.handle(RunRequest::SteerNow {
             text: "now".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
         });
         let sent = pump.store.take_outgoing();
         let params = request_params(&sent, "session/prompt");
@@ -9388,6 +9433,7 @@ mod tests {
         let submit = |text: &str| RunRequest::Submit {
             text: text.to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         };
@@ -9419,6 +9465,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "work".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9438,6 +9485,7 @@ mod tests {
         pump.handle(RunRequest::SteerNow {
             text: "now".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
         });
         pump.flush();
         assert!(user_bubbles(&app).is_empty(), "not while the run streams");
@@ -9459,6 +9507,7 @@ mod tests {
         let submit = |text: &str| RunRequest::Submit {
             text: text.to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         };
@@ -9487,6 +9536,7 @@ mod tests {
         let submit = |text: &str, queue: bool| RunRequest::Submit {
             text: text.to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue,
             session: None,
         };
@@ -9496,6 +9546,7 @@ mod tests {
         pump.handle(RunRequest::SteerNow {
             text: "now".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
         });
         assert!(
             has_notification(&pump.store.take_outgoing(), "session/cancel"),
@@ -9521,12 +9572,14 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "work".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
         pump.handle(RunRequest::Submit {
             text: "also check X".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9594,6 +9647,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "work".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9601,6 +9655,7 @@ mod tests {
         pump.handle(RunRequest::SteerNow {
             text: "now".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
         });
         let sent = pump.store.take_outgoing();
         let interrupt = request_id(&sent, "session/prompt");
@@ -9634,6 +9689,7 @@ mod tests {
         let submit = |text: &str, queue: bool| RunRequest::Submit {
             text: text.to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue,
             session: None,
         };
@@ -9671,6 +9727,7 @@ mod tests {
         pump.handle(RunRequest::SteerNow {
             text: "go".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
         });
         let sent = pump.store.take_outgoing();
         assert!(!has_notification(&sent, "session/cancel"));
@@ -9704,6 +9761,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "review this".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9730,6 +9788,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "review this".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9753,6 +9812,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "again".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9769,6 +9829,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "for the new one".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -9817,6 +9878,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "look in src too".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: Some(child),
         });
@@ -10446,6 +10508,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "continue".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -10475,6 +10538,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "continue".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -10544,6 +10608,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "work".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -10553,6 +10618,7 @@ mod tests {
         pump.handle(RunRequest::Submit {
             text: "edit this followup".to_owned(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         });
@@ -10604,6 +10670,7 @@ mod tests {
             pump.handle(RunRequest::Submit {
                 text: "work".into(),
                 images: Vec::new(),
+                pastes: Box::default(),
                 queue: false,
                 session: None,
             });
@@ -10613,6 +10680,7 @@ mod tests {
             pump.handle(RunRequest::Submit {
                 text: "edit locally queued".into(),
                 images: Vec::new(),
+                pastes: Box::default(),
                 queue,
                 session: None,
             });

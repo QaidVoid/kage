@@ -774,6 +774,15 @@ fn capture_all_states() {
         .composer_text
         .set(smudge::text::TextDocument::default());
 
+    // 45: a paste that goes as a file.
+    settle(&mut app);
+    state.composer_text.set(smudge::text::TextDocument::from(
+        "line of a log\n".repeat(150_000),
+    ));
+    settle(&mut app);
+    snap(&mut app, "45-paste-as-file");
+    state.draft.set(kage_client::Draft::default());
+
     // 33-36: the four dialogs a package command opens, each dismissed.
     state
         .store

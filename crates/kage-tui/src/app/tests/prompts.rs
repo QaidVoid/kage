@@ -19,6 +19,7 @@ fn submitting_a_prompt_sends_it_without_painting() {
         RunRequest::Submit {
             text: "hi".into(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         }
@@ -50,6 +51,7 @@ fn submit_while_a_run_is_in_flight_is_still_sent() {
         RunRequest::Submit {
             text: "later".into(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: None,
         }
@@ -85,6 +87,7 @@ fn ctrl_x_stops_the_run_and_sends_the_draft_first() {
         RunRequest::SteerNow {
             text: "now".into(),
             images: Vec::new(),
+            pastes: Box::default(),
         }
     );
     let now = format!("  > now{}when this run ends", " ".repeat(34));
@@ -788,6 +791,57 @@ fn a_recalled_followup_can_be_edited_and_force_steered() {
         RunRequest::SteerNow {
             text: "followup!".into(),
             images: Vec::new(),
+            pastes: Box::default(),
         }
     );
+}
+
+/// Submits the draft and returns the text and the pastes it sends.
+fn submitted(app: &mut App, rx: &mpsc::Receiver<RunRequest>) -> (String, Box<[Paste]>) {
+    app.handle_key(code(KeyCode::Enter));
+    match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
+        RunRequest::Submit { text, pastes, .. } => (text, pastes),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn a_very_large_paste_goes_as_a_file_and_comes_back_when_recalled() {
+    let (mut app, rx, events) = app_with_events();
+    let big = "line of a log\n".repeat(10_000);
+    app.input.insert_text("why does this fail? ");
+    app.handle_paste(&big);
+    let (text, pastes) = submitted(&mut app, &rx);
+    assert_eq!(text, "why does this fail? [paste #1: 136 KB file]");
+    assert_eq!(&*pastes[0].text, big);
+
+    feed(
+        &mut app,
+        &events,
+        vec![
+            kage_core::protocol::HostEvent::PromptWithdrawn {
+                delivery: kage_core::protocol::Delivery::Queue,
+                content: Some(vec![
+                    kage_core::Content::Text { text },
+                    kage_core::Content::Text {
+                        text: pastes[0].inline(),
+                    },
+                ]),
+            }
+            .into(),
+        ],
+    );
+    let (_, again) = submitted(&mut app, &rx);
+    assert_eq!(&*again[0].text, big);
+}
+
+#[test]
+fn ctrl_o_puts_a_very_large_paste_into_the_prompt() {
+    let (mut app, rx, _events) = app_with_events();
+    let big = "x".repeat(kage_client::paste::FILE_BYTES + 1);
+    app.handle_paste(&big);
+    app.handle_key(ctrl('o'));
+    let (text, pastes) = submitted(&mut app, &rx);
+    assert_eq!(text, big);
+    assert!(pastes.is_empty());
 }

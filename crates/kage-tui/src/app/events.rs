@@ -41,7 +41,8 @@ impl App {
             return None;
         }
         let images = self.input.take_attached();
-        self.send_prompt(text, images, queue, self.focus);
+        let pastes = self.input.take_pastes();
+        self.send_prompt(text, images, pastes, queue, self.focus);
         None
     }
 
@@ -77,6 +78,7 @@ impl App {
             return self.handle_submit(text, false);
         }
         let images = self.input.take_attached();
+        let pastes = self.input.take_pastes();
         let pending = view::PendingPrompt {
             text: text
                 .lines()
@@ -86,10 +88,16 @@ impl App {
                 .to_owned(),
             queued: true,
         };
-        if let Err(TrySendError::Disconnected(RunRequest::SteerNow { text, images })) =
-            self.send_request(RunRequest::SteerNow { text, images })
-        {
-            self.restore_submission(None, text, images);
+        if let Err(SendError(RunRequest::SteerNow {
+            text,
+            images,
+            pastes,
+        })) = self.send_request(RunRequest::SteerNow {
+            text,
+            images,
+            pastes,
+        }) {
+            self.restore_submission(None, text, images, &pastes);
             self.push_error("submit failed: agent worker has stopped");
             return None;
         }
@@ -133,6 +141,7 @@ impl App {
         &mut self,
         text: String,
         images: Vec<crate::image::AttachedImage>,
+        pastes: Box<[Paste]>,
         queue: bool,
         session: Option<kage_core::SessionId>,
     ) {
@@ -149,17 +158,19 @@ impl App {
         let submit = RunRequest::Submit {
             text,
             images,
+            pastes,
             queue,
             session,
         };
-        if let Err(TrySendError::Disconnected(RunRequest::Submit {
+        if let Err(SendError(RunRequest::Submit {
             text,
             images,
+            pastes,
             session,
             ..
         })) = self.send_request(submit)
         {
-            self.restore_submission(session, text, images);
+            self.restore_submission(session, text, images, &pastes);
             self.push_error("submit failed: agent worker has stopped");
             return;
         }
@@ -175,17 +186,22 @@ impl App {
     }
 
     /// Put a prompt the worker never received back into its draft, text
-    /// above what is already there and its images attached again.
+    /// above what is already there and its images and pastes attached
+    /// again.
     fn restore_submission(
         &mut self,
         session: Option<kage_core::SessionId>,
         text: String,
         images: Vec<crate::image::AttachedImage>,
+        pastes: &[Paste],
     ) {
         let mut content = Vec::with_capacity(images.len() + 1);
         if !text.is_empty() {
             content.push(kage_core::Content::Text { text });
         }
+        content.extend(pastes.iter().map(|paste| kage_core::Content::Text {
+            text: paste.inline(),
+        }));
         content.extend(images.into_iter().map(|image| kage_core::Content::Image {
             source: image.source,
             mime: image.mime,
@@ -210,7 +226,7 @@ impl App {
         match self.send_request(RunRequest::RunShell(text)) {
             Ok(()) => self.follow(),
             Err(err) => {
-                if let TrySendError::Disconnected(RunRequest::RunShell(text)) = err {
+                if let SendError(RunRequest::RunShell(text)) = err {
                     self.input.restore_shell_command(&text);
                 }
                 self.push_error("shell failed: agent worker has stopped");
@@ -314,7 +330,7 @@ impl App {
     /// request back, so a caller that would otherwise lose user input
     /// can restore it; an action that silently vanishes reads as a
     /// program hang.
-    pub(crate) fn send_request(&mut self, req: RunRequest) -> Result<(), TrySendError<RunRequest>> {
+    pub(crate) fn send_request(&mut self, req: RunRequest) -> Result<(), SendError<RunRequest>> {
         let moves_session = matches!(
             &req,
             RunRequest::NewSession
@@ -329,7 +345,7 @@ impl App {
             }
             Err(err) => {
                 self.notify("agent worker stopped - request not delivered");
-                Err(TrySendError::Disconnected(err.0))
+                Err(err)
             }
         }
     }

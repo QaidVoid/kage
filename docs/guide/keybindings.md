@@ -402,12 +402,28 @@ work in both vim Insert mode and modeless mode.
 | `ctrl+g`       | Edit the draft in `$VISUAL`/`$EDITOR`              |
 
 `ctrl+w`, `ctrl+u`, `ctrl+k`, `alt+backspace`, and `alt+d` feed a
-kill ring, and `ctrl+y` yanks the most recent entry. A bracketed
-paste of 10 or more lines collapses to a `[paste #N: M lines]`
+kill ring, and `ctrl+y` yanks the most recent entry.
+
+### pasting
+
+A paste of 10 or more lines collapses to a `[paste #N: M lines]`
 placeholder so it does not flood the input. A paste of more than 1000
 characters on fewer lines collapses to `[paste #N: M chars]`. The full
 text is still sent on submit, and `ctrl+o` expands it inline if you
 want to edit it first.
+
+A paste above 64 KiB shows as `[paste #N: 2.0 MB file]` and goes as a
+file. kage saves it with your sessions and gives the model its path, so
+the agent reads it in parts instead of getting all of it in one message.
+`ctrl+o` puts the text into the prompt instead. A session opened with
+`--no-record` saves nothing, so there the whole text is sent.
+
+Control sequences in a paste are dropped. A terminal without bracketed
+paste types a paste as keys. kage treats keys that arrive at once as a
+paste too, so a line break inside does not send the prompt and no key
+runs a command.
+
+Text you type while kage starts stays in the prompt until you send it.
 
 ## file path completion
 

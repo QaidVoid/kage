@@ -222,9 +222,14 @@ impl App {
     /// draft: the recall and undo paths share this.
     fn restore_prompt_into_editor(&mut self, content: Vec<Content>) {
         let mut text = String::new();
+        let mut pastes = Vec::new();
         for item in content {
             match item {
                 Content::Text { text: part } => {
+                    if let Some(paste) = Paste::from_inline(&part) {
+                        pastes.push(paste);
+                        continue;
+                    }
                     if !text.is_empty() {
                         text.push('\n');
                     }
@@ -252,7 +257,7 @@ impl App {
             } else {
                 format!("{text}\n\n")
             };
-            self.input.splice(0, 0, &above);
+            self.input.restore_draft(&above, &pastes);
         }
     }
 
@@ -1180,7 +1185,7 @@ impl App {
             .filter(|a| a.agent.is_some())
             .map(|a| a.session);
         self.answer_permission(PermissionDecision::Deny);
-        self.send_prompt(text, Vec::new(), false, agent);
+        self.send_prompt(text, Vec::new(), Box::default(), false, agent);
     }
 }
 

@@ -1,7 +1,9 @@
 //! ACP prompt blocks as engine content and back.
 
 use kage_acp::acp::{BlobContent, ContentBlock, ResourceLink, TextContent};
+use kage_client::paste::Paste;
 use kage_core::{Content, MediaSource};
+use kage_session::BlobStore;
 
 /// An image or clip held in `source` as an ACP block: `kind` wraps
 /// its bytes, a link becomes a resource link, and a missing blob a line
@@ -25,6 +27,30 @@ pub(super) fn source_block(
         MediaSource::Blob { .. } => ContentBlock::Text(TextContent {
             text: source.missing_note(mime).unwrap_or_default(),
         }),
+    }
+}
+
+/// `block` with a paste too large for the prompt saved in `store` and
+/// replaced by a line that says where it is, so the agent reads it in
+/// parts. Any other block, and a paste that cannot be saved, stays as it
+/// is.
+pub(super) fn saved_paste(block: ContentBlock, store: &BlobStore) -> ContentBlock {
+    let Some(paste) = Paste::from_block(&block).filter(Paste::is_file) else {
+        return block;
+    };
+    let path = store
+        .put(paste.text.as_bytes())
+        .ok()
+        .and_then(|sha256| store.path(&sha256));
+    match path {
+        Some(path) => ContentBlock::text(format!(
+            "[paste #{}] is saved as a file, {} in {} lines: {}",
+            paste.id,
+            paste.human_size(),
+            paste.text.lines().count(),
+            path.display()
+        )),
+        None => block,
     }
 }
 

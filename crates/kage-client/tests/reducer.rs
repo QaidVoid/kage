@@ -2,7 +2,8 @@
 //! itself, what extension facts it keeps, and what survives a reload.
 
 use kage_acp_wire::{ClientCapabilities, ContentBlock, SubagentState};
-use kage_client::{Change, Client, Frame, PromptOutcome, RequestId, TranscriptItem};
+use kage_client::paste::Paste;
+use kage_client::{Change, Client, Draft, Frame, PromptOutcome, RequestId, TranscriptItem};
 use serde_json::{Value, json};
 
 /// The numeric id fixtures answer under.
@@ -377,7 +378,11 @@ fn reinitializing_keeps_unsent_drafts_and_held_prompts() {
         "s1",
         &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old"}}),
     ));
-    client.set_draft("s1", "half a thought");
+    let draft = Draft {
+        text: "half a thought".to_owned(),
+        pastes: vec![Paste::new(1, "pasted")],
+    };
+    client.set_draft("s1", draft.clone());
     assert!(matches!(
         client.prompt("s1", vec![ContentBlock::text("now")]),
         PromptOutcome::Sent { .. }
@@ -391,7 +396,7 @@ fn reinitializing_keeps_unsent_drafts_and_held_prompts() {
         .state()
         .session("s1")
         .expect("the draft keeps the session");
-    assert_eq!(session.draft.as_deref(), Some("half a thought"));
+    assert_eq!(session.draft, Some(draft));
     assert_eq!(session.queue.len(), 1);
     assert!(session.items.is_empty(), "the transcript is gone");
 }
@@ -468,7 +473,11 @@ fn a_reload_replays_history_but_keeps_what_only_the_client_holds() {
     let mut client = opened();
     client.prompt("s1", vec![ContentBlock::text("first")]);
     client.prompt("s1", vec![ContentBlock::text("held")]);
-    client.set_draft("s1", "typing");
+    let draft = Draft {
+        text: "typing".to_owned(),
+        pastes: vec![Paste::new(1, "pasted")],
+    };
+    client.set_draft("s1", draft.clone());
     client.load_session("s1", "/srv/proj", &[], None);
     let session = client.state().session("s1").unwrap();
     assert!(
@@ -477,7 +486,7 @@ fn a_reload_replays_history_but_keeps_what_only_the_client_holds() {
     );
     assert!(!session.running, "the old run answers on a gone connection");
     assert_eq!(session.queue.len(), 1, "the held prompt stays");
-    assert_eq!(session.draft.as_deref(), Some("typing"));
+    assert_eq!(session.draft, Some(draft));
     assert_eq!(session.cwd.as_deref(), Some("/srv/proj"));
 }
 

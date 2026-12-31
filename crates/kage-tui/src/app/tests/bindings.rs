@@ -294,6 +294,7 @@ fn tab_queues_only_while_working() {
         Ok(RunRequest::Submit {
             text: "a".into(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: true,
             session: None,
         })

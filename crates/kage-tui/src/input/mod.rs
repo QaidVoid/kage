@@ -15,6 +15,9 @@
 //! cell-based screen overlay driven by mouse drag. `Esc` clears the
 //! selection through [`InputAction::ClearSelection`].
 
+use kage_client::paste::{
+    FILE_BYTES, Paste, clean as clean_paste, expand as expand_pastes, next_placeholder,
+};
 pub(crate) use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Editing mode of the input area.
@@ -195,8 +198,8 @@ const KILL_RING_MAX: usize = 60;
 
 /// A bracketed paste of at least this many lines is collapsed to a
 /// `[paste #N: M lines]` placeholder in the draft until the user
-/// expands it (Ctrl+O) or submits (submission always sends the full
-/// text). Keeps a multi-hundred-line paste from flooding the input.
+/// expands it (Ctrl+O) or submits. Submission sends the full text, or a
+/// file above [`FILE_BYTES`]. Keeps a multi-hundred-line paste from flooding the input.
 const PASTE_COLLAPSE_LINES: usize = 10;
 
 /// A shorter bracketed paste of more than this many characters is
@@ -222,28 +225,8 @@ const MAX_PASTE_BYTES: usize = 1 << 20;
 struct EditSnapshot {
     text: String,
     cursor: usize,
-    pastes: Vec<PasteBlob>,
+    pastes: Vec<Paste>,
     attached: Vec<(u32, crate::image::AttachedImage)>,
-}
-
-/// A large bracketed paste held out of the visible draft. The draft
-/// shows `[paste #id: size]`; the real text is restored when the user
-/// expands (Ctrl+O) or submits.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PasteBlob {
-    id: u32,
-    text: String,
-    /// `12 lines` or `1234 chars`.
-    size: String,
-}
-
-impl PasteBlob {
-    /// The exact ASCII placeholder token that stands in for this blob
-    /// in the draft. Resolution matches it verbatim, so editing into
-    /// it simply drops the substitution (the literal token is sent).
-    fn placeholder(&self) -> String {
-        format!("[paste #{}: {}]", self.id, self.size)
-    }
 }
 
 /// One view's unsent prompt: its text and cursor, undo history,
@@ -262,7 +245,7 @@ pub(crate) struct Draft {
     /// the typing that follows in the same undo unit.
     undo_dirty: bool,
     redo_stack: Vec<EditSnapshot>,
-    pastes: Vec<PasteBlob>,
+    pastes: Vec<Paste>,
     next_paste_id: u32,
     attached: Vec<(u32, crate::image::AttachedImage)>,
     next_image_id: u32,

@@ -20,6 +20,7 @@ pub mod controls;
 pub mod detail;
 pub mod dialogs;
 pub mod display;
+pub mod draft;
 pub mod edit_diff;
 pub mod find;
 pub mod fonts;

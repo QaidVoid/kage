@@ -119,7 +119,7 @@ use kage_jsonrpc::RpcError;
 use kage_plugin::PluginRuntime;
 
 use bridge::{Ask, AskSet, Bridge, HeldUpdates};
-use content::prompt_content;
+use content::{prompt_content, saved_paste};
 use host::Host;
 use live::Seed;
 use mcp::editor_servers;
@@ -834,6 +834,19 @@ impl CliAcpAgent {
 
     /// Resolves a prompt without granting subagents root-session operations.
     /// Called under the bus lock so child settlement cannot pass admission.
+    /// `prompt` with its large pastes saved as files next to the
+    /// recorded sessions.
+    fn save_pastes(
+        &self,
+        prompt: Vec<kage_acp::acp::ContentBlock>,
+    ) -> Vec<kage_acp::acp::ContentBlock> {
+        let store = kage_session::BlobStore::of(&self.host.sessions);
+        prompt
+            .into_iter()
+            .map(|block| saved_paste(block, &store))
+            .collect()
+    }
+
     fn prompt_id(
         &self,
         req: &PromptRequest,
@@ -1833,7 +1846,7 @@ impl Agent for CliAcpAgent {
 
     fn prompt_prepared(
         &self,
-        req: PromptRequest,
+        mut req: PromptRequest,
         ctx: &PromptContext,
         prepared: Option<Box<dyn std::any::Any + Send>>,
     ) -> Result<PromptResponse, RpcError> {
@@ -1848,13 +1861,19 @@ impl Agent for CliAcpAgent {
                 stop_reason: StopReason::Cancelled,
             });
         }
+        req.prompt = self.save_pastes(req.prompt);
         prepared.session.prompt(prepared.ticket, req)
     }
 
     fn prompt(&self, req: PromptRequest, ctx: &PromptContext) -> Result<PromptResponse, RpcError> {
         let end = self.host.engine.hold_events(|| {
             let (id, expired) = self.prompt_id(&req)?;
-            let content: Vec<Content> = req.prompt.into_iter().map(prompt_content).collect();
+            let blocks = if self.host.records(id) == Some(false) {
+                req.prompt
+            } else {
+                self.save_pastes(req.prompt)
+            };
+            let content: Vec<Content> = blocks.into_iter().map(prompt_content).collect();
             let delivery = match req.delivery {
                 Some(PromptDelivery::Steer) => Delivery::Steer,
                 Some(PromptDelivery::Interrupt) => Delivery::Interrupt,

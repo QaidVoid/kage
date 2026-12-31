@@ -48,6 +48,18 @@ under it. Tab reaches the row, the diff and the buttons. Enter opens a
 row, and the arrow keys, Page Up, Page Down, Home and End scroll the
 focused diff.
 
+## drafts and pastes
+
+Every session keeps its own unsent prompt, and so does the new session
+screen. Text you type while a new session opens stays in the prompt, and
+nothing sends it but you. Ctrl+Z brings back text you cleared, until you
+switch to another session.
+
+A paste above 64 KiB goes as a file. kage saves it with your sessions and
+gives the model its path, so the agent reads it in parts. The prompt shows
+`[paste #1: 2.0 MB file]` in its place, and a line over the composer
+offers to put the text into the prompt instead or to remove it.
+
 ## slash commands
 
 Typing `/` in the composer lists the commands. The client has these of

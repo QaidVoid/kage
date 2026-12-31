@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use kage_client::Draft;
 use kage_client::wire::{ChangedFiles, NoticeTone, UiCommand, UiCompletion};
 use kage_client::{Session, TranscriptItem};
 use smudge::core::element::{Layer, Placement, Value};
@@ -838,7 +839,7 @@ fn suggestion_menu(
 
 /// Creates a handler for submitting the draft from the composer or shell.
 pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
-    let text = state.composer_text.clone();
+    let draft = state.draft.clone();
     let lines = state.transcript_lines.clone();
     let rows = state.transcript_rows.clone();
     let store = Rc::clone(&state.store);
@@ -849,10 +850,16 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     // the agent advertises it. A package's or a built-in slash command runs
     // instead of prompting; the text stays when the command needed a session
     // that is missing or got arguments it does not take. A session another kage
-    // process records takes nothing, and the text stays.
+    // process records takes nothing, and the text stays. A command takes its
+    // pastes as text.
     move |steer: bool| {
-        let prompt = text.get().to_string();
-        let trimmed = prompt.trim().to_owned();
+        let mut prompt = draft.get();
+        if prompt.text.starts_with('/') {
+            prompt.text = kage_client::paste::expand(&prompt.text, &prompt.pastes);
+            prompt.pastes.clear();
+        }
+        let trimmed = prompt.text.trim().to_owned();
+        prompt.text.clone_from(&trimmed);
         if trimmed.is_empty() || store.borrow().active_read_only().is_some() {
             return;
         }
@@ -935,26 +942,22 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
                     .is_some_and(|session| session.running || session.in_turn);
                 let steer_ok = store.state().steer_available();
                 if store.active_id().is_none() && !store.pending_prompt() {
-                    store.open_with_prompt(&trimmed);
+                    store.open_with_prompt(prompt);
                 } else if steer && running && steer_ok {
                     // An external session cannot steer, so the text
                     // queues as a plain prompt instead.
-                    if store.steer(&trimmed).is_err() {
-                        let _ = store.submit(&trimmed);
+                    if store.steer(prompt.clone()).is_err() {
+                        let _ = store.submit(prompt);
                     }
                 } else {
-                    let _ = store.submit(&trimmed);
-                }
-                if let Some(returned) = store.take_returned_prompt() {
-                    text.set(TextDocument::from(returned.as_str()));
-                    cleared = false;
+                    let _ = store.submit(prompt);
                 }
             }
             lines.set(super::bridge::transcript_lines_from_store(&store));
             rows.set(super::bridge::transcript_rows_from_store(&store));
         }
         if cleared {
-            text.set(TextDocument::default());
+            draft.set(Draft::default());
         }
     }
 }
@@ -967,6 +970,13 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let text = state.composer_text.clone();
     let rows = state.transcript_rows.clone();
     let store = Rc::clone(&state.store);
+    state.draft.keep(&store, {
+        let (rows, active) = (rows.clone(), state.active_session.clone());
+        move || {
+            rows.with(|_| ());
+            active.with(|_| ());
+        }
+    });
 
     let send = Rc::new(submit_handler(state));
 
@@ -1505,6 +1515,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .max_width(px(COMPOSER_MAX_WIDTH))
                 .align_items(Align::Start)
                 .child(active_chips(state, &rows))
+                .child(state.draft.files_view())
                 .child(show(move || progress_when().is_some(), {
                     let progress_text = progress_text.clone();
                     let open = progress_open.clone();
@@ -1987,7 +1998,7 @@ pub fn active_chips(
 
 /// `child` on its own line over the composer card, with the gap under it.
 /// The gap travels with the line, so a line that is not shown leaves none.
-fn above_card(child: impl IntoElement) -> Element<Panel> {
+pub(super) fn above_card(child: impl IntoElement) -> Element<Panel> {
     column()
         .padding_edges(smudge::core::style::Edges {
             top: 0.0,

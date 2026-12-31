@@ -232,6 +232,7 @@ fn running_an_mcp_prompt_during_a_run_sends_a_queued_prompt() {
         Ok(RunRequest::Submit {
             text: "/everything:complex_prompt 0.7 terse".into(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: true,
             session: None,
         })

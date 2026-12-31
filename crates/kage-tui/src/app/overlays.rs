@@ -224,7 +224,11 @@ impl App {
             self.request_clipboard_attach();
             return;
         }
-        self.input.paste(text);
+        if let Some(size) = self.input.paste(text) {
+            self.notify(format!(
+                "This paste is {size}, so it goes as a file the agent reads. Press ctrl+o to put it in the prompt instead."
+            ));
+        }
     }
 
     /// `:attach [path]` - queue an image for the next prompt. With a

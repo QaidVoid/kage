@@ -1,5 +1,7 @@
 //! Paste collapsing, image chips, and cursor movement.
 
+use std::sync::Arc;
+
 use super::*;
 
 impl InputState {
@@ -14,76 +16,76 @@ impl InputState {
 
     /// Insert pasted text at the cursor when in [`Mode::Insert`]. No-op
     /// in other modes so a stray paste in normal mode does not mutate
-    /// the prompt. Line breaks are kept, so a multi-line paste does not
-    /// auto-submit. Terminals send them as CR, CRLF or LF; all become
+    /// the prompt. Control sequences are dropped. Line breaks are kept,
+    /// so a multi-line paste does not auto-submit. Terminals send them as CR, CRLF or LF; all become
     /// LF. A paste of many lines or characters collapses to a
-    /// placeholder.
-    pub fn paste(&mut self, text: &str) {
+    /// placeholder, and the size of one that goes as a file is returned.
+    pub fn paste(&mut self, text: &str) -> Option<String> {
         if self.mode != Mode::Insert {
-            return;
+            return None;
         }
         self.reset_history_navigation();
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let lines = text.lines().count();
-        let chars = text.chars().count();
-        let size = if lines >= PASTE_COLLAPSE_LINES {
-            format!("{lines} lines")
-        } else if chars > PASTE_COLLAPSE_CHARS {
-            format!("{chars} chars")
-        } else {
+        let text = clean_paste(text);
+        if text.lines().count() < PASTE_COLLAPSE_LINES
+            && text.chars().count() <= PASTE_COLLAPSE_CHARS
+        {
             self.insert_text(&text);
-            return;
-        };
+            return None;
+        }
         self.snapshot_for_undo();
-        let id = self.content.next_paste_id;
-        self.content.next_paste_id = self.content.next_paste_id.wrapping_add(1);
-        let blob = PasteBlob { id, text, size };
-        let token = blob.placeholder();
-        self.content.pastes.push(blob);
+        let token = self.hold_paste(text);
         self.content.text.insert_str(self.content.cursor, &token);
         self.content.cursor += token.len();
         self.content.undo_dirty = false;
+        let held = self.content.pastes.last().filter(|paste| paste.is_file());
+        held.map(Paste::human_size)
     }
 
-    /// Replace every collapsed-paste placeholder in `s` with its full
-    /// text in one pass: each position takes the earliest matching
-    /// placeholder and the appended blob text is never rescanned. A
-    /// blob whose body itself contains another paste's placeholder is
-    /// therefore sent verbatim, as is a placeholder the user edited
-    /// until it no longer matches.
-    pub(crate) fn resolve_pastes(&self, s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut rest = s;
-        while !rest.is_empty() {
-            let mut earliest: Option<(usize, &PasteBlob)> = None;
-            for blob in &self.content.pastes {
-                let needle = blob.placeholder();
-                if let Some(pos) = rest.find(needle.as_str())
-                    && earliest.as_ref().is_none_or(|(best, _)| pos < *best)
-                {
-                    earliest = Some((pos, blob));
-                }
-            }
-            let Some((pos, blob)) = earliest else {
-                break;
-            };
-            out.push_str(&rest[..pos]);
-            out.push_str(&blob.text);
-            rest = &rest[pos + blob.placeholder().len()..];
+    /// Whether a placeholder in the draft stands for a held paste.
+    pub(super) fn holds_paste(&self) -> bool {
+        next_placeholder(&self.content.text, &self.content.pastes).is_some()
+    }
+
+    /// Take the pastes the prompt just taken sends as files.
+    pub(crate) fn take_pastes(&mut self) -> Box<[Paste]> {
+        std::mem::take(&mut self.content.pastes).into()
+    }
+
+    /// Hold `text` out of the draft and return the placeholder that
+    /// stands for it.
+    pub(super) fn hold_paste(&mut self, text: impl Into<Arc<str>>) -> String {
+        let id = self.content.next_paste_id;
+        self.content.next_paste_id = self.content.next_paste_id.wrapping_add(1);
+        let paste = Paste::new(id, text);
+        let token = paste.placeholder();
+        self.content.pastes.push(paste);
+        token
+    }
+
+    /// Put `text` back in front of the draft with the pastes its
+    /// placeholders stand for, numbered anew.
+    pub(crate) fn restore_draft(&mut self, text: &str, pastes: &[Paste]) {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some((at, paste)) = next_placeholder(rest, pastes) {
+            out.push_str(&rest[..at]);
+            let token = self.hold_paste(Arc::clone(&paste.text));
+            out.push_str(&token);
+            rest = &rest[at + paste.placeholder().len()..];
         }
         out.push_str(rest);
-        out
+        self.splice(0, 0, &out);
     }
 
     /// Expand all collapsed pastes inline (Ctrl+O): the draft becomes
     /// the full text and the registry is cleared. The cursor lands at
     /// the end so the user can keep typing after the expanded block.
     pub(crate) fn expand_pastes(&mut self) {
-        if self.content.pastes.is_empty() {
+        if !self.holds_paste() {
             return;
         }
         self.snapshot_for_undo();
-        self.content.text = self.resolve_pastes(&self.content.text);
+        self.content.text = expand_pastes(&self.content.text, &self.content.pastes);
         self.content.cursor = self.content.text.len();
         self.content.pastes.clear();
     }

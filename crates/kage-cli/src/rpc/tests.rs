@@ -39,6 +39,7 @@ use super::content::prompt_content;
 use super::host::Host;
 use super::mcp::prompt_commands;
 use super::*;
+use kage_client::paste::Paste;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -2123,6 +2124,31 @@ fn prompt_blocks_reach_the_engine_as_content() {
             },
         ]
     );
+}
+
+#[test]
+fn a_very_large_paste_is_saved_and_the_model_gets_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve(
+        vec![text_turn("read it"), text_turn("title")],
+        dir.path(),
+        dir.path(),
+    );
+    let params = serde_json::json!({"cwd": dir.path(), "mcpServers": []});
+    let created = h.client.request("session/new", params).unwrap();
+    let paste = Paste::new(1, "a line\n".repeat(20_000));
+    let params = serde_json::json!({
+        "sessionId": created["sessionId"],
+        "prompt": [ContentBlock::text("sum up [paste #1]"), paste.block()],
+    });
+    h.client.request("session/prompt", params).unwrap();
+    let request = h.mock.requests().swap_remove(0);
+    let Some(Content::Text { text }) = request.messages.last().unwrap().content.last() else {
+        panic!("the paste became no text: {request:#?}");
+    };
+    let (says, path) = text.rsplit_once(": ").unwrap();
+    assert_eq!(says, "[paste #1] is saved as a file, 136 KB in 20000 lines");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), *paste.text);
 }
 
 #[test]

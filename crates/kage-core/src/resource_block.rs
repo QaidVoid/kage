@@ -115,6 +115,15 @@ pub fn parse(text: &str) -> Option<ResourceRef> {
     })
 }
 
+/// The contents of a text block built by [`render`], or `None` when
+/// `text` is not one.
+#[must_use]
+pub fn body(text: &str) -> Option<String> {
+    parse(text)?;
+    let (_, body) = text.split_once('\n')?;
+    Some(unescape_body(body.strip_suffix(CLOSE)?.strip_suffix('\n')?))
+}
+
 fn escape(value: &str) -> String {
     value
         .replace('&', "&amp;")

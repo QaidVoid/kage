@@ -87,7 +87,6 @@ signal-hook = "0.4.4"
 similar = "3.2.0"
 stav = { version = "=0.8.0", default-features = false }
 tempfile = "3.27.0"
-terminal-colorsaurus = "1.0.3"
 thiserror = "2.0.21"
 toml = "1.1.6"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

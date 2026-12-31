@@ -20,6 +20,7 @@ use kage_core::display::Display;
 
 use crate::display::decode;
 use crate::frame::RequestId;
+use crate::paste::Paste;
 
 /// What the client knows after the frames it handled.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -83,23 +84,23 @@ impl State {
         self.sessions.get(id)
     }
 
-    /// Stores the composer text of `session_id`, replacing any earlier
+    /// Stores the unsent prompt of `session_id`, replacing any earlier
     /// draft. A session the state has not heard of holds no draft, so
     /// the call reports false.
-    pub fn set_draft(&mut self, session_id: &str, text: &str) -> bool {
+    pub fn set_draft(&mut self, session_id: &str, draft: Draft) -> bool {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return false;
         };
-        session.draft = Some(text.to_owned());
+        session.draft = Some(draft);
         true
     }
 
-    /// The composer text stored for `session_id`.
+    /// The unsent prompt stored for `session_id`.
     #[must_use]
-    pub fn draft(&self, session_id: &str) -> Option<&str> {
+    pub fn draft(&self, session_id: &str) -> Option<&Draft> {
         self.sessions
             .get(session_id)
-            .and_then(|session| session.draft.as_deref())
+            .and_then(|session| session.draft.as_ref())
     }
 
     /// Every open permission ask with the session that holds it, in
@@ -261,7 +262,7 @@ pub struct Session {
     pub last_stop: Option<StopReason>,
     /// The composer text the user typed here and has not sent, kept
     /// across switches away from the session.
-    pub draft: Option<String>,
+    pub draft: Option<Draft>,
     /// Why the session is read-only here, as the agent's read-only notice
     /// put it: another kage process records it, so it takes no prompts.
     pub read_only: Option<String>,
@@ -468,6 +469,45 @@ impl PermissionAsk {
             .iter()
             .find(|option| option.kind == kind)
             .map(|option| option.option_id.as_str())
+    }
+}
+
+/// A prompt the user has not sent: its text, and the long pastes whose
+/// placeholders stand in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Draft {
+    /// The text as the prompt box shows it.
+    pub text: String,
+    /// The pastes held out of the text.
+    pub pastes: Vec<Paste>,
+}
+
+impl Draft {
+    /// The blocks a client sends for this prompt: its text, then the
+    /// pastes that go as files. The text of any other paste takes the
+    /// place of its placeholder.
+    #[must_use]
+    pub fn blocks(&self) -> Vec<ContentBlock> {
+        let (files, inline): (Vec<Paste>, Vec<Paste>) =
+            self.pastes.iter().cloned().partition(Paste::is_file);
+        let text = crate::paste::expand(&self.text, &inline);
+        let files = files
+            .iter()
+            .filter(|paste| text.contains(&paste.placeholder()))
+            .map(Paste::block)
+            .collect::<Vec<_>>();
+        let mut blocks = vec![ContentBlock::text(text)];
+        blocks.extend(files);
+        blocks
+    }
+}
+
+impl From<&str> for Draft {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            pastes: Vec::new(),
+        }
     }
 }
 

@@ -131,63 +131,9 @@ fn plain_text(line: &Line<'_>) -> String {
         })
         .map(|span| span.content.as_ref())
         .collect();
-    let mut text = strip_controls(&raw);
+    let mut text = kage_client::paste::strip_controls(&raw);
     text.truncate(text.trim_end().len());
     text
-}
-
-/// Remove terminal control sequences and non-printing controls from
-/// `text`, keeping newlines and tabs. CSI, OSC, DCS, SOS, PM and APC
-/// sequences are consumed whole so their payload cannot leak into the
-/// printed transcript.
-fn strip_controls(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => skip_escape(&mut chars),
-            '\n' | '\t' => out.push(c),
-            '\u{80}'..='\u{9f}' => {}
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Consume one escape sequence, leaving the iterator after its final
-/// byte. A lone ESC is dropped.
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    match chars.next() {
-        Some('[') => {
-            for c in chars.by_ref() {
-                if ('\u{40}'..='\u{7e}').contains(&c) {
-                    break;
-                }
-            }
-        }
-        Some(']' | 'P' | 'X' | '^' | '_') => skip_string_sequence(chars),
-        Some('(' | ')' | '*' | '+' | '#' | '%') => {
-            chars.next();
-        }
-        Some(_) | None => {}
-    }
-}
-
-/// Consume an OSC or other string sequence up to BEL or ST.
-fn skip_string_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{7}' => break,
-            '\u{1b}' => {
-                if chars.peek() == Some(&'\\') {
-                    chars.next();
-                }
-                break;
-            }
-            _ => {}
-        }
-    }
 }
 
 #[cfg(test)]

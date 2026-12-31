@@ -564,3 +564,100 @@ fn feedback_typed_into_an_approval_is_sent_on_enter() {
     assert_eq!(answer["outcome"]["optionId"], "reject");
     assert!(answer.to_string().contains("\"no\""), "{answer}");
 }
+
+/// Presses `letter` with Ctrl in the focused field.
+fn chord(app: &mut App, letter: &str) {
+    app.handle_event(InputEvent::Key(KeyEvent {
+        key: Key::Character(letter.to_owned()),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+        text: None,
+    }));
+    app.frame();
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for typed in text.chars() {
+        key(app, Key::Character(typed.to_string()));
+    }
+}
+
+#[test]
+fn a_draft_stays_with_the_session_it_was_typed_in() {
+    let (mut app, state) = shell();
+    let shown = || state.composer_text.get().to_string();
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "for the first");
+    click(&mut app, SECOND_PROMPT);
+    assert_eq!(shown(), "");
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "for the second");
+    click(&mut app, FIRST_PROMPT);
+    assert_eq!(shown(), "for the first");
+    click(&mut app, SECOND_PROMPT);
+    assert_eq!(shown(), "for the second");
+}
+
+#[test]
+fn text_typed_while_a_session_opens_goes_along_and_is_not_sent() {
+    let (mut app, state) = shell();
+    click_at(&mut app, 56.0, 48.0);
+    type_text(&mut app, "start");
+    key(&mut app, Key::Enter);
+    let (opening, _) = request(state.store.borrow_mut().take_outgoing(), "session/new");
+    type_text(&mut app, "and then");
+    state.apply_event(&Event::Frame(session_opened(opening, "fresh")));
+    app.frame();
+    assert_eq!(state.composer_text.get().to_string(), "and then");
+    let (_, params) = request(state.store.borrow_mut().take_outgoing(), "session/prompt");
+    assert_eq!(params["prompt"], json!([{"type": "text", "text": "start"}]));
+}
+
+#[test]
+fn a_prompt_whose_session_does_not_open_comes_back() {
+    let (mut app, state) = shell();
+    click_at(&mut app, 56.0, 48.0);
+    type_text(&mut app, "start");
+    key(&mut app, Key::Enter);
+    let (opening, _) = request(state.store.borrow_mut().take_outgoing(), "session/new");
+    state.apply_event(&Event::Frame(Frame::Failure {
+        id: opening,
+        error: kage_client::RpcError::new(-32603, "no provider"),
+    }));
+    app.frame();
+    assert_eq!(state.composer_text.get().to_string(), "start");
+}
+
+#[test]
+fn a_very_large_paste_goes_as_a_file_unless_put_in_the_prompt() {
+    let (mut app, state) = shell();
+    let big = "line of a log\n".repeat(10_000);
+    let mut clipboard = MemoryClipboard::default();
+    clipboard.set(big.clone());
+    app.set_clipboard(Box::new(clipboard));
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "why? ");
+    let paste = |app: &mut App| {
+        chord(app, "v");
+        app.frame();
+        app.frame();
+    };
+    paste(&mut app);
+    let prompt = "why? [paste #1: 136 KB file]";
+    assert_eq!(state.composer_text.get().to_string(), prompt);
+    key(&mut app, Key::Enter);
+    let (_, params) = request(state.store.borrow_mut().take_outgoing(), "session/prompt");
+    assert_eq!(params["prompt"][0]["text"], prompt);
+    assert_eq!(params["prompt"][1]["resource"]["text"], big);
+
+    paste(&mut app);
+    click(&mut app, "Put in prompt");
+    assert_eq!(state.composer_text.get().to_string(), big);
+}

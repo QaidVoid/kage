@@ -9,7 +9,7 @@
 //! [`App::set_engine_events`].
 
 pub(crate) use std::io::Write;
-pub(crate) use std::sync::mpsc::{Sender, TrySendError};
+pub(crate) use std::sync::mpsc::{SendError, Sender};
 pub(crate) use std::sync::{Arc, Mutex};
 pub(crate) use std::time::{Duration, Instant};
 
@@ -116,6 +116,8 @@ pub enum RunRequest {
         text: String,
         /// Queued image attachments, in attach order.
         images: Vec<crate::image::AttachedImage>,
+        /// The pastes sent as files, whose placeholders stand in `text`.
+        pastes: Box<[Paste]>,
         /// While a run is in flight: `true` delivers the prompt after
         /// the run ends, `false` steers it into the run at the next
         /// turn boundary. Ignored while idle.
@@ -131,6 +133,8 @@ pub enum RunRequest {
         text: String,
         /// Queued image attachments, in attach order.
         images: Vec<crate::image::AttachedImage>,
+        /// The pastes sent as files, whose placeholders stand in `text`.
+        pastes: Box<[Paste]>,
     },
     /// Trip the agent loop's cancellation flag.
     Cancel {
@@ -467,6 +471,7 @@ pub(crate) type LoginRunner = std::sync::Arc<dyn Fn(Option<&str>) -> bool + Send
 /// The error says why the login failed and never carries a secret.
 pub(crate) type McpLoginRunner = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
+use kage_client::paste::Paste;
 use kage_core::permissions::PermissionMode;
 pub use kage_core::protocol::{NoticeLevel, PermissionDecision};
 

@@ -18,7 +18,7 @@ use kage_client::wire::{
     PermissionOptionKind, SessionConfigOption, UiCommand, UiCompletion,
 };
 use kage_client::{
-    Change, Client, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
+    Change, Client, Draft, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
     TranscriptItem,
 };
 use kage_core::keymap::Key;
@@ -239,7 +239,7 @@ pub struct Store {
     active: Option<String>,
     /// The prompt typed on the welcome pane, waiting for the session
     /// it opens.
-    pending_prompt: Option<String>,
+    pending_prompt: Option<Draft>,
     /// The `session/new` request the user asked for, until it answers.
     /// Only its session becomes active; a session that opens on its own
     /// leaves the welcome pane where it is.
@@ -248,7 +248,15 @@ pub struct Store {
     opening_external: bool,
     /// A welcome prompt whose session failed to open, for the composer
     /// to take back.
-    returned_prompt: Option<String>,
+    returned_prompt: Option<Draft>,
+    /// The session whose draft the composer shows, `None` for the welcome
+    /// pane.
+    drafted: Option<String>,
+    /// The unsent prompt of the welcome pane while a session is open.
+    welcome_draft: Draft,
+    /// The session that last opened from the welcome pane. What was typed
+    /// while it opened belongs to it.
+    opened: Option<String>,
     /// The options a welcome card chose, set on the session the welcome
     /// prompt opens before the prompt goes out.
     held_options: Vec<(String, String)>,
@@ -405,6 +413,9 @@ impl Store {
             opening: None,
             opening_external: false,
             returned_prompt: None,
+            drafted: None,
+            welcome_draft: Draft::default(),
+            opened: None,
             held_options: Vec::new(),
             held_plan: false,
             bypass_used: false,
@@ -1406,9 +1417,10 @@ impl Store {
                 if external {
                     self.held_options.clear();
                     self.held_plan = false;
-                    if let Some(text) = self.pending_prompt.take() {
-                        let _ = self.client.prompt(&id, vec![ContentBlock::text(text)]);
+                    if let Some(prompt) = self.pending_prompt.take() {
+                        let _ = self.client.prompt(&id, prompt.blocks());
                     }
+                    self.opened = Some(id.clone());
                     self.leave_active();
                     self.active = Some(id);
                     return;
@@ -1438,9 +1450,10 @@ impl Store {
                     }
                     self.client.set_config_option(&id, "mode", PLAN_MODE);
                 }
-                if let Some(text) = self.pending_prompt.take() {
-                    let _ = self.client.prompt(&id, vec![ContentBlock::text(text)]);
+                if let Some(prompt) = self.pending_prompt.take() {
+                    let _ = self.client.prompt(&id, prompt.blocks());
                 }
+                self.opened = Some(id.clone());
                 self.leave_active();
                 self.active = Some(id);
             }
@@ -1448,8 +1461,9 @@ impl Store {
         }
     }
 
-    /// The welcome prompt whose session failed to open, taken once.
-    pub fn take_returned_prompt(&mut self) -> Option<String> {
+    /// The prompt that goes back to the composer, taken once: one whose
+    /// session failed to open, or one a rewind dropped.
+    pub fn take_returned_prompt(&mut self) -> Option<Draft> {
         self.returned_prompt.take()
     }
 
@@ -1574,11 +1588,11 @@ impl Store {
         }
     }
 
-    /// Opens a fresh session to carry `text`, the prompt a welcome
+    /// Opens a fresh session to carry `prompt`, which a welcome
     /// pane took. The prompt goes out the moment the session is live;
     /// until then [`Store::pending_prompt`] tells whether one waits.
-    pub fn open_with_prompt(&mut self, text: &str) {
-        self.pending_prompt = Some(text.to_owned());
+    pub fn open_with_prompt(&mut self, prompt: impl Into<Draft>) {
+        self.pending_prompt = Some(prompt.into());
         self.new_session();
     }
 
@@ -1598,19 +1612,19 @@ impl Store {
         true
     }
 
-    /// Sends or queues `text` on the active session: plain when idle,
+    /// Sends or queues `prompt` on the active session: plain when idle,
     /// queued while a run is in flight. Reports what became of it.
     #[must_use]
-    pub fn submit(&mut self, text: &str) -> Option<PromptOutcome> {
+    pub fn submit(&mut self, prompt: impl Into<Draft>) -> Option<PromptOutcome> {
         let id = self.active.clone()?;
-        let outcome = self.client.prompt(&id, vec![ContentBlock::text(text)]);
+        let outcome = self.client.prompt(&id, prompt.into().blocks());
         Some(outcome)
     }
 
-    /// Steers the run in flight on the active session with `text`.
+    /// Steers the run in flight on the active session with `prompt`.
     /// Reports why nothing went out: no session, no run, or the agent
     /// never advertised steering.
-    pub fn steer(&mut self, text: &str) -> Result<u64, SteerError> {
+    pub fn steer(&mut self, prompt: impl Into<Draft>) -> Result<u64, SteerError> {
         let Some(id) = self.active.clone() else {
             return Err(SteerError::NotRunning);
         };
@@ -1618,7 +1632,7 @@ impl Store {
         if self.active_external_agent().is_some() {
             return Err(SteerError::NotAdvertised);
         }
-        self.client.steer(&id, vec![ContentBlock::text(text)])
+        self.client.steer(&id, prompt.into().blocks())
     }
 
     /// Cancels the run of the active session. Reports whether there
@@ -1853,7 +1867,7 @@ impl Store {
                 _ => None,
             })
             .collect();
-        self.returned_prompt = Some(text.join("\n"));
+        self.returned_prompt = Some(text.join("\n").as_str().into());
         self.notes
             .push(Note::new(NoticeTone::Success, "Rewound".to_owned()));
     }
@@ -2428,18 +2442,30 @@ impl Store {
             .is_empty()
     }
 
-    /// Stores the composer draft of `session`, when the state knows
-    /// it.
-    pub fn set_draft(&mut self, session: Option<&str>, text: &str) {
-        if let Some(id) = session {
-            self.client.set_draft(id, text);
+    /// Follows the active session with the composer: when another one, or
+    /// the welcome pane, is on screen than the last time, `shown`, the draft
+    /// the composer shows, is kept for the one that was left, and the draft
+    /// of the new one is returned. Text typed on the welcome pane while its
+    /// session opened stays where it is.
+    pub fn follow_draft(&mut self, shown: impl FnOnce() -> Draft) -> Option<Draft> {
+        if self.drafted == self.active {
+            return None;
         }
-    }
-
-    /// The stored draft of `session`.
-    #[must_use]
-    pub fn draft(&self, session: &str) -> Option<&str> {
-        self.state().draft(session)
+        let left = std::mem::replace(&mut self.drafted, self.active.clone());
+        let opened = self.opened.take();
+        if left.is_none() && opened == self.active {
+            return None;
+        }
+        match left {
+            Some(id) => {
+                self.client.set_draft(&id, shown());
+            }
+            None => self.welcome_draft = shown(),
+        }
+        Some(match &self.active {
+            Some(id) => self.state().draft(id).cloned().unwrap_or_default(),
+            None => std::mem::take(&mut self.welcome_draft),
+        })
     }
 
     /// Why the active session is read-only here, when another kage
@@ -3195,7 +3221,13 @@ mod tests {
         store.take_outgoing();
         store.open_with_prompt("draft");
         assert!(store.take_outgoing().is_empty());
-        assert_eq!(store.take_returned_prompt().as_deref(), Some("draft"));
+        assert_eq!(
+            store
+                .take_returned_prompt()
+                .map(|prompt| prompt.text)
+                .as_deref(),
+            Some("draft")
+        );
         store.hold_option("model", "acp:claude");
         store.open_with_prompt("draft");
         assert_eq!(
@@ -3210,7 +3242,13 @@ mod tests {
         store.hold_option("model", "acp:claude");
         store.open_with_prompt("hello");
         assert!(store.take_outgoing().is_empty());
-        assert_eq!(store.take_returned_prompt().as_deref(), Some("hello"));
+        assert_eq!(
+            store
+                .take_returned_prompt()
+                .map(|prompt| prompt.text)
+                .as_deref(),
+            Some("hello")
+        );
         assert!(!store.take_notes().is_empty());
 
         store.handshake(false);
@@ -3642,7 +3680,7 @@ mod tests {
         store.absorb(init_answer(Some("0.1.0"), true, true));
         let _ = store.take_outgoing();
         open_session(&mut store, 3, "s1");
-        store.pending_prompt = Some("draft".to_owned());
+        store.pending_prompt = Some("draft".into());
         store.new_session();
         let dead = store
             .take_outgoing()
@@ -3857,32 +3895,6 @@ mod tests {
             !loads(&store.take_outgoing(), "s1"),
             "a session that stayed needs no load"
         );
-    }
-
-    #[test]
-    fn the_draft_survives_a_switch_away_and_back() {
-        let mut store = Store::new("/w", false);
-        store.set_connect(State::Connected);
-        run_commands(&mut store);
-        let _ = store.take_outgoing();
-        store.absorb(init_answer(Some("0.1.0"), true, true));
-        let _ = store.take_outgoing();
-        open_session(&mut store, 3, "s1");
-        open_session(&mut store, 4, "s2");
-
-        store.set_active("s1");
-        let active = store.active_id().map(str::to_owned);
-        store.set_draft(active.as_deref(), "typed and never sent");
-        store.set_active("s2");
-        let active = store.active_id().map(str::to_owned);
-        store.set_draft(active.as_deref(), "another session, another draft");
-        store.set_active("s1");
-        assert_eq!(
-            store.draft("s1"),
-            Some("typed and never sent"),
-            "switching back restores the draft"
-        );
-        assert_eq!(store.draft("s2"), Some("another session, another draft"));
     }
 
     #[test]
@@ -4318,7 +4330,10 @@ mod tests {
         assert!(!store.pending_prompt(), "nothing waits on a failed open");
         assert_eq!(store.active_id(), None);
         assert_eq!(
-            store.take_returned_prompt().as_deref(),
+            store
+                .take_returned_prompt()
+                .map(|prompt| prompt.text)
+                .as_deref(),
             Some("fix the flake")
         );
         assert!(store.take_outgoing().is_empty(), "no prompt went out");
@@ -4991,7 +5006,13 @@ mod tests {
             result: serde_json::json!({"prompt": [{"type": "text", "text": "again"}]}),
         });
         assert_eq!(store.active_id(), Some("s1"), "no copy opens");
-        assert_eq!(store.take_returned_prompt().as_deref(), Some("again"));
+        assert_eq!(
+            store
+                .take_returned_prompt()
+                .map(|prompt| prompt.text)
+                .as_deref(),
+            Some("again")
+        );
     }
 
     #[test]

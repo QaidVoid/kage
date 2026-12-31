@@ -122,7 +122,7 @@ impl App {
                 format!("/{head} {rest}")
             };
             let queue = self.prompt_queue(&text, queue);
-            self.send_prompt(text, Vec::new(), queue, None);
+            self.send_prompt(text, Vec::new(), Box::default(), queue, None);
             return CommandResult::Done(None);
         }
 
@@ -134,7 +134,7 @@ impl App {
             if self.focus.is_some() && queue {
                 return CommandResult::ValidationError(SUBAGENT_QUEUE_REFUSAL.to_owned());
             }
-            self.send_prompt(prompt, Vec::new(), queue, self.focus);
+            self.send_prompt(prompt, Vec::new(), Box::default(), queue, self.focus);
             return CommandResult::Done(None);
         }
 
@@ -634,6 +634,7 @@ impl App {
                 let _ = self.send_request(RunRequest::Submit {
                     text: task.to_owned(),
                     images: Vec::new(),
+                    pastes: Box::default(),
                     queue: false,
                     session: None,
                 });
@@ -682,6 +683,7 @@ impl App {
                 let _ = self.send_request(RunRequest::Submit {
                     text: task.to_owned(),
                     images: Vec::new(),
+                    pastes: Box::default(),
                     queue: false,
                     session: None,
                 });

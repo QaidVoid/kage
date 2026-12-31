@@ -22,11 +22,11 @@
 //! without asking for a key press.
 
 use std::collections::VecDeque;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal as _, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Once, mpsc};
+use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 #[cfg(unix)]
@@ -40,6 +40,8 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{self, EnterAlternateScreen};
+
+use kage_core::sync::lock;
 
 use crate::error::TuiError;
 use crate::theme::ColorDepth;
@@ -355,17 +357,13 @@ impl InputReader {
         let thread = {
             let (stop, reading) = (Arc::clone(&stop), Arc::clone(&reading));
             thread::spawn(move || {
-                let mut replies = ReplyFilter::default();
-                let mut ready = VecDeque::new();
+                let mut source = lock(&EARLY).take().unwrap_or_default();
                 loop {
                     reading.store(true, Ordering::SeqCst);
                     if stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    let event = match ready.pop_front() {
-                        Some(event) => Ok(event),
-                        None => next_event(&mut replies, &mut ready),
-                    };
+                    let event = source.next();
                     reading.store(false, Ordering::SeqCst);
                     let failed = event.is_err();
                     if event_tx.send(event).is_err() || failed || resume_rx.recv().is_err() {
@@ -426,18 +424,155 @@ impl Drop for InputReader {
     }
 }
 
-/// Read until an event gets past `replies`, queueing any others it
-/// releases along with it in `ready`.
-fn next_event(replies: &mut ReplyFilter, ready: &mut VecDeque<Event>) -> io::Result<Event> {
-    loop {
-        if replies.holding() && !event::poll(REPLY_GAP)? {
-            ready.extend(replies.release());
-        } else {
-            ready.extend(replies.push(event::read()?));
+/// How long the keys of one paste may lie apart in a terminal that types
+/// pastes as keys. Held keys repeat more slowly.
+const BURST_GAP: Duration = Duration::from_millis(5);
+
+/// The number of keys that arrive at once only when they were pasted.
+const BURST_KEYS: usize = 16;
+
+/// The events of the terminal, without the replies [`ReplyFilter`]
+/// drops, and with a paste in one piece even in a terminal that types it
+/// as keys.
+#[derive(Default)]
+struct EventSource {
+    replies: ReplyFilter,
+    ready: VecDeque<Event>,
+    /// Whether the terminal marks its pastes, so keys are always typed.
+    marks_pastes: bool,
+}
+
+impl EventSource {
+    /// Read until there is an event to deliver.
+    fn next(&mut self) -> io::Result<Event> {
+        loop {
+            if let Some(event) = self.ready.pop_front() {
+                return Ok(event);
+            }
+            self.read()?;
         }
-        if let Some(event) = ready.pop_front() {
-            return Ok(event);
+    }
+
+    /// Read what the terminal sends next and queue what it leaves to
+    /// deliver.
+    fn read(&mut self) -> io::Result<()> {
+        if self.replies.holding() && !event::poll(REPLY_GAP)? {
+            self.ready.extend(self.replies.release());
+            return Ok(());
         }
+        let event = event::read()?;
+        self.marks_pastes |= matches!(event, Event::Paste(_));
+        if self.marks_pastes || self.replies.holding() || typed_char(&event).is_none() {
+            self.ready.extend(self.replies.push(event));
+            return Ok(());
+        }
+        self.read_burst(event)
+    }
+
+    /// Read the text keys that follow `first` without a pause and deliver
+    /// them with it.
+    fn read_burst(&mut self, first: Event) -> io::Result<()> {
+        let mut breaks = typed_char(&first) == Some('\n');
+        let mut burst = vec![first];
+        let mut after = None;
+        loop {
+            let pasting = burst.len() >= BURST_KEYS || (breaks && burst.len() > 1);
+            let gap = if pasting { BURST_GAP } else { Duration::ZERO };
+            if !event::poll(gap)? {
+                break;
+            }
+            let event = event::read()?;
+            let Some(c) = typed_char(&event) else {
+                after = Some(event);
+                break;
+            };
+            breaks |= c == '\n';
+            burst.push(event);
+        }
+        self.ready.extend(join_burst(burst));
+        if let Some(event) = after {
+            self.ready.extend(self.replies.push(event));
+        }
+        Ok(())
+    }
+}
+
+/// What the terminal sent before the reader started, such as text typed
+/// while kage starts, for the reader to deliver first.
+static EARLY: Mutex<Option<EventSource>> = Mutex::new(None);
+
+/// Ask the terminal for its background color and return its answer, such
+/// as `rgb:1e1e/1e1e/2e2e`. `None` when none comes within `timeout`. What
+/// the user types meanwhile is kept for the prompt. Call it before the
+/// TUI starts.
+pub(crate) fn query_background(timeout: Duration) -> Option<String> {
+    let answers = std::env::var("TERM").is_ok_and(|term| {
+        !matches!(term.as_str(), "dumb" | "screen" | "Eterm") && !term.starts_with("screen.")
+    });
+    if !answers || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return None;
+    }
+    terminal::enable_raw_mode().ok()?;
+    let mut source = EventSource::default();
+    let _ = ask_background(&mut source, timeout);
+    let _ = terminal::disable_raw_mode();
+    let reply = source.replies.reply.take();
+    *lock(&EARLY) = Some(source);
+    reply?.strip_prefix("11;").map(str::to_owned)
+}
+
+fn ask_background(source: &mut EventSource, timeout: Duration) -> io::Result<()> {
+    let mut out = io::stdout();
+    out.write_all(b"\x1b]11;?\x07")?;
+    out.flush()?;
+    let deadline = Instant::now() + timeout;
+    while source.replies.reply.is_none()
+        && event::poll(deadline.saturating_duration_since(Instant::now()))?
+    {
+        source.read()?;
+    }
+    Ok(())
+}
+
+/// The character a plain text key types, with a line break for Enter and
+/// for the line feed some terminals send instead.
+fn typed_char(event: &Event) -> Option<char> {
+    let Event::Key(key) = event else {
+        return None;
+    };
+    if is_key(event, KeyModifiers::CONTROL, 'j') {
+        return Some('\n');
+    }
+    if key.kind != KeyEventKind::Press || !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char(c) => Some(c),
+        KeyCode::Tab => Some('\t'),
+        KeyCode::Enter if key.modifiers.is_empty() => Some('\n'),
+        _ => None,
+    }
+}
+
+/// `burst`, keys read without a pause between them, as one paste when a
+/// line break stands before more text or when nobody types that many at
+/// once. One Enter at the very end stays a key, so typing ahead and
+/// submitting works, and so does the `!` before a line, which arms the
+/// shell.
+fn join_burst(mut burst: Vec<Event>) -> Vec<Event> {
+    let text: String = burst.iter().filter_map(typed_char).collect();
+    let line = text.strip_suffix('\n').unwrap_or(&text);
+    if line.contains('\n') && !line.trim().is_empty() {
+        vec![Event::Paste(text)]
+    } else if line.chars().count() >= BURST_KEYS {
+        let enter = burst.split_off(line.chars().count());
+        let shell = line.strip_prefix('!');
+        burst.truncate(usize::from(shell.is_some()));
+        burst.push(Event::Paste(shell.unwrap_or(line).to_owned()));
+        burst.extend(enter);
+        burst
+    } else {
+        burst
     }
 }
 
@@ -449,6 +584,8 @@ fn next_event(replies: &mut ReplyFilter, ready: &mut VecDeque<Event>) -> io::Res
 struct ReplyFilter {
     held: Vec<Event>,
     body: String,
+    /// The body of the last complete reply.
+    reply: Option<String>,
 }
 
 impl ReplyFilter {
@@ -481,7 +618,7 @@ impl ReplyFilter {
                 || is_key(&event, KeyModifiers::ALT, '\\'))
         {
             self.held.clear();
-            self.body.clear();
+            self.reply = Some(std::mem::take(&mut self.body));
             return Vec::new();
         }
         let mut out = self.release();
@@ -582,7 +719,7 @@ mod tests {
 
     use super::{
         BRACKETED_PASTE_OWNED, KITTY_FLAGS_OWNED, MOUSE_CAPTURE_OWNED, OwnedModes, ReplyFilter,
-        edit_line, release_owned_modes, restore_suspended, take_owned_modes,
+        edit_line, join_burst, release_owned_modes, restore_suspended, take_owned_modes,
     };
 
     fn key(code: KeyCode) -> Event {
@@ -788,5 +925,43 @@ mod tests {
         let buf = terminal.backend().buffer();
         let line: String = (0..5).map(|x| buf[(x, 0)].symbol().to_owned()).collect();
         assert_eq!(line, "hello");
+    }
+
+    fn keys(text: &str) -> Vec<Event> {
+        text.chars()
+            .map(|c| {
+                key(match c {
+                    '\n' => KeyCode::Enter,
+                    c => KeyCode::Char(c),
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lines_that_arrive_at_once_are_a_paste_and_not_keys() {
+        for text in ["y\nq", "one\ntwo\n", "a whole line without a break"] {
+            assert_eq!(join_burst(keys(text)), vec![Event::Paste(text.to_owned())]);
+        }
+    }
+
+    #[test]
+    fn a_line_typed_ahead_is_still_submitted_by_its_enter() {
+        assert_eq!(join_burst(keys("fix it\n")), keys("fix it\n"));
+        assert_eq!(
+            join_burst(keys("fix the failing test\n")),
+            vec![
+                Event::Paste("fix the failing test".to_owned()),
+                key(KeyCode::Enter),
+            ],
+        );
+        assert_eq!(
+            join_burst(keys("!cargo test --all\n")),
+            vec![
+                key(KeyCode::Char('!')),
+                Event::Paste("cargo test --all".to_owned()),
+                key(KeyCode::Enter),
+            ],
+        );
     }
 }

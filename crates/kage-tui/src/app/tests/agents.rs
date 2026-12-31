@@ -225,6 +225,7 @@ fn an_agent_ask_is_labeled_and_its_feedback_goes_to_the_agent() {
             RunRequest::Submit {
                 text: "use ls".to_owned(),
                 images: Vec::new(),
+                pastes: Box::default(),
                 queue: false,
                 session: Some(child),
             },
@@ -777,6 +778,7 @@ fn enter_steers_the_focused_agent_and_tab_keeps_its_draft() {
         [RunRequest::Submit {
             text: "also defaults".into(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: false,
             session: Some(child),
         }]
@@ -2677,7 +2679,13 @@ fn a_rejected_child_prompt_without_a_pending_row_returns_above_the_draft() {
 fn rejected_steering_returns_to_its_child_draft_after_focus_changes() {
     let (mut app, _rx, events, child) = focused_app();
     type_text(&mut app, "child draft");
-    app.send_prompt("rejected steer".into(), Vec::new(), false, Some(child));
+    app.send_prompt(
+        "rejected steer".into(),
+        Vec::new(),
+        Box::default(),
+        false,
+        Some(child),
+    );
     let sibling = spawn_agent(&mut app, &events, "a2", "general");
     app.focus_agent(sibling);
     type_text(&mut app, "sibling draft");
@@ -2864,6 +2872,7 @@ fn an_mcp_prompt_with_a_finished_agent_focused_goes_to_the_main_session() {
         Ok(RunRequest::Submit {
             text: "/everything:simple_prompt".into(),
             images: Vec::new(),
+            pastes: Box::default(),
             queue: true,
             session: None,
         })

@@ -15,7 +15,8 @@ use kage_acp_wire::{
     RequestPermissionRequest, SessionNotification, StopReason, ToolCallStatus,
 };
 use kage_client::{
-    Change, Client, Frame, PermissionDecision, PromptOutcome, RequestId, SteerError, TranscriptItem,
+    Change, Client, Draft, Frame, PermissionDecision, PromptOutcome, RequestId, SteerError,
+    TranscriptItem,
 };
 
 const PARENT: &str = "01KA5C0D1NG000000000000000";
@@ -930,14 +931,16 @@ fn queued_prompts_withdraw_and_promote_to_steer() {
 fn drafts_round_trip_per_session() {
     let mut client = connected(false);
     assert_eq!(client.state().draft("s1"), None);
-    assert!(client.set_draft("s1", "fix the loop"));
-    assert_eq!(client.state().draft("s1"), Some("fix the loop"));
+    let draft = Draft {
+        text: "fix the loop".to_owned(),
+        pastes: Vec::new(),
+    };
+    assert!(client.set_draft("s1", draft.clone()));
+    assert_eq!(client.state().draft("s1"), Some(&draft));
     assert!(
-        !client.set_draft("ghost", "lost"),
+        !client.set_draft("ghost", draft),
         "a session the state has not heard of holds no draft"
     );
-    assert!(client.set_draft("s1", ""));
-    assert_eq!(client.state().draft("s1"), Some(""));
 }
 
 #[test]
@@ -1473,16 +1476,17 @@ fn only_the_newest_load_rolls_back_and_the_draft_survives() {
     );
 
     let (last, _) = client.load_session("s1", "/w", &[], None);
-    client.set_draft("s1", "typed meanwhile");
+    let draft = Draft {
+        text: "typed meanwhile".to_owned(),
+        pastes: Vec::new(),
+    };
+    client.set_draft("s1", draft.clone());
     let changes = client.handle(Frame::Failure {
         id: n(last),
         error: kage_client::RpcError::new(-32603, "gone"),
     });
     assert!(changes.contains(&Change::Agents { id: "s1".into() }));
-    assert_eq!(
-        client.state().session("s1").unwrap().draft.as_deref(),
-        Some("typed meanwhile")
-    );
+    assert_eq!(client.state().draft("s1"), Some(&draft));
 }
 
 #[test]

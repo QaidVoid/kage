@@ -33,8 +33,8 @@ use crate::change::Change;
 use crate::display::discard_details;
 use crate::frame::{Frame, RequestId, RpcError};
 use crate::state::{
-    DialogAsk, PermissionAsk, PluginUi, QueuedPrompt, Session, State, ToolCallItem, TranscriptItem,
-    Usage,
+    DialogAsk, Draft, PermissionAsk, PluginUi, QueuedPrompt, Session, State, ToolCallItem,
+    TranscriptItem, Usage,
 };
 
 /// The method an agent calls to ask for a tool call's verdict.
@@ -336,8 +336,8 @@ impl Client {
 
     /// Stores the composer draft of `session_id`. See
     /// [`State::set_draft`].
-    pub fn set_draft(&mut self, session_id: &str, text: &str) -> bool {
-        self.state.set_draft(session_id, text)
+    pub fn set_draft(&mut self, session_id: &str, draft: Draft) -> bool {
+        self.state.set_draft(session_id, draft)
     }
 
     /// Applies one incoming message and reports what moved. Server
@@ -1690,7 +1690,7 @@ impl Client {
         // The agent echoes a prompt only to the other clients, so the
         // transcript gets its own copy here.
         session.items.push(TranscriptItem::User {
-            content: prompt.clone(),
+            content: crate::paste::shown(&prompt),
             steered: delivery == Some(PromptDelivery::Steer),
         });
         self.outgoing.push(Frame::Request {

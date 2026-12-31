@@ -394,6 +394,7 @@ fn feedback_denies_then_submits_the_text() {
             RunRequest::Submit {
                 text: "use ls".to_owned(),
                 images: Vec::new(),
+                pastes: Box::default(),
                 queue: false,
                 session: None,
             },

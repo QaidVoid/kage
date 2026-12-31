@@ -87,7 +87,7 @@ fn ratio(a: Color, b: Color) -> Option<f64> {
 
 /// The WCAG 2 relative luminance of a color that looks the same in every
 /// terminal.
-fn luminance(color: Color) -> Option<f64> {
+pub(super) fn luminance(color: Color) -> Option<f64> {
     let (r, g, b) = match color {
         Color::Rgb(r, g, b) => (r, g, b),
         Color::Indexed(i) if i >= 16 => indexed_rgb(i),

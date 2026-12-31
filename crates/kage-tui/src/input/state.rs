@@ -415,9 +415,20 @@ impl InputState {
             Some(idx) => idx - 1,
         };
         self.history_cursor = Some(next);
-        self.content.text.clone_from(&self.history[next]);
+        self.recall_history(next);
         self.content.cursor = self.content.text.len();
         self.content.undo_dirty = true;
+    }
+
+    /// Shows entry `at` as the draft, one too large for the prompt as the
+    /// placeholder of a held paste.
+    fn recall_history(&mut self, at: usize) {
+        let entry = self.history[at].clone();
+        self.content.text = if entry.len() > FILE_BYTES {
+            self.hold_paste(entry)
+        } else {
+            entry
+        };
     }
 
     pub(crate) fn history_next(&mut self) {
@@ -427,7 +438,7 @@ impl InputState {
         if idx + 1 < self.history.len() {
             let next = idx + 1;
             self.history_cursor = Some(next);
-            self.content.text.clone_from(&self.history[next]);
+            self.recall_history(next);
             self.content.cursor = self.content.text.len();
         } else {
             self.history_cursor = None;

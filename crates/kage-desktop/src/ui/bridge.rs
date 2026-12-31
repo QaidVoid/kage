@@ -201,6 +201,8 @@ pub struct AppState {
     /// The composer's draft, shared as a revisioned document so a long
     /// prompt does not copy its whole text on every keystroke.
     pub composer_text: RwSignal<smudge::text::TextDocument>,
+    /// The same draft with the pastes it sends as files.
+    pub draft: super::draft::ComposerDraft,
     /// Which composer picker popover shows: none, the plus menu, the
     /// permission mode list or the model list.
     pub picker_open: RwSignal<Option<&'static str>>,
@@ -433,12 +435,14 @@ impl AppState {
             tab: workbench_tab.clone(),
             agent: workbench_agent.clone(),
         };
+        let composer_text = RwSignal::new(smudge::text::TextDocument::default());
         Self {
             row: RwSignal::new(String::new()),
             connection: RwSignal::new(String::new()),
             session_titles: RwSignal::new(Vec::new()),
             selected_session: RwSignal::new(0),
-            composer_text: RwSignal::new(smudge::text::TextDocument::default()),
+            draft: super::draft::ComposerDraft::new(composer_text.clone()),
+            composer_text,
             picker_open: RwSignal::new(None),
             picker_query: RwSignal::new(String::new()),
             find_open: RwSignal::new(false),

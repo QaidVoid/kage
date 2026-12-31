@@ -302,7 +302,7 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(RunRequest::NewSession)));
         let label = app.activity_label(&lock(&app.buffer), 80).unwrap();
         assert!(label.starts_with("Opening session"), "{label}");
-        app.send_prompt("hello".into(), Vec::new(), false, None);
+        app.send_prompt("hello".into(), Vec::new(), Box::default(), false, None);
         assert_eq!(app.pending.len(), 1);
         app.session_adopted(kage_core::SessionId::new());
         assert!(app.opening.is_none());

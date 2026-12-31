@@ -42,14 +42,20 @@ pub struct BlobStore {
 }
 
 impl BlobStore {
+    /// The store of the sessions directory `sessions`.
+    #[must_use]
+    pub fn of(sessions: &Path) -> Self {
+        Self {
+            root: sessions.join("blobs").join("sha256"),
+        }
+    }
+
     /// The store of the sessions directory `session` sits under, shared
     /// by every project and agent directory in it
     /// ([`crate::layout::root_of`]).
     #[must_use]
     pub fn beside(session: &Path) -> Self {
-        Self {
-            root: crate::layout::root_of(session).join("blobs").join("sha256"),
-        }
+        Self::of(&crate::layout::root_of(session))
     }
 
     /// Where the blob `sha256` lives, or `None` for a name that is not a

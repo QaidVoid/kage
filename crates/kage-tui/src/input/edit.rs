@@ -85,7 +85,7 @@ impl InputState {
                     return Vec::new();
                 }
                 KeyCode::Char('o') => {
-                    if self.content.pastes.is_empty() {
+                    if !self.holds_paste() {
                         return vec![InputAction::ToggleFold];
                     }
                     self.expand_pastes();
@@ -148,7 +148,7 @@ impl InputState {
                     // Shell commands stay out of the prompt history;
                     // they are not prompts.
                     self.content.shell = false;
-                    let text = self.take_draft();
+                    let text = self.take_draft(false);
                     self.reset_history_navigation();
                     vec![InputAction::RunShell(text)]
                 } else {
@@ -226,15 +226,23 @@ impl InputState {
     }
 
     /// Take the draft as the text to send and empty it: collapsed
-    /// pastes resolve to their full text, images whose chip is gone
+    /// pastes resolve to their full text, except that with `files` one
+    /// large enough to go as a file keeps its placeholder and waits for
+    /// [`Self::take_pastes`]. Images whose chip is gone
     /// are dropped, and the chips are stripped (the images ride as
     /// `Content::Image` blocks instead). Snapshots before emptying so
     /// a submit boundary still allows undoing the pre-submit text.
-    fn take_draft(&mut self) -> String {
+    fn take_draft(&mut self, files: bool) -> String {
         self.snapshot_for_undo();
         let raw = std::mem::take(&mut self.content.text);
-        let expanded = self.resolve_pastes(&raw);
-        self.content.pastes.clear();
+        let (held, inline): (Vec<_>, Vec<_>) = std::mem::take(&mut self.content.pastes)
+            .into_iter()
+            .partition(|paste| files && paste.is_file());
+        let expanded = expand_pastes(&raw, &inline);
+        self.content.pastes = held;
+        self.content
+            .pastes
+            .retain(|paste| expanded.contains(&paste.placeholder()));
         let live = image_marker_ids(&expanded);
         self.content.attached.retain(|(id, _)| live.contains(id));
         self.content.cursor = 0;
@@ -242,14 +250,15 @@ impl InputState {
     }
 
     /// Take the draft as a prompt, as Enter submits it, and record it
-    /// in the history. `None` when the draft is empty or shell mode is
+    /// in the history. A command takes its pastes as text. `None` when the draft is empty or shell mode is
     /// armed.
     pub(crate) fn take_prompt(&mut self) -> Option<String> {
         if self.content.text.is_empty() || self.content.shell {
             return None;
         }
-        let text = self.take_draft();
-        self.push_history(&text);
+        let command = self.content.text.starts_with('/');
+        let text = self.take_draft(!command);
+        self.push_history(&expand_pastes(&text, &self.content.pastes));
         self.reset_history_navigation();
         Some(text)
     }

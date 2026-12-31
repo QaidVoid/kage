@@ -93,7 +93,7 @@ Everything else a user can see or change stays outside the catalog.
 | Session grouping and recording                                  | Belong to the settings schema and flags. Persistence owns the files      |
 | Shell program and environment scrubbing                         | Belong to the settings schema. There is no built-in sandbox to list      |
 | ACP server flags and configured ACP agents                      | Belong to the settings schema and flags                                  |
-| Desktop and web client preferences                              | Kept by the client, outside the host                                     |
+| Desktop and web client preferences                              | Belong to the settings schema. Marks are host state                      |
 | Saved logins and keys                                           | Held by the protected credential store                                   |
 | Order of the terminal UI regions                                | Fixed, with no native registry                                           |
 | Overlays                                                        | Fixed, with no native registry                                           |

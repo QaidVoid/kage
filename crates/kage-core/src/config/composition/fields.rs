@@ -26,6 +26,7 @@ pub(super) fn section(key: &str) -> bool {
             | "host"
             | "sessions"
             | "models"
+            | "desktop"
     )
 }
 
@@ -241,6 +242,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("shell", "program")
         | ("sessions", "group" | "title_instructions")
         | ("host", "bind")
+        | ("desktop", "theme" | "channel")
         | ("strings", _)
         | ("rule", "default")
         | ("agent" | "server", "command")
@@ -255,6 +257,11 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("host", "share" | "web")
         | ("models", "auto_refresh")
         | ("sessions", "checkpoints")
+        | (
+            "desktop",
+            "enter_sends" | "group_by_project" | "confirm_swarm" | "constellation"
+            | "context_gauge" | "timeline" | "smooth_stream" | "vim",
+        )
         | ("mcp", "allow_sampling")
         | ("server", "disabled")
         | ("custom", "tool_use" | "thinking" | "caching" | "input_includes_cache")

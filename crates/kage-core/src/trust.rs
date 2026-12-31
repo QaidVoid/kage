@@ -419,6 +419,7 @@ pub(crate) fn without_unsafe(fields: &mut Fields) {
         "host",
         "models",
         "sessions",
+        "desktop",
         "masked",
     ];
     fields.retain(|section, _| !sections.contains(&section.as_str()));
@@ -2897,6 +2898,17 @@ mod tests {
             )?;
             assert!(untrusted_project(&project).is_none(), "nothing to approve");
             assert!(load(&project)?.sessions.is_default());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_project_cannot_change_the_look_of_the_clients() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            let project = setup(jail, "desktop = { theme = \"kage-dawn\", vim = true }\n")?;
+            assert!(untrusted_project(&project).is_none(), "nothing to approve");
+            assert!(load(&project)?.desktop.is_default());
             Ok(())
         });
     }

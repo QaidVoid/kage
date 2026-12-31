@@ -95,7 +95,8 @@ afterwards.
 
 ## general
 
-The General page holds the client's own preferences.
+The General page holds the preferences of the desktop and browser
+clients, which [all windows share](#where-preferences-live).
 
 ### appearance
 
@@ -155,13 +156,44 @@ plain prompt, as external agents cannot be steered.
 
 ## where preferences live
 
-The General page's preferences, pinned and archived sessions, starred
-models and the last session's model choices are the client's own, not
-engine state, so they never reach the server. The desktop app keeps
-them in `desktop.json` in the kage config directory
-(`$XDG_CONFIG_HOME/kage`, else `~/.config/kage`, else `%APPDATA%\kage`).
-The browser client keeps them in its `localStorage`, under
-`kage.desktop`, so each browser has its own.
+The host keeps your preferences, so every desktop and browser window of
+it shows the same. A change made in one window shows in another the next
+time that one connects.
 
-The two system theme picks are the exception: they live in the
-engine's config, so every client and the TUI share them.
+- The General page's preferences and the update channel are settings.
+  Changing one saves it in `kage.managed.stav`, and you can also write
+  them in `kage.config.stav`:
+
+  ```stav
+  desktop = {
+      theme = "system"          # or a theme name
+      enter_sends = true
+      group_by_project = true
+      confirm_swarm = true
+      constellation = true
+      context_gauge = true
+      timeline = true
+      smooth_stream = true
+      vim = false
+      channel = "latest"        # or "nightly"
+  }
+  ```
+
+  A project's config cannot set them.
+- Pinned and archived sessions and starred models are in
+  `kage.state.stav` in the state directory.
+- The two system theme picks are `ui.theme_dark` and `ui.theme_light`,
+  which the TUI shares.
+
+A window that had preferences of its own before the host kept them asks
+once what to do with them. Share adds them for all windows, except for
+those the host already has. Discard removes them from that window.
+
+What belongs to one device stays there: the engine path from the setup
+screen, the last release check and the last session's model choices. The
+desktop app keeps these in `desktop.json` in the kage config directory
+(`$XDG_CONFIG_HOME/kage`, else `~/.config/kage`), and the browser client
+in its `localStorage`, under `kage.desktop`. Both also hold a copy of the
+shared preferences, to show until the host answers, and the changes made
+while there was no connection, which the host gets on the next one. With
+a host too old to keep preferences, that copy is all there is.

@@ -106,7 +106,6 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                     {
                         let mut data = store.borrow_mut();
                         data.update_prefs(|prefs| prefs.kage_path = Some(program.clone()));
-                        crate::prefs::save(data.prefs());
                     }
                     link.rearm(StdioTransport::new(crate::transport::stdio::Config {
                         program,

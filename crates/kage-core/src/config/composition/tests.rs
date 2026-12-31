@@ -216,6 +216,7 @@ fn a_project_never_asserts_trust_or_supplies_extension_and_endpoint_authority() 
         json!({"providers":{}}),
         json!({"host":{}}),
         json!({"sessions":{}}),
+        json!({"desktop":{}}),
         json!({"trust":{}}),
         json!({"models":{}}),
         json!({"mcp":{}}),

@@ -815,7 +815,7 @@ endpoints, and per-provider overrides (base URL, headers, key env var).
 | `~/.local/share/kage/sessions/`     | append-only session JSONL files, one directory per project     |
 | `~/.local/share/kage/kage.auth.stav`     | saved provider credentials (`0600`)                            |
 | `~/.local/share/kage/kage.mcp-auth.stav` | OAuth tokens for remote MCP servers (`0600`)                   |
-| `~/.local/state/kage/`              | session state (`kage.state.stav`) and input history (`history.txt`) |
+| `~/.local/state/kage/`              | last model, session and model marks (`kage.state.stav`) and input history (`history.txt`) |
 | `~/.local/state/kage/kage.trust.stav`    | trusted project records: gated values plus file hashes          |
 | `~/.local/state/kage/trust/blobs/`  | approved agent, skill and instruction texts, one file per SHA-256            |
 | `~/.cache/kage/models.json`         | model catalog, refreshed by a running kage or `kage models refresh` |

@@ -14,7 +14,7 @@
 //! unknown `sessionUpdate` kind parses as [`SessionUpdate::Unknown`].
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// ACP protocol version kage implements.
 pub const PROTOCOL_VERSION: i64 = 1;
@@ -1381,13 +1381,84 @@ pub struct ConfigSetRequest {
     pub session_id: Option<String>,
     /// The table names leading to the entry, such as
     /// `["mcp", "servers", "github"]`. The first is `providers`, `mcp`,
-    /// `permissions`, `plugins` or `acp`; `ui` only as the two-key
+    /// `permissions`, `plugins`, `acp` or `desktop`; `ui` only as the two-key
     /// `ui.theme_dark` or `ui.theme_light`.
     pub path: Vec<String>,
     /// The entry's new value in the snapshot's shape; `null` removes the
     /// entry. A string the snapshot redacted keeps the value on file.
     #[serde(default)]
     pub value: Option<serde_json::Value>,
+}
+
+/// The marks the user puts on sessions and models, which every client of
+/// the host shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Marks {
+    /// Sessions pinned to the top of the list, by id.
+    pub pinned: BTreeSet<String>,
+    /// Sessions left out of the list until restored, by id.
+    pub archived: BTreeSet<String>,
+    /// Models starred in the model picker, as `provider/model`.
+    pub starred: BTreeSet<String>,
+}
+
+/// `_kage/marks/set` request params: the marks to set (`true`) or take
+/// off (`false`). Every other mark stays, so two clients can change
+/// different marks at once. The answer is the [`Marks`] after it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MarksSetRequest {
+    /// Sessions to pin or unpin, by id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pinned: BTreeMap<String, bool>,
+    /// Sessions to archive or restore, by id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub archived: BTreeMap<String, bool>,
+    /// Models to star or unstar, as `provider/model`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub starred: BTreeMap<String, bool>,
+}
+
+impl MarksSetRequest {
+    /// The request that turns `before` into `after`.
+    #[must_use]
+    pub fn between(before: &Marks, after: &Marks) -> Self {
+        let changes = |before: &BTreeSet<String>, after: &BTreeSet<String>| {
+            before
+                .symmetric_difference(after)
+                .map(|id| (id.clone(), after.contains(id)))
+                .collect()
+        };
+        Self {
+            pinned: changes(&before.pinned, &after.pinned),
+            archived: changes(&before.archived, &after.archived),
+            starred: changes(&before.starred, &after.starred),
+        }
+    }
+
+    /// Whether it changes no mark.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.pinned.is_empty() && self.archived.is_empty() && self.starred.is_empty()
+    }
+
+    /// Makes the change in `marks`.
+    pub fn apply(&self, marks: &mut Marks) {
+        for (changes, marked) in [
+            (&self.pinned, &mut marks.pinned),
+            (&self.archived, &mut marks.archived),
+            (&self.starred, &mut marks.starred),
+        ] {
+            for (id, on) in changes {
+                if *on {
+                    marked.insert(id.clone());
+                } else {
+                    marked.remove(id);
+                }
+            }
+        }
+    }
 }
 
 /// `_kage/config/test` request params.

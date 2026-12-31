@@ -191,6 +191,18 @@ struct Models {
     refresh_interval_hours: Option<Int>
     instructions: Option<Map<Str, Str>>
 }
+struct Desktop {
+    theme: Option<Str>
+    enter_sends: Option<Bool>
+    group_by_project: Option<Bool>
+    confirm_swarm: Option<Bool>
+    constellation: Option<Bool>
+    context_gauge: Option<Bool>
+    timeline: Option<Bool>
+    smooth_stream: Option<Bool>
+    vim: Option<Bool>
+    channel: Option<Str>
+}
 struct Keys {
     leader: Option<Str>
     timeoutlen: Option<Int>
@@ -213,5 +225,6 @@ struct Root {
     host: Option<Host>
     sessions: Option<Sessions>
     models: Option<Models>
+    desktop: Option<Desktop>
     masked: Option<List<Mask>>
 }

@@ -1787,7 +1787,6 @@ fn preference_toggle(store: &Rc<StoreCell>, spec: GeneralToggle, prefs: &Prefs) 
     commit(value.clone(), move |on| {
         let mut store = store.borrow_mut();
         store.update_prefs(|prefs| set_toggle_value(prefs, spec.label, on));
-        crate::prefs::save(store.prefs());
     });
     let checked = value.clone();
     let indicator = switch_track(value.clone());
@@ -1814,7 +1813,6 @@ fn general(
     commit(theme.clone(), move |index| {
         let mut store = store_theme.borrow_mut();
         store.update_prefs(|prefs| prefs.theme = theme_choice(index));
-        crate::prefs::save(store.prefs());
     });
 
     let mut cards = row().wrap(true).gap(Size {
@@ -6499,7 +6497,6 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
             store.borrow_mut().update_prefs(|prefs| {
                 crate::update::apply_outcome(prefs, outcome, engine.as_deref())
             });
-            crate::prefs::save(store.borrow().prefs());
             lines.set(update_lines(&store));
         })
     };
@@ -6536,7 +6533,6 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
             {
                 let mut store = store.borrow_mut();
                 store.update_prefs(|prefs| prefs.channel = channel);
-                crate::prefs::save(store.prefs());
             }
             lines.set(update_lines(&store));
         }

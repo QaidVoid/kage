@@ -1,6 +1,12 @@
+struct Marks {
+    pinned: List<Str> = []
+    archived: List<Str> = []
+    starred: List<Str> = []
+}
 struct Root {
     version: Int
     last_model: Option<Str>
     last_seen_version: Option<Str>
     auth_failures: Map<Str, Str> = {}
+    marks: Option<Marks>
 }

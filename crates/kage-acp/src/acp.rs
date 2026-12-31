@@ -22,7 +22,9 @@ pub use kage_acp_wire::schema::{
     UiAttachRequest, UiCommand, UiCommandArg, UiCommandRequest, UiCompleteRequest, UiCompletion,
     UiCompletions, UiDialogRequest, UiNotice, UiOutput, UiSnapshot, UiUpdate,
 };
-use kage_core::config::{AcpConfig, McpConfig, PluginsConfig, ProvidersConfig, UiConfig};
+use kage_core::config::{
+    AcpConfig, DesktopConfig, McpConfig, PluginsConfig, ProvidersConfig, UiConfig,
+};
 use kage_core::permissions::PermissionsConfig;
 use kage_core::protocol::McpServerStatus;
 
@@ -36,29 +38,30 @@ pub use kage_acp_wire::schema::{
     FileEdit, FoldersRequest, FoldersResult, FsCapability, FsEntry, FsKind, FsListResult, FsOp,
     FsReadResult, FsRequest, FsResult, HttpHeader, ImageSaveRequest, Implementation,
     InitializeRequest, InitializeResponse, KageAgentInfo, KageMeta, ListSessionsRequest,
-    ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpCapabilities, McpProbe,
-    McpRestartRequest, McpServer, McpServerHttp, McpServerStdio, McpServersUpdate,
-    MediaReadRequest, MediaReadResponse, MessageChunk, MessagePhase, MessageUpdate, ModelEntry,
-    ModelProvider, ModelUsage, ModelsResponse, NewSessionKage, NewSessionMeta, NewSessionRequest,
-    NewSessionResponse, NoticeTone, NoticeUpdate, OptionEntry, OptionSetRequest, OptionsResponse,
-    PROTOCOL_VERSION, PastPrompt, PermissionOption, PermissionOptionKind, PermissionOutcome, Plan,
-    PlanReview, PluginRemoveRequest, ProbeModel, ProbeTool, PromptCapabilities, PromptDelivery,
-    PromptRef, PromptRequest, PromptResponse, PromptWithdrawn, ProviderProbe, ProviderRetryUpdate,
-    QuestionChoice, QuestionMeta, QuestionPrompt, RegistryCapability, RegistryInstallRequest,
-    RegistryInstallResult, RegistryPackage, RegistrySearchRequest, RegistrySearchResult,
-    RequestMeta, RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult,
-    ResourceLink, RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest,
-    ResumeSessionResponse, RunPhase, RunUpdate, SelectedOption, SessionBackground,
-    SessionCapabilities, SessionConfigCategory, SessionConfigKind, SessionConfigOption,
-    SessionConfigSelectOption, SessionExportResponse, SessionForkRequest, SessionForkResponse,
-    SessionHistoryRequest, SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta,
-    SessionInfoUpdate, SessionMode, SessionModes, SessionNotification, SessionOpt,
-    SessionPromptsResponse, SessionRenameRequest, SessionReplacedUpdate, SessionRequest,
-    SessionRewindRequest, SessionUndoResponse, SessionUsageResponse, SetModeRequest,
-    SetModeResponse, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest,
-    ShellUpdate, StopReason, SubagentSessionCapabilities, SubagentState, SubagentSwarm,
-    SubagentUpdate, SubagentUsage, Supported, SwarmMeta, SwarmResumeRequest, SwarmResumeResponse,
-    TerminalRef, TextContent, ThemesRequest, ThemesResult, ToolCall, ToolCallContent, ToolCallMeta,
+    ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, Marks, MarksSetRequest,
+    McpCapabilities, McpProbe, McpRestartRequest, McpServer, McpServerHttp, McpServerStdio,
+    McpServersUpdate, MediaReadRequest, MediaReadResponse, MessageChunk, MessagePhase,
+    MessageUpdate, ModelEntry, ModelProvider, ModelUsage, ModelsResponse, NewSessionKage,
+    NewSessionMeta, NewSessionRequest, NewSessionResponse, NoticeTone, NoticeUpdate, OptionEntry,
+    OptionSetRequest, OptionsResponse, PROTOCOL_VERSION, PastPrompt, PermissionOption,
+    PermissionOptionKind, PermissionOutcome, Plan, PlanReview, PluginRemoveRequest, ProbeModel,
+    ProbeTool, PromptCapabilities, PromptDelivery, PromptRef, PromptRequest, PromptResponse,
+    PromptWithdrawn, ProviderProbe, ProviderRetryUpdate, QuestionChoice, QuestionMeta,
+    QuestionPrompt, RegistryCapability, RegistryInstallRequest, RegistryInstallResult,
+    RegistryPackage, RegistrySearchRequest, RegistrySearchResult, RequestMeta,
+    RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult, ResourceLink,
+    RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest, ResumeSessionResponse,
+    RunPhase, RunUpdate, SelectedOption, SessionBackground, SessionCapabilities,
+    SessionConfigCategory, SessionConfigKind, SessionConfigOption, SessionConfigSelectOption,
+    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
+    SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate,
+    SessionMode, SessionModes, SessionNotification, SessionOpt, SessionPromptsResponse,
+    SessionRenameRequest, SessionReplacedUpdate, SessionRequest, SessionRewindRequest,
+    SessionUndoResponse, SessionUsageResponse, SetModeRequest, SetModeResponse,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest, ShellUpdate,
+    StopReason, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate,
+    SubagentUsage, Supported, SwarmMeta, SwarmResumeRequest, SwarmResumeResponse, TerminalRef,
+    TextContent, ThemesRequest, ThemesResult, ToolCall, ToolCallContent, ToolCallMeta,
     ToolCallStatus, ToolCallUpdate, ToolCalls, ToolKind, TurnPhase, TurnReason, TurnUpdate,
     UsageMeta, UsageTokens, UsageUpdate, UserTheme, WithdrawRequest, parse_session_config_options,
 };
@@ -81,6 +84,14 @@ pub struct ConfigGetResult {
     /// External ACP agents usable as `acp:<name>`.
     #[serde(default)]
     pub acp: AcpConfig,
+    /// The preferences the desktop and browser clients share, holding
+    /// only those that are set.
+    #[serde(default)]
+    pub desktop: DesktopConfig,
+    /// The marks on sessions and models. Missing when they cannot be
+    /// read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<Marks>,
     /// The names of the external ACP agents packages add to those of
     /// `acp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -1,19 +1,27 @@
-//! The client's own preferences: the theme choice, the toggles the
+//! The preferences of this client: the theme choice, the toggles the
 //! settings dialog writes, and the marks the user puts on sessions.
 //!
-//! None of this is engine state, so none of it rides the wire. It is
-//! stored as one JSON document: `desktop.json` in the kage config
-//! directory natively, and one `localStorage` entry in the browser. A
-//! document that is missing reads as the defaults, and a field it
-//! lacks takes its default, so older documents keep loading. A
+//! The host keeps most of them, so every client of it shows the same:
+//! the settings of [`Prefs::settings`] in its `desktop` settings, and
+//! the marks in its own state. What the client stores itself is what it
+//! shows until the host answers, or with a host too old to keep them,
+//! and what belongs to this device alone: the engine path, the release
+//! checks and the last session's options.
+//!
+//! The stored copy is one JSON document: `desktop.json` in the kage
+//! config directory natively, and one `localStorage` entry in the
+//! browser. A document that is missing reads as the defaults, and a
+//! field it lacks takes its default, so older documents keep loading. A
 //! document that does not parse also reads as the defaults, but not
 //! quietly: the unreadable file is copied to `desktop.json.corrupt`
 //! before the next save can overwrite it, and the reset is reported.
 
 use std::collections::BTreeSet;
 
-use kage_client::wire::SessionConfigOption;
+use kage_client::wire::{Marks, MarksSetRequest, SessionConfigOption};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::theme::ThemeChoice;
 
@@ -73,6 +81,14 @@ pub struct Prefs {
     /// The model, thinking and mode options the last session showed,
     /// which the welcome pane offers before a session exists.
     pub template: Vec<SessionConfigOption>,
+    /// Whether the user has settled what becomes of the preferences this
+    /// client had before the host kept them. From then on the host's are
+    /// the ones that count.
+    pub shared: bool,
+    /// The changes the host has not confirmed yet. They outlive a lost
+    /// connection and a restart.
+    #[serde(skip_serializing_if = "PrefsChange::is_empty")]
+    pub unsent: PrefsChange,
 }
 
 impl Default for Prefs {
@@ -98,6 +114,8 @@ impl Default for Prefs {
             check_error: None,
             update_badge: false,
             template: Vec::new(),
+            shared: false,
+            unsent: PrefsChange::default(),
         }
     }
 }
@@ -141,6 +159,209 @@ impl Prefs {
     #[must_use]
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("prefs serialize")
+    }
+}
+
+impl Prefs {
+    /// The preferences the host keeps among its settings, by their name
+    /// in its `desktop` section.
+    #[must_use]
+    pub fn settings(&self) -> Map<String, Value> {
+        let settings = serde_json::json!({
+            "theme": self.theme,
+            "enter_sends": self.enter_sends,
+            "group_by_project": self.group_by_project,
+            "confirm_swarm": self.confirm_swarm,
+            "constellation": self.constellation,
+            "context_gauge": self.fuel,
+            "timeline": self.rail,
+            "smooth_stream": self.smooth_stream,
+            "vim": self.vim,
+            "channel": self.channel,
+        });
+        match settings {
+            Value::Object(settings) => settings,
+            _ => Map::new(),
+        }
+    }
+
+    /// Takes over `settings`, in the shape [`Self::settings`] gives. An
+    /// unknown name or a value that does not fit is left out.
+    pub fn set_settings(&mut self, settings: &Map<String, Value>) {
+        fn take<T: DeserializeOwned>(slot: &mut T, value: &Value) {
+            if let Ok(value) = T::deserialize(value) {
+                *slot = value;
+            }
+        }
+        for (name, value) in settings {
+            match name.as_str() {
+                "theme" => take(&mut self.theme, value),
+                "enter_sends" => take(&mut self.enter_sends, value),
+                "group_by_project" => take(&mut self.group_by_project, value),
+                "confirm_swarm" => take(&mut self.confirm_swarm, value),
+                "constellation" => take(&mut self.constellation, value),
+                "context_gauge" => take(&mut self.fuel, value),
+                "timeline" => take(&mut self.rail, value),
+                "smooth_stream" => take(&mut self.smooth_stream, value),
+                "vim" => take(&mut self.vim, value),
+                "channel" => take(&mut self.channel, value),
+                _ => {}
+            }
+        }
+    }
+
+    /// The marks on sessions and models.
+    #[must_use]
+    pub fn marks(&self) -> Marks {
+        Marks {
+            pinned: self.pinned.clone(),
+            archived: self.archived.clone(),
+            starred: self.starred_models.clone(),
+        }
+    }
+
+    fn set_marks(&mut self, marks: Marks) {
+        self.pinned = marks.pinned;
+        self.archived = marks.archived;
+        self.starred_models = marks.starred;
+    }
+}
+
+/// The preferences the host keeps, as it last sent them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostPrefs {
+    /// The settings that are set, by name.
+    pub settings: Map<String, Value>,
+    /// The marks on sessions and models.
+    pub marks: Marks,
+}
+
+impl HostPrefs {
+    /// Reads them from a `_kage/config/get` snapshot, or `None` for a
+    /// host that does not keep them.
+    #[must_use]
+    pub fn read(config: &Value) -> Option<Self> {
+        Some(Self {
+            settings: config.get("desktop")?.as_object()?.clone(),
+            marks: Marks::deserialize(config.get("marks")?).ok()?,
+        })
+    }
+
+    /// Makes `change` in them.
+    #[must_use]
+    pub fn with(mut self, change: &PrefsChange) -> Self {
+        self.settings.extend(change.settings.clone());
+        change.marks.apply(&mut self.marks);
+        self
+    }
+
+    /// Makes `prefs` what the host keeps. Before the user has settled
+    /// what becomes of the client's own ones, those the host lacks stay.
+    pub fn show_in(&self, prefs: &mut Prefs) {
+        let mut marks = self.marks.clone();
+        if prefs.shared {
+            prefs.set_settings(&Prefs::default().settings());
+        } else {
+            marks.pinned.extend(prefs.pinned.iter().cloned());
+            marks.archived.extend(prefs.archived.iter().cloned());
+            marks.starred.extend(prefs.starred_models.iter().cloned());
+        }
+        prefs.set_settings(&self.settings);
+        prefs.set_marks(marks);
+    }
+
+    /// What `prefs` has that the host lacks: the settings that differ
+    /// from the defaults, and the marks.
+    #[must_use]
+    pub fn missing(&self, prefs: &Prefs) -> PrefsChange {
+        let mut change = PrefsChange::between(&Prefs::default(), prefs);
+        change
+            .settings
+            .retain(|name, _| !self.settings.contains_key(name));
+        change
+            .marks
+            .pinned
+            .retain(|id, _| !self.marks.pinned.contains(id));
+        change
+            .marks
+            .archived
+            .retain(|id, _| !self.marks.archived.contains(id));
+        change
+            .marks
+            .starred
+            .retain(|id, _| !self.marks.starred.contains(id));
+        change
+    }
+}
+
+/// A change of the preferences the host keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrefsChange {
+    /// The settings that change, by name.
+    pub settings: Map<String, Value>,
+    /// The marks that change.
+    pub marks: MarksSetRequest,
+}
+
+impl PrefsChange {
+    /// The change that turns `before` into `after`.
+    #[must_use]
+    pub fn between(before: &Prefs, after: &Prefs) -> Self {
+        let old = before.settings();
+        let mut settings = after.settings();
+        settings.retain(|name, value| old.get(name) != Some(value));
+        Self {
+            settings,
+            marks: MarksSetRequest::between(&before.marks(), &after.marks()),
+        }
+    }
+
+    /// Whether nothing changes.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.settings.is_empty() && self.marks.is_empty()
+    }
+
+    /// Adds `later`, which wins where both change the same.
+    pub fn merge(&mut self, later: Self) {
+        self.settings.extend(later.settings);
+        self.marks.pinned.extend(later.marks.pinned);
+        self.marks.archived.extend(later.marks.archived);
+        self.marks.starred.extend(later.marks.starred);
+    }
+
+    /// Drops what `settled` holds too. A value that has changed since
+    /// stays.
+    pub fn settle(&mut self, settled: &Self) {
+        self.settings
+            .retain(|name, value| settled.settings.get(name) != Some(value));
+        for (marks, settled) in [
+            (&mut self.marks.pinned, &settled.marks.pinned),
+            (&mut self.marks.archived, &settled.marks.archived),
+            (&mut self.marks.starred, &settled.marks.starred),
+        ] {
+            marks.retain(|id, on| settled.get(id) != Some(on));
+        }
+    }
+
+    /// What it holds, such as `3 settings and 1 pinned session`.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let parts: Vec<String> = [
+            (self.settings.len(), "setting"),
+            (self.marks.pinned.len(), "pinned session"),
+            (self.marks.archived.len(), "archived session"),
+            (self.marks.starred.len(), "starred model"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}{}", if count == 1 { "" } else { "s" }))
+        .collect();
+        match parts.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => parts.concat(),
+        }
     }
 }
 

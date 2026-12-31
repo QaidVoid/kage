@@ -25,8 +25,8 @@ use kage_client::{
 use crate::gate::{self, Report};
 use crate::modes::{PLAN_MODE, active_mode};
 use crate::package_dialog::PackageDialog;
-use crate::prefs::Prefs;
-use std::collections::{HashMap, HashSet};
+use crate::prefs::{HostPrefs, Prefs, PrefsChange};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::timing::{SessionTimes, Timings};
 use crate::transport::{Link, State};
@@ -257,6 +257,20 @@ pub struct Store {
     /// Bumped on every preferences change, so the shell stores each
     /// change once.
     prefs_rev: u64,
+    /// The preferences the host keeps, once it said so on this
+    /// connection.
+    host_prefs: Option<HostPrefs>,
+    /// The preference changes sent and not answered yet, by request id.
+    prefs_sent: BTreeMap<u64, PrefsChange>,
+    /// What the host confirmed of the changes sent together. It counts
+    /// once the last of them is answered, because an answer made before
+    /// another change may arrive after it.
+    prefs_saved: PrefsChange,
+    /// Whether the changes in flight share this client's own preferences.
+    sharing: bool,
+    /// Whether the user is to say what becomes of this client's own
+    /// preferences.
+    share_asked: Option<bool>,
     /// Per session, the permission mode under plan mode. The wire shows
     /// only `plan` while plan mode is on; the engine keeps the
     /// permission mode underneath, and leaving plan mode restores it.
@@ -376,6 +390,11 @@ impl Store {
             permissions: HashMap::new(),
             prefs: Prefs::default(),
             prefs_rev: 0,
+            host_prefs: None,
+            prefs_sent: BTreeMap::new(),
+            prefs_saved: PrefsChange::default(),
+            sharing: false,
+            share_asked: None,
             unread: std::collections::HashSet::new(),
             prompt_names: HashMap::new(),
             fs_listing: None,
@@ -1042,6 +1061,7 @@ impl Store {
         }
         if changes.contains(&Change::Connection) {
             self.boot_config_asked = false;
+            self.leave_host_prefs();
             self.gate = gate::check(self.client.state());
             self.gate_dismissed = false;
             if self.state().external_sessions {
@@ -1132,12 +1152,26 @@ impl Store {
                     if let Some(outcome) = self.writes.get_mut(request) {
                         *outcome = Some(Ok(()));
                     }
+                    if let Some(host) = HostPrefs::read(config) {
+                        self.follow_host_prefs(host);
+                    }
+                    self.prefs_answered(*request, None);
+                }
+                Change::Marks { request, marks } => {
+                    if let Some(host) = self.host_prefs.clone() {
+                        self.follow_host_prefs(HostPrefs {
+                            marks: marks.clone(),
+                            ..host
+                        });
+                    }
+                    self.prefs_answered(*request, None);
                 }
                 Change::UiCompletions { request, items } => {
                     self.settle_completion(*request, items);
                 }
                 Change::Failed { request, error } => {
                     self.settle_completion(*request, &[]);
+                    self.prefs_answered(*request, Some(&error.message));
                     if asked {
                         self.note(NoticeTone::Error, error.message.clone());
                     }
@@ -1406,6 +1440,7 @@ impl Store {
         }
         if !state.is_connected() {
             self.leave_packages();
+            self.leave_host_prefs();
             self.attachment = None;
             self.completion = Completion::default();
             self.restores.clear();
@@ -2411,13 +2446,151 @@ impl Store {
         &self.prefs
     }
 
-    /// Changes the preferences; the shell stores the result.
+    /// Changes the preferences. The shell stores the result, and the host
+    /// is told of what it keeps, as soon as it can be. A client whose own
+    /// preferences are still to be shared or dropped keeps a change to
+    /// itself until the host has answered.
     pub fn update_prefs(&mut self, change: impl FnOnce(&mut Prefs)) {
         let before = self.prefs.clone();
         change(&mut self.prefs);
+        if self.prefs == before {
+            return;
+        }
+        self.prefs_rev += 1;
+        if self.prefs.shared || self.host_prefs.is_some() {
+            let change = PrefsChange::between(&before, &self.prefs);
+            self.prefs.unsent.merge(change);
+            self.send_prefs();
+        }
+    }
+
+    /// Sends the host the changes it has not confirmed, each setting on
+    /// its own and the marks together. While earlier ones are in flight
+    /// they wait, because the host may handle requests in any order.
+    fn send_prefs(&mut self) {
+        if self.host_prefs.is_none() || !self.prefs_sent.is_empty() {
+            return;
+        }
+        let PrefsChange { settings, marks } = self.prefs.unsent.clone();
+        for (name, value) in settings {
+            let path = ["desktop", name.as_str()];
+            let id = self
+                .client
+                .config_set(self.active.as_deref(), &path, Some(value.clone()));
+            let change = PrefsChange {
+                settings: [(name, value)].into_iter().collect(),
+                ..PrefsChange::default()
+            };
+            self.prefs_sent.insert(id, change);
+        }
+        if !marks.is_empty() {
+            let id = self.client.marks_set(&marks);
+            let change = PrefsChange {
+                marks,
+                ..PrefsChange::default()
+            };
+            self.prefs_sent.insert(id, change);
+        }
+    }
+
+    /// Settles the preference change `request` sent, if it sent one. A
+    /// refused change is reported and taken back, and the client's own
+    /// preferences are asked about again on the next start.
+    fn prefs_answered(&mut self, request: u64, refused: Option<&str>) {
+        let Some(change) = self.prefs_sent.remove(&request) else {
+            return;
+        };
+        if let Some(reason) = refused {
+            self.prefs.unsent.settle(&change);
+            self.prefs_rev += 1;
+            self.sharing = false;
+            self.note(
+                NoticeTone::Error,
+                format!("The preference was not saved: {reason}"),
+            );
+        } else {
+            self.prefs_saved.merge(change);
+        }
+        if !self.prefs_sent.is_empty() {
+            return;
+        }
+        let saved = std::mem::take(&mut self.prefs_saved);
+        self.prefs.unsent.settle(&saved);
+        self.prefs.shared |= std::mem::take(&mut self.sharing);
+        self.prefs_rev += 1;
+        if let Some(host) = self.host_prefs.clone() {
+            self.follow_host_prefs(host.with(&saved));
+        }
+        self.send_prefs();
+    }
+
+    /// Forgets what the host said, as its connection is gone. Changes it
+    /// has not confirmed stay in the preferences.
+    fn leave_host_prefs(&mut self) {
+        self.host_prefs = None;
+        self.prefs_sent.clear();
+        self.prefs_saved = PrefsChange::default();
+        self.sharing = false;
+    }
+
+    /// Shows the preferences `host` keeps, with the changes it has not
+    /// confirmed on top.
+    fn follow_host_prefs(&mut self, host: HostPrefs) {
+        let before = self.prefs.clone();
+        let ahead = host.clone().with(&self.prefs.unsent);
+        if !self.prefs.shared && self.share_asked.is_none() {
+            let missing = ahead.missing(&self.prefs);
+            self.prefs.shared = missing.is_empty();
+            self.share_asked = Some(!missing.is_empty());
+        }
+        ahead.show_in(&mut self.prefs);
         if self.prefs != before {
             self.prefs_rev += 1;
         }
+        self.host_prefs = Some(host);
+        self.send_prefs();
+    }
+
+    /// What this client has that the host lacks, while the user is to say
+    /// what becomes of it.
+    #[must_use]
+    pub fn share_offer(&self) -> Option<PrefsChange> {
+        if self.share_asked != Some(true) {
+            return None;
+        }
+        let ahead = self.host_prefs.clone()?.with(&self.prefs.unsent);
+        Some(ahead.missing(&self.prefs)).filter(|missing| !missing.is_empty())
+    }
+
+    /// Answers [`Self::share_offer`]: `Some(true)` adds this client's own
+    /// preferences to those of the host, `Some(false)` drops them, and
+    /// `None` leaves the question for the next start.
+    pub fn answer_share(&mut self, share: Option<bool>) {
+        let offer = self.share_offer();
+        self.share_asked = Some(false);
+        match (share, offer) {
+            (Some(true), Some(missing)) => {
+                self.prefs.unsent.merge(missing);
+                self.prefs_rev += 1;
+                self.sharing = true;
+                self.send_prefs();
+            }
+            (Some(false), _) => {
+                self.prefs.shared = true;
+                self.prefs_rev += 1;
+                if let Some(host) = self.host_prefs.clone() {
+                    self.follow_host_prefs(host);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the store plays back a recording, which leaves the user's
+    /// stored preferences alone.
+    #[must_use]
+    pub fn is_replay(&self) -> bool {
+        self.replay
     }
 
     /// The preferences revision, bumped on every change.
@@ -2621,6 +2794,7 @@ impl Store {
 mod tests {
     use super::{Command, Store};
     use crate::modes::next_mode_value;
+    use crate::prefs::{Prefs, PrefsChange};
     use crate::transport::State;
     use kage_client::wire::NoticeTone;
     use kage_client::{Frame, PromptOutcome, RequestId, SteerError, TranscriptItem};
@@ -2628,6 +2802,215 @@ mod tests {
     /// An initialize answer with the given version and capabilities.
     fn init_answer(version: Option<&str>, steer: bool, close: bool) -> Frame {
         init_answer_on(1, version, steer, close)
+    }
+
+    /// A connected store that starts from `prefs`.
+    fn connected(prefs: Prefs) -> Store {
+        let mut store = Store::new("/w", false).with_prefs(prefs);
+        store.set_connect(State::Connected);
+        let commands = store.take_commands();
+        run(&mut store, commands);
+        store.absorb(init_answer(Some("0.1.0"), true, true));
+        store.take_outgoing();
+        store
+    }
+
+    /// Hands `store` a config snapshot with these shared preferences.
+    fn snapshot(store: &mut Store, desktop: serde_json::Value, pinned: &[&str]) {
+        store.ask_config();
+        let (id, ..) = asked(store).pop().unwrap();
+        let marks = serde_json::json!({ "pinned": pinned, "archived": [], "starred": [] });
+        store.absorb(Frame::Success {
+            id,
+            result: serde_json::json!({ "desktop": desktop, "marks": marks }),
+        });
+    }
+
+    /// The requests `store` queued, as id, method and params.
+    fn asked(store: &mut Store) -> Vec<(RequestId, String, serde_json::Value)> {
+        let frames = store.take_outgoing();
+        let request = |frame| match frame {
+            Frame::Request { id, method, params } => Some((id, method, params)),
+            _ => None,
+        };
+        frames.into_iter().filter_map(request).collect()
+    }
+
+    #[test]
+    fn preferences_of_a_client_are_added_to_the_host_only_when_the_user_shares_them() {
+        let mut own = Prefs {
+            enter_sends: false,
+            vim: true,
+            ..Prefs::default()
+        };
+        own.pinned.insert("mine".into());
+        let mut store = connected(own);
+        snapshot(&mut store, serde_json::json!({ "vim": false }), &["theirs"]);
+        assert!(asked(&mut store).is_empty(), "nothing goes out unasked");
+        assert!(!store.prefs().vim, "what the host has set counts");
+        assert_eq!(store.prefs().pinned.len(), 2, "no pin is lost meanwhile");
+        let offer = store.share_offer().unwrap();
+        assert_eq!(offer.summary(), "1 setting and 1 pinned session");
+
+        store.answer_share(Some(true));
+        let sent = asked(&mut store);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent[0].2["path"],
+            serde_json::json!(["desktop", "enter_sends"])
+        );
+        assert_eq!(sent[0].2["value"], false);
+        assert_eq!(sent[1].2, serde_json::json!({ "pinned": { "mine": true } }));
+        store.absorb(Frame::Success {
+            id: sent[0].0.clone(),
+            result: serde_json::json!({
+                "desktop": { "vim": false, "enter_sends": false },
+                "marks": { "pinned": ["theirs"] },
+            }),
+        });
+        assert!(!store.prefs().shared, "one answer is still missing");
+        store.absorb(Frame::Success {
+            id: sent[1].0.clone(),
+            result: serde_json::json!({ "pinned": ["mine", "theirs"] }),
+        });
+        assert!(store.prefs().shared);
+        assert_eq!(store.prefs().pinned.len(), 2);
+        assert!(!store.prefs().enter_sends);
+    }
+
+    #[test]
+    fn discarded_preferences_give_way_to_those_of_the_host() {
+        let mut store = connected(Prefs {
+            enter_sends: false,
+            pinned: ["mine".to_owned()].into(),
+            ..Prefs::default()
+        });
+        snapshot(&mut store, serde_json::json!({}), &["theirs"]);
+        store.answer_share(Some(false));
+        assert!(asked(&mut store).is_empty());
+        assert!(store.prefs().enter_sends);
+        assert_eq!(store.prefs().pinned, ["theirs".to_owned()].into());
+        assert!(store.share_offer().is_none());
+    }
+
+    fn sharing(prefs: Prefs) -> Store {
+        connected(Prefs {
+            shared: true,
+            ..prefs
+        })
+    }
+
+    #[test]
+    fn a_refused_change_is_reported_and_taken_back() {
+        let mut store = sharing(Prefs::default());
+        snapshot(&mut store, serde_json::json!({}), &["theirs"]);
+        store.toggle_pin("mine");
+        let sent = asked(&mut store);
+        assert_eq!(sent[0].2, serde_json::json!({ "pinned": { "mine": true } }));
+        store.absorb(Frame::Failure {
+            id: sent[0].0.clone(),
+            error: kage_client::RpcError::new(-32603, "disk full"),
+        });
+        let notes = store.take_notes();
+        assert!(notes.iter().any(|note| note.text.contains("disk full")));
+        assert_eq!(store.prefs().pinned, ["theirs".to_owned()].into());
+        assert!(asked(&mut store).is_empty(), "it is not tried again");
+    }
+
+    #[test]
+    fn a_change_the_host_never_confirmed_survives_a_lost_link_and_a_restart() {
+        let mut store = sharing(Prefs::default());
+        snapshot(&mut store, serde_json::json!({}), &["theirs"]);
+        store.toggle_pin("in-flight");
+        store.set_connect(State::Closed);
+        store.toggle_pin("offline");
+        store.update_prefs(|prefs| prefs.vim = true);
+        asked(&mut store);
+
+        let mut store = connected(Prefs::parse(&store.prefs().to_json()));
+        snapshot(&mut store, serde_json::json!({ "vim": false }), &["theirs"]);
+        assert!(store.prefs().vim);
+        assert_eq!(store.prefs().pinned.len(), 3);
+        let sent = asked(&mut store);
+        assert_eq!(sent[0].2["path"], serde_json::json!(["desktop", "vim"]));
+        let pins = serde_json::json!({ "pinned": { "in-flight": true, "offline": true } });
+        assert_eq!(sent[1].2, pins);
+    }
+
+    #[test]
+    fn a_change_made_before_the_question_is_not_sent_unasked() {
+        let mut store = connected(Prefs::default());
+        store.update_prefs(|prefs| prefs.vim = true);
+        store.toggle_pin("mine");
+        snapshot(&mut store, serde_json::json!({ "vim": false }), &[]);
+        assert!(asked(&mut store).is_empty());
+        assert_eq!(store.share_offer().unwrap().summary(), "1 pinned session");
+    }
+
+    #[test]
+    fn quick_changes_of_one_preference_reach_the_host_in_order() {
+        let mut store = sharing(Prefs::default());
+        snapshot(&mut store, serde_json::json!({}), &[]);
+        store.toggle_pin("s1");
+        store.toggle_pin("s1");
+        store.toggle_pin("s2");
+        let sent = asked(&mut store);
+        assert_eq!(sent.len(), 1, "the rest waits for the first answer");
+        store.absorb(Frame::Success {
+            id: sent[0].0.clone(),
+            result: serde_json::json!({ "pinned": ["s1"] }),
+        });
+        let sent = asked(&mut store);
+        let rest = serde_json::json!({ "pinned": { "s1": false, "s2": true } });
+        assert_eq!(sent[0].2, rest);
+        assert_eq!(store.prefs().pinned, ["s2".to_owned()].into());
+    }
+
+    #[test]
+    fn answers_out_of_order_do_not_undo_a_change() {
+        let mut store = sharing(Prefs {
+            unsent: PrefsChange {
+                settings: serde_json::from_str(r#"{ "timeline": false, "vim": true }"#).unwrap(),
+                ..PrefsChange::default()
+            },
+            ..Prefs::default()
+        });
+        snapshot(&mut store, serde_json::json!({}), &[]);
+        let sent = asked(&mut store);
+        let before_the_other = serde_json::json!({ "timeline": false });
+        let both = serde_json::json!({ "timeline": false, "vim": true });
+        for (id, desktop) in [(&sent[1].0, both), (&sent[0].0, before_the_other)] {
+            store.absorb(Frame::Success {
+                id: id.clone(),
+                result: serde_json::json!({ "desktop": desktop, "marks": {} }),
+            });
+        }
+        store.toggle_pin("s1");
+        let (id, ..) = asked(&mut store).pop().unwrap();
+        store.absorb(Frame::Success {
+            id,
+            result: serde_json::json!({ "pinned": ["s1"] }),
+        });
+        assert!(store.prefs().vim && !store.prefs().rail);
+        assert!(store.prefs().unsent.is_empty());
+    }
+
+    #[test]
+    fn a_host_that_keeps_no_preferences_leaves_them_with_the_client() {
+        let mut store = connected(Prefs {
+            enter_sends: false,
+            ..Prefs::default()
+        });
+        store.ask_config();
+        let (id, ..) = asked(&mut store).pop().unwrap();
+        store.absorb(Frame::Success {
+            id,
+            result: serde_json::json!({ "ui": {} }),
+        });
+        store.toggle_pin("s1");
+        assert!(asked(&mut store).is_empty());
+        assert!(store.share_offer().is_none());
+        assert!(!store.prefs().enter_sends && store.prefs().pinned.contains("s1"));
     }
 
     /// The same answer under an explicit id, for a re-handshake whose

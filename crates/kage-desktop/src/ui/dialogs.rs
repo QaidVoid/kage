@@ -871,6 +871,73 @@ fn package_card(
     }
 }
 
+/// The question what becomes of the preferences this client had before the
+/// host kept them. Closing it asks again on the next start.
+fn share_dialog(state: &AppState) -> impl IntoElement + use<> {
+    let shown = state.share_offer.clone();
+    let store = Rc::clone(&state.store);
+    for_each(
+        move || {
+            let offer = shown.get();
+            if offer.is_empty() {
+                Vec::new()
+            } else {
+                vec![offer]
+            }
+        },
+        String::clone,
+        move |offer| {
+            let answer = {
+                let store = Rc::clone(&store);
+                move |share: Option<bool>| store.borrow_mut().answer_share(share)
+            };
+            let open = RwSignal::new(true);
+            let closed = open.clone();
+            let later = answer.clone();
+            RenderEffect::new(move || {
+                if !closed.get() {
+                    later(None);
+                }
+            });
+            modal(open, move || {
+                let (drop, share) = (answer.clone(), answer.clone());
+                card(
+                    PACKAGE_W,
+                    "Share these preferences?",
+                    dialog_badge("info", KAGE_ACCENT, KAGE_ACCENT_SOFT),
+                )
+                .child(
+                    label(format!(
+                        "kage now keeps preferences in one place, so all your desktop and browser windows show the same. Only this one has {offer}. Share adds them for all windows. Discard removes them here."
+                    ))
+                    .text_size(13.0)
+                    .text_color(KAGE_MUTED),
+                )
+                .child(
+                    row()
+                        .justify_content(Justify::End)
+                        .gap(Size {
+                            width: 8.0,
+                            height: 0.0,
+                        })
+                        .padding_edges(Edges {
+                            top: FOOT_GAP,
+                            right: 0.0,
+                            bottom: 0.0,
+                            left: 0.0,
+                        })
+                        .child(foot_button("Discard".to_owned(), false, move || {
+                            drop(Some(false));
+                        }))
+                        .child(foot_button("Share".to_owned(), true, move || {
+                            share(Some(true));
+                        })),
+                )
+            })
+        },
+    )
+}
+
 /// Every dialog, mounted as one layer over the shell.
 #[must_use]
 pub fn dialogs(state: &AppState) -> impl IntoElement {
@@ -879,4 +946,5 @@ pub fn dialogs(state: &AppState) -> impl IntoElement {
         .child(swarm_dialog(state))
         .child(rewind_dialog(state))
         .child(package_dialog(state))
+        .child(share_dialog(state))
 }

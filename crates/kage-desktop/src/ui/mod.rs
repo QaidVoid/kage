@@ -658,6 +658,8 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
     let theme_update = theme.clone();
     let tick = state.engine_tick.clone();
     let package_dialog = state.package_dialog.clone();
+    let share_offer = state.share_offer.clone();
+    let vim_enabled = state.vim_enabled.clone();
     let draft = state.composer_text.clone();
     let prefs_seen = Cell::new(store.borrow().prefs_rev());
     let sender = channel(move |()| {
@@ -671,12 +673,20 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
             run();
         }
         bridge::show_packages(&store, &package_dialog, &draft);
+        bridge::show_share_offer(&store, &share_offer);
         let choice = store.borrow().prefs().theme.clone();
         if theme_update.get() != choice {
             theme_update.set(choice);
         }
         let prefs_rev = store.borrow().prefs_rev();
         if prefs_seen.replace(prefs_rev) != prefs_rev {
+            if !store.borrow().is_replay() {
+                crate::prefs::save(store.borrow().prefs());
+            }
+            let vim = store.borrow().prefs().vim;
+            if vim_enabled.get() != vim {
+                vim_enabled.set(vim);
+            }
             tick.update(|tick| *tick = tick.wrapping_add(1));
         }
         let notes = store.inner.borrow_mut().take_notes();
@@ -706,24 +716,20 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
     theme
 }
 
-/// Installs the theme, transport pump, and optional smoke timers.
-fn configure(app: &mut App, state: &AppState, options: &Options) {
-    use smudge::core::timer::{after, now};
-    use std::time::Duration;
-
+/// Draws the app in the theme `choice` names, following later changes.
+pub(crate) fn bind_theme(
+    app: &mut App,
+    state: &AppState,
+    choice: RwSignal<crate::theme::ThemeChoice>,
+) {
     use crate::theme::ThemeChoice;
 
-    let theme_choice = install_pump(state);
-    #[cfg(not(target_arch = "wasm32"))]
-    pump_update_check(state);
     let appearance_dark = state.system_dark.clone();
-    #[cfg(target_os = "linux")]
-    crate::appearance::follow(appearance_dark.clone());
     let dark_pick = state.system_dark_theme.clone();
     let light_pick = state.system_light_theme.clone();
     app.bind_theme(move || {
         let dark = appearance_dark.get();
-        let name = match theme_choice.get() {
+        let name = match choice.get() {
             ThemeChoice::Named(name) => name,
             ThemeChoice::System => {
                 let pick = if dark { &dark_pick } else { &light_pick };
@@ -733,6 +739,19 @@ fn configure(app: &mut App, state: &AppState, options: &Options) {
         };
         theme::theme_with(&name, theme::mode_of(&name).unwrap_or(dark))
     });
+}
+
+/// Installs the theme, transport pump, and optional smoke timers.
+fn configure(app: &mut App, state: &AppState, options: &Options) {
+    use smudge::core::timer::{after, now};
+    use std::time::Duration;
+
+    let theme_choice = install_pump(state);
+    #[cfg(not(target_arch = "wasm32"))]
+    pump_update_check(state);
+    #[cfg(target_os = "linux")]
+    crate::appearance::follow(state.system_dark.clone());
+    bind_theme(app, state, theme_choice);
 
     let streamed = Rc::new(Cell::new(0));
     if options.stream() {
@@ -831,7 +850,6 @@ fn announce_update_check(store: &Rc<StoreCell>, toasts: &Toasts) {
         apply_store.borrow_mut().update_prefs(|current| {
             crate::update::apply_outcome(current, outcome, engine.as_deref());
         });
-        crate::prefs::save(apply_store.borrow().prefs());
         let text = crate::update::pending_update(apply_store.borrow().prefs(), engine.as_deref());
         let Some(text) = text else {
             return;
@@ -844,7 +862,6 @@ fn announce_update_check(store: &Rc<StoreCell>, toasts: &Toasts) {
                 releases
                     .borrow_mut()
                     .update_prefs(|current| current.update_badge = false);
-                crate::prefs::save(releases.borrow().prefs());
             },
         ));
     });

@@ -1,5 +1,6 @@
 //! What a user sees of the packages of a project: their slash commands,
-//! their dialogs and the file restores.
+//! their dialogs and the file restores. The question about this window's own
+//! preferences is among them, because it opens over the same shell.
 
 use std::rc::Rc;
 
@@ -239,6 +240,27 @@ fn a_package_command_shows_its_text_and_inserts_after_the_draft() {
         .iter()
         .any(|frame| matches!(frame, Frame::Request { method, .. } if method == "session/prompt"));
     assert!(!prompted, "a package command is not a prompt");
+}
+
+#[test]
+fn sharing_the_preferences_of_this_window_sends_them_to_the_host() {
+    let mut desktop = Desktop::with_commands(&json!([]));
+    desktop.state.store.borrow_mut().toggle_star("zai/glm-5.3");
+    desktop.state.store.borrow_mut().ask_config();
+    desktop.answer(
+        "_kage/config/get",
+        json!({ "desktop": {}, "marks": { "pinned": ["other"] } }),
+    );
+    let early = desktop
+        .sent
+        .iter()
+        .any(|frame| matches!(frame, Frame::Request { method, .. } if method == "_kage/marks/set"));
+    assert!(!early, "nothing goes out unasked");
+    assert!(desktop.shows("Share these preferences?"));
+    desktop.click("Share");
+    assert!(!desktop.shows("Share these preferences?"));
+    let (_, params) = desktop.asked("_kage/marks/set");
+    assert_eq!(params, json!({ "starred": { "zai/glm-5.3": true } }));
 }
 
 #[test]

@@ -36,6 +36,24 @@ pub(crate) fn read_root<T: DeserializeOwned>(
     serde_json::from_value(json(evaluated.value())).map_err(|error| error.to_string())
 }
 
+/// Replaces the text of the file at `path` with what `change` makes of
+/// it, under a lock that every writer of the file shares. A missing file
+/// is an empty text, and an unchanged text writes nothing. Only the
+/// owner can read the file afterwards.
+///
+/// # Errors
+///
+/// The file cannot be locked, read or written, or `change` fails.
+pub fn update<T>(
+    path: &Path,
+    change: impl FnOnce(&str) -> Result<(String, T), String>,
+) -> Result<T, String> {
+    crate::config::edit::update(path, |text| {
+        change(text).map_err(crate::error::Error::ConfigWrite)
+    })
+    .map_err(|error| error.to_string())
+}
+
 /// The text of `value` as the struct `Root` that `schema` declares.
 ///
 /// # Errors

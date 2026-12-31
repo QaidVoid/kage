@@ -800,6 +800,31 @@ fn capture_all_states() {
         }));
         settle(&mut app);
     }
+
+    // 37: the question what becomes of this window's own preferences.
+    {
+        let mut store = state.store.borrow_mut();
+        store.update_prefs(|prefs| {
+            prefs.vim = true;
+            prefs.pinned.insert("s3".to_owned());
+        });
+        store.take_outgoing();
+        store.ask_config();
+        let id = store
+            .take_outgoing()
+            .into_iter()
+            .find_map(|frame| match frame {
+                Frame::Request { id, .. } => Some(id),
+                _ => None,
+            });
+        store.absorb(Frame::Success {
+            id: id.unwrap(),
+            result: json!({"desktop": {}, "marks": {}}),
+        });
+    }
+    state.pump_packages();
+    settle(&mut app);
+    snap(&mut app, "37-share-preferences");
 }
 
 /// The pointer shows the hand over the composer pills and the arrow over

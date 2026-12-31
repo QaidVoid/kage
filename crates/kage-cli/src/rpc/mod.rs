@@ -77,18 +77,18 @@ use kage_acp::acp::{
     DirectoryRequest, DirectoryResult, FoldersRequest, FoldersResult, FsRequest, FsResult,
     ImageSaveRequest, Implementation, InitializeRequest, InitializeResponse, InstalledPlugin,
     KageAgentInfo, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
-    LoadSessionResponse, McpCapabilities, McpRestartRequest, ModelsResponse, NewSessionMeta,
-    NewSessionRequest, NewSessionResponse, OptionSetRequest, OptionsResponse, PROTOCOL_VERSION,
-    PluginRemoveRequest, PromptCapabilities, PromptDelivery, PromptRequest, PromptResponse,
-    PromptWithdrawn, RegistryInstallRequest, RegistryInstallResult, RegistrySearchRequest,
-    RegistrySearchResult, RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest,
-    ResumeSessionResponse, RunPhase, RunUpdate, SessionBackground, SessionCapabilities,
-    SessionConfigOption, SessionExportResponse, SessionForkRequest, SessionForkResponse,
-    SessionHistoryRequest, SessionHistoryResponse, SessionOpt, SessionPromptsResponse,
-    SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse,
-    SessionUsageResponse, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    ShellRequest, StopReason, Supported, SwarmResumeRequest, SwarmResumeResponse, ThemesRequest,
-    ThemesResult, WithdrawRequest,
+    LoadSessionResponse, Marks, MarksSetRequest, McpCapabilities, McpRestartRequest,
+    ModelsResponse, NewSessionMeta, NewSessionRequest, NewSessionResponse, OptionSetRequest,
+    OptionsResponse, PROTOCOL_VERSION, PluginRemoveRequest, PromptCapabilities, PromptDelivery,
+    PromptRequest, PromptResponse, PromptWithdrawn, RegistryInstallRequest, RegistryInstallResult,
+    RegistrySearchRequest, RegistrySearchResult, RestoreFilesRequest, RestoreFilesResponse,
+    ResumeSessionRequest, ResumeSessionResponse, RunPhase, RunUpdate, SessionBackground,
+    SessionCapabilities, SessionConfigOption, SessionExportResponse, SessionForkRequest,
+    SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse, SessionOpt,
+    SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
+    SessionUndoResponse, SessionUsageResponse, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, ShellRequest, StopReason, Supported, SwarmResumeRequest,
+    SwarmResumeResponse, ThemesRequest, ThemesResult, WithdrawRequest,
 };
 use kage_acp::acp::{
     UiAttachRequest, UiCommandRequest, UiCompleteRequest, UiCompletion, UiCompletions, UiOutput,
@@ -1439,6 +1439,8 @@ impl Agent for CliAcpAgent {
             plugins: config.plugins,
             ui: config.ui,
             acp: config.acp,
+            desktop: config.desktop,
+            marks: crate::state::marks(),
             package_agents,
             installed_plugins,
             provider_keys,
@@ -1523,6 +1525,10 @@ impl Agent for CliAcpAgent {
 
     fn folders(&self, req: FoldersRequest) -> Result<FoldersResult, RpcError> {
         folders::folders(&req, &self.host.sink())
+    }
+
+    fn marks_set(&self, req: MarksSetRequest) -> Result<Marks, RpcError> {
+        crate::state::set_marks(&req).map_err(RpcError::internal)
     }
 
     fn themes(&self, _req: ThemesRequest) -> Result<ThemesResult, RpcError> {

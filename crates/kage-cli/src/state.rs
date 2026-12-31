@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use kage_acp::acp::{Marks, MarksSetRequest};
 use kage_core::LoopError;
 use kage_core::protocol::RunOutcome;
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,13 @@ pub struct State {
     /// since logged out stays dormant.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub auth_failures: BTreeMap<String, String>,
+    /// The marks on sessions and models that every client shows.
+    #[serde(default, skip_serializing_if = "no_marks")]
+    pub marks: Marks,
+}
+
+fn no_marks(marks: &Marks) -> bool {
+    *marks == Marks::default()
 }
 
 fn default_version() -> u32 {
@@ -60,6 +68,7 @@ impl State {
             last_model: None,
             last_seen_version: None,
             auth_failures: BTreeMap::new(),
+            marks: Marks::default(),
         }
     }
 
@@ -114,24 +123,52 @@ impl State {
         }
     }
 
-    /// Persist state to `path`.
+    /// Writes the state to `path`, replacing the file.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("state: mkdir {}: {err}", parent.display()))?;
-        }
-        let raw =
-            kage_core::data::render(SCHEMA, self).map_err(|e| format!("state: encode: {e}"))?;
-        // Private like the sibling credential stores: the state file
-        // records upstream auth-failure text verbatim.
-        kage_core::fsutil::atomic_write_private(path, raw.as_bytes())
-            .map_err(|err| format!("state: write {}: {err}", path.display()))
+        kage_core::data::update(path, |_| Ok((kage_core::data::render(SCHEMA, self)?, ())))
+            .map_err(|error| format!("state: {}: {error}", path.display()))
     }
 
-    /// Convenience wrapper over [`Self::save_to`] using the default path.
-    pub fn save(&self) -> Result<(), String> {
-        self.save_to(&Self::default_path()?)
+    /// Changes the state at `path` under a lock every writer shares, so
+    /// two changes at once both survive. Writes only what changed, and
+    /// leaves a file it cannot read as it is. The file is private like
+    /// the credential stores, because it records upstream auth-failure
+    /// text verbatim.
+    fn update_at<T>(path: &Path, change: impl FnOnce(&mut Self) -> T) -> Result<T, String> {
+        kage_core::data::update(path, |raw| {
+            let before = if raw.is_empty() {
+                Self::empty()
+            } else {
+                kage_core::data::read(SCHEMA, raw)?
+            };
+            let mut state = before.clone();
+            let output = change(&mut state);
+            if state == before {
+                return Ok((raw.to_owned(), output));
+            }
+            Ok((kage_core::data::render(SCHEMA, &state)?, output))
+        })
+        .map_err(|error| format!("state: {}: {error}", path.display()))
     }
+
+    fn update<T>(change: impl FnOnce(&mut Self) -> T) -> Result<T, String> {
+        Self::update_at(&Self::default_path()?, change)
+    }
+}
+
+/// The marks on sessions and models, or `None` when the state cannot be
+/// read.
+pub fn marks() -> Option<Marks> {
+    let state = State::load_from(&State::default_path().ok()?).ok()?;
+    Some(state.marks)
+}
+
+/// Makes the change `request` asks for and returns every mark after it.
+pub fn set_marks(request: &MarksSetRequest) -> Result<Marks, String> {
+    State::update(|state| {
+        request.apply(&mut state.marks);
+        state.marks.clone()
+    })
 }
 
 /// Update the saved last-used model. Returns `Ok(true)` if the file
@@ -140,12 +177,11 @@ impl State {
 /// surface failures: print mode logs to stderr, the TUI pushes a
 /// `kage:error` block (stderr would corrupt the alt screen).
 pub fn record_last_model(model: &str) -> Result<bool, String> {
-    let mut state = State::load();
-    if state.last_model.as_deref() == Some(model) {
-        return Ok(false);
-    }
-    state.last_model = Some(model.to_owned());
-    state.save().map(|()| true)
+    State::update(|state| {
+        let changed = state.last_model.as_deref() != Some(model);
+        state.last_model = Some(model.to_owned());
+        changed
+    })
 }
 
 /// Record the running binary version into [`State::last_seen_version`]
@@ -157,34 +193,22 @@ pub fn record_last_model(model: &str) -> Result<bool, String> {
 /// matches. The state file is rewritten on a real change; first-run
 /// also writes so subsequent launches do not all look like upgrades.
 pub fn record_version_seen(current: &str) -> Result<Option<String>, String> {
-    let mut state = State::load();
-    let prev = state.last_seen_version.clone();
-    if prev.as_deref() == Some(current) {
-        return Ok(None);
-    }
-    state.last_seen_version = Some(current.to_owned());
-    state.save()?;
-    Ok(prev)
+    State::update(|state| {
+        let previous = state.last_seen_version.replace(current.to_owned());
+        previous.filter(|previous| previous != current)
+    })
 }
 
 /// Apply a finished run to the saved auth failures (see
 /// [`State::note_run`]), writing the file only when it changed.
 pub fn record_run_outcome(model: &str, outcome: &RunOutcome) -> Result<(), String> {
-    let mut state = State::load();
-    if state.note_run(model, outcome) {
-        state.save()?;
-    }
-    Ok(())
+    State::update(|state| state.note_run(model, outcome)).map(drop)
 }
 
 /// Forget the saved auth failure for `provider`, writing the file only
 /// when one was recorded.
 pub fn clear_auth_failure(provider: &str) -> Result<(), String> {
-    let mut state = State::load();
-    if state.auth_failures.remove(provider).is_some() {
-        state.save()?;
-    }
-    Ok(())
+    State::update(|state| state.auth_failures.remove(provider)).map(drop)
 }
 
 #[cfg(test)]
@@ -215,6 +239,30 @@ mod tests {
         State::empty().save_to(&path).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn changes_made_at_once_all_survive() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    State::update_at(path, |state| state.marks.pinned.insert(format!("s{n}")))
+                });
+            }
+        });
+        assert_eq!(State::load_from(&path).unwrap().marks.pinned.len(), 8);
+    }
+
+    #[test]
+    fn a_change_leaves_an_unreadable_file_as_it_is() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        fs::write(&path, "version = ").unwrap();
+        assert!(State::update_at(&path, |state| state.last_model.take()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "version = ");
     }
 
     #[test]

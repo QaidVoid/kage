@@ -5,7 +5,7 @@
 //! the separator, for example `KAGE_UI__THEME=catppuccin-mocha`.
 
 pub mod composition;
-mod edit;
+pub(crate) mod edit;
 pub mod files;
 
 use std::collections::BTreeMap;
@@ -76,6 +76,10 @@ pub struct Config {
     /// user config.
     #[serde(default, skip_serializing_if = "ModelsConfig::is_default")]
     pub models: ModelsConfig,
+    /// What the desktop and browser clients look like (`desktop`), read
+    /// from the user config only.
+    #[serde(default, skip_serializing_if = "DesktopConfig::is_default")]
+    pub desktop: DesktopConfig,
 }
 
 /// The longest a media tool call may take, matching the ceiling the
@@ -1302,6 +1306,61 @@ pub fn instructions_for<'a>(
         .filter(|(pattern, _)| crate::permissions::matches(pattern, model));
     let (_, text) = matching.max_by_key(|(pattern, _)| pattern.len())?;
     Some(text.trim()).filter(|text| !text.is_empty())
+}
+
+/// The preferences the desktop and browser clients share (`desktop`).
+/// One that is unset takes the client's own default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopConfig {
+    /// A theme name, or `system` to follow the platform.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Whether Enter sends the prompt instead of adding a line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enter_sends: Option<bool>,
+    /// Whether the sidebar groups sessions by project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_by_project: Option<bool>,
+    /// Whether turning swarm mode on asks first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm_swarm: Option<bool>,
+    /// Whether swarm cards draw one star per worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub constellation: Option<bool>,
+    /// Whether the composer shows the context gauge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_gauge: Option<bool>,
+    /// Whether the turn timeline shows beside the transcript.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<bool>,
+    /// Whether a reply that arrives in bursts shows at a steady pace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smooth_stream: Option<bool>,
+    /// Whether vim motions work over the transcript.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vim: Option<bool>,
+    /// The releases update checks follow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ReleaseChannel>,
+}
+
+impl DesktopConfig {
+    /// Whether nothing is configured, so serializing skips the table.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The releases update checks follow (`desktop.channel`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReleaseChannel {
+    /// Stable releases.
+    Latest,
+    /// The nightly build.
+    Nightly,
 }
 
 impl Default for ModelsConfig {

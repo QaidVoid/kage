@@ -210,6 +210,7 @@ enum Pending {
     Directory,
     Folders,
     Themes,
+    Marks,
     Plugins,
     Registry,
     RegistryInstall,
@@ -1088,6 +1089,12 @@ impl Client {
             params(&kage_acp_wire::ThemesRequest {}),
             Pending::Themes,
         )
+    }
+
+    /// Sets and takes off marks on sessions and models. The answer
+    /// arrives as [`Change::Marks`].
+    pub fn marks_set(&mut self, marks: &kage_acp_wire::MarksSetRequest) -> u64 {
+        self.request("_kage/marks/set", params(marks), Pending::Marks)
     }
 
     /// Removes the installed plugin `name`. The answer arrives as
@@ -1988,6 +1995,7 @@ impl Client {
             | Pending::Directory
             | Pending::Folders
             | Pending::Themes
+            | Pending::Marks
             | Pending::Plugins
             | Pending::Registry
             | Pending::RegistryInstall
@@ -3293,6 +3301,10 @@ fn settings_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 }],
             }
         }
+        Pending::Marks => match answer(id, result, "_kage/marks/set result") {
+            Err(failed) => failed,
+            Ok(marks) => vec![Change::Marks { request: id, marks }],
+        },
         Pending::Plugins => vec![Change::Plugins { request: id }],
         Pending::Registry => match answer::<kage_acp_wire::RegistrySearchResult>(
             id,

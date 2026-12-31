@@ -136,7 +136,7 @@ mod wasm {
     use crate::store::Store;
     use crate::transport::{Event, Link, State};
     use crate::ui::bridge::AppState;
-    use crate::ui::{fonts, install_pump, pump_frame, root_view, theme};
+    use crate::ui::{bind_theme, fonts, install_pump, pump_frame, root_view, theme};
 
     use super::{CANVAS_ID, Handshake};
 
@@ -212,7 +212,9 @@ mod wasm {
     /// browser's event loop owns the window.
     fn start(handshake: Handshake) -> Result<(), smudge::window::PlatformError> {
         let state = Rc::new(AppState::new(
-            Store::new(String::new(), false).with_link(Link::serve(&handshake.server)),
+            Store::new(String::new(), false)
+                .with_link(Link::serve(&handshake.server))
+                .with_prefs(crate::prefs::load()),
         ));
         let build_state = Rc::clone(&state);
         let configure_state = Rc::clone(&state);
@@ -280,7 +282,7 @@ mod wasm {
 
     /// Installs the theme and the on-demand store pump.
     fn configure(app: &mut App, state: &AppState) {
-        app.set_theme(theme::theme_for(true));
-        install_pump(state);
+        let choice = install_pump(state);
+        bind_theme(app, state, choice);
     }
 }

@@ -277,6 +277,9 @@ pub struct AppState {
     pub rewind_index: RwSignal<usize>,
     /// The dialog of a package command that shows, if any.
     pub(super) package_dialog: RwSignal<Option<PackageDialog>>,
+    /// What this client has that the host lacks, while the user is asked
+    /// what becomes of it. Empty for nothing to ask.
+    pub(super) share_offer: RwSignal<String>,
     /// Whether the context gauge popover shows.
     pub gauge_open: RwSignal<bool>,
     /// Whether the settings dialog shows.
@@ -453,6 +456,7 @@ impl AppState {
             rewind_dialog_open: RwSignal::new(false),
             rewind_index: RwSignal::new(0),
             package_dialog: RwSignal::new(None),
+            share_offer: RwSignal::new(String::new()),
             gauge_open: RwSignal::new(false),
             settings_open: RwSignal::new(false),
             palette_open: RwSignal::new(false),
@@ -537,6 +541,7 @@ impl AppState {
     pub fn pump_packages(&self) {
         self.store.borrow_mut().follow_packages();
         show_packages(&self.store, &self.package_dialog, &self.composer_text);
+        show_share_offer(&self.store, &self.share_offer);
     }
 
     /// Reads the titles of the store's sessions, oldest first.
@@ -937,6 +942,18 @@ pub(super) fn show_packages(
     }
     text.push_str(&inserted);
     draft.set(smudge::text::TextDocument::from(text));
+}
+
+/// Shows what the store asks about sharing this client's preferences.
+pub(super) fn show_share_offer(store: &StoreCell, shown: &RwSignal<String>) {
+    let offer = store
+        .borrow()
+        .share_offer()
+        .map(|offer| offer.summary())
+        .unwrap_or_default();
+    if shown.read(|shown| *shown != offer) {
+        shown.set(offer);
+    }
 }
 
 /// Mirrors one event into the client store.
@@ -1722,7 +1739,6 @@ impl VimHandles {
             Command::Theme(Some(choice)) => {
                 let mut store = self.store.borrow_mut();
                 store.update_prefs(|prefs| prefs.theme = choice);
-                crate::prefs::save(store.prefs());
             }
             Command::Theme(None) => {
                 self.note("name a theme: theme dawn or theme shadow");
@@ -1784,7 +1800,6 @@ impl VimHandles {
                 self.vim_enabled.set(on);
                 let mut store = self.store.borrow_mut();
                 store.update_prefs(|prefs| prefs.vim = on);
-                crate::prefs::save(store.prefs());
                 drop(store);
                 if !on {
                     self.vim_mode.set(vim::Mode::Normal);

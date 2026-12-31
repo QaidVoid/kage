@@ -37,19 +37,19 @@ use crate::acp::{
     ConfigSetRequest, ConfigTestRequest, ConfigTestResult, DirectoryRequest, DirectoryResult,
     FoldersRequest, FoldersResult, FsRequest, FsResult, ImageSaveRequest, InitializeRequest,
     InitializeResponse, KageMeta, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
-    LoadSessionResponse, McpRestartRequest, MediaReadRequest, MediaReadResponse, ModelsResponse,
-    NewSessionRequest, NewSessionResponse, OptionSetRequest, OptionsResponse, PermissionOption,
-    PermissionOptionKind, PermissionOutcome, PlanReview, PluginRemoveRequest, PromptRequest,
-    PromptResponse, PromptWithdrawn, QuestionMeta, QuestionPrompt, RegistryInstallRequest,
-    RegistryInstallResult, RegistrySearchRequest, RegistrySearchResult, RequestMeta,
-    RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult,
-    RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest, ResumeSessionResponse,
-    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
-    SessionHistoryResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
-    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest,
-    SwarmResumeRequest, SwarmResumeResponse, ThemesRequest, ThemesResult, ToolCallUpdate,
-    WithdrawRequest,
+    LoadSessionResponse, Marks, MarksSetRequest, McpRestartRequest, MediaReadRequest,
+    MediaReadResponse, ModelsResponse, NewSessionRequest, NewSessionResponse, OptionSetRequest,
+    OptionsResponse, PermissionOption, PermissionOptionKind, PermissionOutcome, PlanReview,
+    PluginRemoveRequest, PromptRequest, PromptResponse, PromptWithdrawn, QuestionMeta,
+    QuestionPrompt, RegistryInstallRequest, RegistryInstallResult, RegistrySearchRequest,
+    RegistrySearchResult, RequestMeta, RequestPermissionRequest, RequestPermissionResponse,
+    RequestPermissionResult, RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest,
+    ResumeSessionResponse, SessionExportResponse, SessionForkRequest, SessionForkResponse,
+    SessionHistoryRequest, SessionHistoryResponse, SessionNotification, SessionPromptsResponse,
+    SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
+    SessionUsageResponse, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+    ShellRequest, SwarmResumeRequest, SwarmResumeResponse, ThemesRequest, ThemesResult,
+    ToolCallUpdate, WithdrawRequest,
 };
 
 /// The client's answer to a `session/request_permission`.
@@ -914,6 +914,17 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::method_not_found("_kage/themes"))
     }
 
+    /// Sets and takes off marks on sessions and models
+    /// (`_kage/marks/set`), and answers with all of them. The default
+    /// rejects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`RpcError`] if the marks cannot be saved.
+    fn marks_set(&self, _req: MarksSetRequest) -> Result<Marks, RpcError> {
+        Err(RpcError::method_not_found("_kage/marks/set"))
+    }
+
     /// Removes a plugin file from the plugin directory
     /// (`_kage/plugins/remove`). The default rejects.
     ///
@@ -1573,6 +1584,10 @@ fn handle_kage_request<A: Agent>(
         "_kage/providers/reload" => spawn_op(peer, agent, id, Agent::providers_reload),
         "_kage/folders" => match parse::<FoldersRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| a.folders(req).and_then(encode)),
+            Err(e) => return parse_failed(peer, &id, e),
+        },
+        "_kage/marks/set" => match parse::<MarksSetRequest>(params) {
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.marks_set(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/themes" => match parse::<ThemesRequest>(params) {

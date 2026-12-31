@@ -16,7 +16,14 @@ use serde_json::Value;
 use super::REDACTED;
 
 /// The top-level tables a client may edit.
-const SECTIONS: [&str; 5] = ["providers", "mcp", "permissions", "plugins", "acp"];
+const SECTIONS: [&str; 6] = [
+    "providers",
+    "mcp",
+    "permissions",
+    "plugins",
+    "acp",
+    "desktop",
+];
 
 /// The `ui` keys a client may edit: the themes a System choice picks.
 const UI_KEYS: [&str; 2] = ["theme_dark", "theme_light"];

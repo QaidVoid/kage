@@ -252,6 +252,13 @@ pub enum Change {
         /// The themes, sorted by name.
         themes: Vec<kage_acp_wire::UserTheme>,
     },
+    /// A `_kage/marks/set` answer arrived.
+    Marks {
+        /// The id of the request answered.
+        request: u64,
+        /// Every mark after the change.
+        marks: kage_acp_wire::Marks,
+    },
     /// A plugin was installed or removed.
     Plugins {
         /// The id of the request answered.
@@ -353,6 +360,7 @@ impl Change {
             | Self::ProviderDirectory { .. }
             | Self::Folders { .. }
             | Self::Themes { .. }
+            | Self::Marks { .. }
             | Self::Plugins { .. }
             | Self::Registry { .. }
             | Self::RegistryInstalled { .. }

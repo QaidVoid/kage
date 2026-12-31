@@ -21,7 +21,7 @@ const LOCK_SUFFIX: &str = ".lock";
 /// The lock cannot be taken, the file cannot be read or written, or
 /// `change` fails. An edit also fails when the file changed on disk
 /// while it ran, which a writer that does not take the lock could do.
-pub(super) fn update<T>(
+pub(crate) fn update<T>(
     path: &Path,
     change: impl FnOnce(&str) -> Result<(String, T)>,
 ) -> Result<T> {

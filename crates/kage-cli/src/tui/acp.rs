@@ -2347,7 +2347,8 @@ impl Pump {
             | Change::Registry { .. }
             | Change::RegistryInstalled { .. }
             | Change::Tested { .. }
-            | Change::Themes { .. } => {}
+            | Change::Themes { .. }
+            | Change::Marks { .. } => {}
         }
     }
 

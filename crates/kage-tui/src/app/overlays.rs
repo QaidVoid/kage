@@ -21,18 +21,18 @@ impl App {
             "" | "list" => self.open_theme_picker(),
             "current" => {
                 let cur = crate::theme::current().name.clone();
-                self.push_info(format!("theme: {cur} (`/theme` shows the others)"));
+                self.push_info(format!("The theme is {cur}. `/theme` shows the others."));
             }
             "set" => {
                 if sub_rest.is_empty() {
-                    self.push_error("theme set: usage `/theme set <name>`");
+                    self.push_error("Use `/theme set <name>`.");
                     return;
                 }
                 self.set_option("theme", OptionValue::Str(sub_rest.to_owned()));
             }
             other => {
                 self.push_error(format!(
-                    "theme: unknown subcommand `{other}` (try list, set, current)"
+                    "`/theme` takes `list`, `set` or `current`, not `{other}`."
                 ));
             }
         }
@@ -74,7 +74,7 @@ impl App {
         match (name, value) {
             ("theme", OptionValue::Str(theme)) => {
                 if announce {
-                    self.notify(format!("theme: {theme}"));
+                    self.notify(format!("Theme: {theme}"));
                 }
             }
             ("mouse", OptionValue::Bool(on)) => {
@@ -152,7 +152,7 @@ impl App {
             }
             match result {
                 Ok(att) => self.attach(att),
-                Err(e) => self.push_error(format!("paste image: {e}")),
+                Err(e) => self.push_error(format!("Could not paste the image: {e}")),
             }
         }
     }
@@ -218,7 +218,7 @@ impl App {
         if let Some(path) = crate::image::path_if_image(text) {
             match crate::image::load_path(&path) {
                 Ok(att) => self.attach(att),
-                Err(e) => self.push_error(format!("attach: {e}")),
+                Err(e) => self.push_error(format!("Could not attach the file: {e}")),
             }
             return;
         }
@@ -247,7 +247,7 @@ impl App {
         match crate::image::load_path(&kage_core::fsutil::expand_tilde(std::path::Path::new(path)))
         {
             Ok(att) => self.attach(att),
-            Err(e) => self.push_error(format!("attach: {e}")),
+            Err(e) => self.push_error(format!("Could not attach the file: {e}")),
         }
     }
 
@@ -266,10 +266,10 @@ impl App {
         });
         let (text, level) = match text_only {
             Some(model) => (
-                format!("{model} does not accept images; it will not be sent"),
+                format!("{model} does not accept images, so the image will not be sent."),
                 NoticeLevel::Warning,
             ),
-            None => (format!("attached {note}"), NoticeLevel::Info),
+            None => (format!("Attached {note}"), NoticeLevel::Info),
         };
         lock(&self.notifications).flash(level, "kage", text);
     }
@@ -291,28 +291,30 @@ impl App {
     /// clipboard read all use this.
     pub(crate) fn notify_read_only_image(&mut self) {
         let agent = self.focused_agent().unwrap_or("the agent");
-        self.notify(format!("{agent} has finished; it cannot take an image"));
+        self.notify(format!("{agent} has finished, so it cannot take an image."));
     }
 
     pub(crate) fn run_mouse_command(&mut self, rest: &str) {
         match rest {
             "off" | "disable" => {
                 self.set_option("mouse", OptionValue::Bool(false));
-                self.notify("mouse capture off \u{b7} the terminal selects and copies text");
+                self.notify("Mouse off. Your terminal selects and copies text.");
             }
             "on" | "enable" => {
                 self.set_option("mouse", OptionValue::Bool(true));
-                self.notify("mouse capture on \u{b7} drag selects text inside kage");
+                self.notify("Mouse on. Drag to select text.");
             }
             "toggle" | "" => {
                 let now_enabled =
                     lock(&self.options).get("mouse") != Some(&OptionValue::Bool(true));
                 self.set_option("mouse", OptionValue::Bool(now_enabled));
                 let state = if now_enabled { "on" } else { "off" };
-                self.notify(format!("mouse capture {state}"));
+                self.notify(format!("Mouse {state}"));
             }
             other => {
-                self.push_error(format!("mouse: unknown arg `{other}` (try on/off/toggle)"));
+                self.push_error(format!(
+                    "`/mouse` takes `on`, `off` or `toggle`, not `{other}`."
+                ));
             }
         }
     }
@@ -320,7 +322,7 @@ impl App {
     /// Open the model picker on the current session's model, marked `*`.
     pub(crate) fn open_model_picker(&mut self) {
         if self.model_choices.is_empty() {
-            self.notify("no models available. Run /login to connect a provider");
+            self.notify("No models are available. Run /login to connect a provider.");
             return;
         }
         let candidates = from_pick_items(CandidateKind::Model, self.model_picker_items());
@@ -380,9 +382,9 @@ impl App {
             return;
         };
         let text = if fallback {
-            format!("model {previous} left the list; selected the current model")
+            format!("{previous} is no longer listed, so the current model is selected.")
         } else {
-            format!("model {previous} left the list; selected the first available model")
+            format!("{previous} is no longer listed, so the first model is selected.")
         };
         self.notify(text);
     }
@@ -738,8 +740,8 @@ impl App {
         use kage_core::protocol::McpServerStatus;
         if self.mcp_servers.is_empty() {
             self.push_info(
-                "no MCP servers configured. Add one under mcp.servers.<name> in \
-                 kage.config.stav; it starts when you save the file.",
+                "No MCP servers are set up. Add one under mcp.servers.<name> in \
+                 kage.config.stav, and it starts when you save the file.",
             );
             return;
         }
@@ -786,7 +788,7 @@ impl App {
     /// restores the row the user left. Picking one asks what goes back.
     pub(crate) fn show_rewind_picker(&mut self, prompts: Vec<kage_core::protocol::PastPrompt>) {
         if prompts.is_empty() {
-            self.notify("nothing to rewind");
+            self.notify("There is nothing to rewind.");
             return;
         }
         let newest = prompts.last().map(|prompt| prompt.at.clone());
@@ -977,12 +979,16 @@ impl App {
                 let edits: Vec<crate::overlay::BindingEdit> =
                     serde_json::from_value(value).unwrap_or_default();
                 let Some(path) = kage_core::config::Config::default_path() else {
-                    self.push_error("keybindings: no home directory, so nothing was saved");
+                    self.push_error(
+                        "The keybindings were not saved, because there is no home directory.",
+                    );
                     return;
                 };
                 match kage_core::config::Config::save_bindings(&path, &edits) {
                     Ok(()) => self.notify("Keybindings saved"),
-                    Err(error) => self.push_error(format!("keybindings: save failed: {error}")),
+                    Err(error) => {
+                        self.push_error(format!("Could not save the keybindings: {error}"));
+                    }
                 }
             }
         }
@@ -1077,21 +1083,21 @@ impl App {
             })
             .collect();
         if edits.is_empty() {
-            self.notify("settings: nothing changed");
+            self.notify("No settings changed");
             return;
         }
         let Some(path) = path else {
-            self.push_error("settings: no home directory; not persisted");
+            self.push_error("The settings were not saved, because there is no home directory.");
             return;
         };
         if let Err(e) = save_options(&path, &edits) {
-            self.push_error(format!("settings: save failed: {e}"));
+            self.push_error(format!("Could not save the settings: {e}"));
             return;
         }
         for (def, value) in &edits {
             self.update_option(def.name, value.clone());
         }
-        self.notify("settings saved");
+        self.notify("Settings saved");
         let level = edits.iter().find_map(|(def, value)| match value {
             OptionValue::Str(level) if def.name == "thinking_level" && !level.is_empty() => {
                 Some(level.clone())
@@ -1107,7 +1113,7 @@ impl App {
     /// with the session on screen marked.
     pub(crate) fn open_session_tree(&mut self) {
         let Some(source) = self.session_tree_source.as_ref() else {
-            self.push_error("tree: session browser unavailable");
+            self.push_error("The session list is not available here.");
             return;
         };
         let current = self.active_session.map(|id| id.to_string());
@@ -1116,7 +1122,7 @@ impl App {
             node.is_current |= current.as_deref() == Some(node.id.as_str());
         }
         if nodes.is_empty() {
-            self.push_info("no sessions to browse yet");
+            self.push_info("There are no sessions yet.");
             return;
         }
         self.session_tree = Some(SessionTreeOverlay::new(nodes));
@@ -1170,7 +1176,7 @@ impl App {
     pub(crate) fn open_agents(&mut self) {
         let rows = self.agents_list_rows();
         let Some(main) = self.active_session.filter(|_| rows.len() > 1) else {
-            self.push_info("no agents in this session yet");
+            self.push_info("This session has no agents yet.");
             return;
         };
         let summary = crate::overlay::agents::summary(&rows);
@@ -1280,7 +1286,7 @@ impl App {
     pub(crate) fn open_todo_list(&mut self) {
         let strip = crate::view::todo::from_blocks(lock(&self.buffer).blocks());
         if !strip.tracked {
-            self.push_info("no todo list in this session yet");
+            self.push_info("This session has no todo list yet.");
             return;
         }
         self.todo_list_overlay = Some(crate::overlay::TodoListOverlay::new(&strip));

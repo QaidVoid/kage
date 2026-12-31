@@ -161,7 +161,7 @@ impl ApprovalPanel {
                 Questions::Absent => None,
                 Questions::Invalid => {
                     parse_notice = Some(
-                        "the question payload did not parse; the panel fell back to a plain yes or no"
+                        "The questions could not be read, so you can only allow or refuse them."
                             .to_owned(),
                     );
                     None
@@ -1055,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn write_shows_the_path_and_its_head() {
+    fn a_write_shows_the_new_file_or_what_it_replaces() {
         let at = Instant::now();
         let input = json!({"path": "b.txt", "content": "one\ntwo", "overwrite": true});
         let new = ApprovalPanel::new("write", &input, None, at);

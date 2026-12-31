@@ -57,7 +57,7 @@ impl super::Dispatcher {
     /// refused: two runs of one command line would read as one.
     pub(super) fn shell(&mut self, id: SessionId, command: String) {
         if self.sessions[&id].shells.contains(&command) {
-            self.error(id, format!("`{command}` is already running"));
+            self.error(id, format!("`{command}` is already running."));
             return;
         }
         let session = self.sessions.get_mut(&id).expect("session checked");

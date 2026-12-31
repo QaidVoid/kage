@@ -20,7 +20,7 @@ impl App {
     /// Reopening an existing panel keeps its query and selection.
     pub(crate) fn open_ivy_file_picker(&mut self) {
         let Some(workdir) = self.completion_workdir.clone() else {
-            self.push_error("ivy: no working directory");
+            self.push_error("There is no working directory to list files from.");
             return;
         };
         let candidates = file_entries(&workdir)
@@ -241,7 +241,7 @@ impl App {
             IvyAction::CopyPath | IvyAction::CopyServerName | IvyAction::CopyAgentId => {
                 self.close_ivy();
                 App::copy_to_clipboard(&value);
-                self.notify("copied to clipboard");
+                self.notify("Copied to the clipboard");
             }
             IvyAction::CopySessionId => {
                 let id = Path::new(&value)
@@ -249,26 +249,26 @@ impl App {
                     .map_or_else(|| value.clone(), |stem| stem.to_string_lossy().into_owned());
                 self.close_ivy();
                 App::copy_to_clipboard(&id);
-                self.notify("copied session id");
+                self.notify("Copied the session ID");
             }
             IvyAction::CopyBlockText => {
                 self.close_ivy();
                 if let Ok(index) = value.parse::<usize>() {
                     self.copy_block_raw(index);
                 } else {
-                    self.notify("could not copy block text");
+                    self.notify("Could not copy the text.");
                 }
             }
             IvyAction::OpenFile => {
                 self.close_ivy();
                 if !open_path(Path::new(&value), false) {
-                    self.notify("could not open the file");
+                    self.notify("Could not open the file.");
                 }
             }
             IvyAction::RevealFile => {
                 self.close_ivy();
                 if !open_path(Path::new(&value), true) {
-                    self.notify("could not reveal the file");
+                    self.notify("Could not show the file in its folder.");
                 }
             }
             IvyAction::ResumeSession => {
@@ -352,7 +352,7 @@ impl App {
                 match self.listed_session(&value) {
                     Some(session) if Some(session) == self.active_session => self.set_focus(None),
                     Some(session) => self.focus_agent(session),
-                    None => self.notify("the agent is no longer listed"),
+                    None => self.notify("That agent is no longer listed."),
                 }
             }
             IvyAction::StopAgent => {

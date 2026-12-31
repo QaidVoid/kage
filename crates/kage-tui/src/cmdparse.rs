@@ -33,11 +33,11 @@ use crate::command::{ArgSource, ArgSpec, ArgValue, CommandSpec, ParsedArgs};
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ParseError {
     /// A required argument was not supplied.
-    #[error("missing required argument `{0}`")]
+    #[error("The argument `{0}` is missing.")]
     MissingArg(&'static str),
     /// A [`ArgSpec::Choice`] argument received a value not in its
     /// allowed set.
-    #[error("argument `{name}` must be one of: {} (got `{got}`)", .expected.join(", "))]
+    #[error("`{name}` must be one of {}, not `{got}`.", .expected.join(", "))]
     InvalidChoice {
         /// Argument name from the spec.
         name: &'static str,
@@ -48,7 +48,7 @@ pub enum ParseError {
     },
     /// A [`ArgSpec::Flag`] argument received a value that did not
     /// parse as a boolean.
-    #[error("argument `{name}` expected a boolean, got `{got}`")]
+    #[error("`{name}` must be true or false, not `{got}`.")]
     InvalidFlag {
         /// Argument name from the spec.
         name: &'static str,
@@ -56,10 +56,10 @@ pub enum ParseError {
         got: String,
     },
     /// More tokens were supplied than the spec accepts.
-    #[error("unexpected extra argument `{0}`")]
+    #[error("There is an extra argument: `{0}`.")]
     UnexpectedTokens(String),
     /// Tokenizer hit end-of-input while inside a quoted string.
-    #[error("unterminated quoted string")]
+    #[error("A quote is not closed.")]
     UnterminatedQuote,
 }
 

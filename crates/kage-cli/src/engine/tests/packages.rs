@@ -134,7 +134,10 @@ fn a_guard_that_denies_keeps_the_session_where_it_is() {
     let (id, path) = recorded(&h, dir.path(), &runtime);
     let (_, other) = recorded_session(&h, dir.path());
     let error = run(&runtime, &format!("sw {}", other.display()), id).unwrap_err();
-    assert!(error.contains("refused by demo: locked"), "{error}");
+    assert!(
+        error.contains("demo stopped the session switch: locked"),
+        "{error}"
+    );
     wait_for(
         &h.events,
         |e| matches!(&e.event, Event::Host(HostEvent::Notice { text, .. }) if text.contains("locked")),

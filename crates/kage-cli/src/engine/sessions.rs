@@ -24,8 +24,8 @@ const VETO_PASSES: usize = 4;
 /// package when one is known, and the reason it gave.
 fn refusal(what: &str, reason: &str, owner: Option<&str>) -> String {
     match owner {
-        Some(owner) => format!("{what} refused by {owner}: {reason}"),
-        None => format!("{what} refused: {reason}"),
+        Some(owner) => format!("{owner} stopped the {what}: {reason}"),
+        None => format!("The {what} was stopped: {reason}"),
     }
 }
 
@@ -290,6 +290,12 @@ fn fence_for(body: &str) -> String {
     "`".repeat(longest + 1)
 }
 
+/// What a user reads when `what` has to wait for a run. The host knows a
+/// refused close by it.
+pub(crate) fn busy(what: &str) -> String {
+    format!("Cannot {what} during a run. Wait for it to finish or cancel it.")
+}
+
 impl super::Dispatcher {
     /// `true` when `id` has no run or shell command in flight; otherwise
     /// tells the user.
@@ -301,12 +307,7 @@ impl super::Dispatcher {
         {
             return true;
         }
-        super::notice(
-            &self.bus,
-            id,
-            NoticeLevel::Warning,
-            format!("{what}: wait for the current run to finish or cancel it"),
-        );
+        super::notice(&self.bus, id, NoticeLevel::Warning, busy(what));
         false
     }
 
@@ -411,7 +412,7 @@ impl super::Dispatcher {
             &self.bus,
             id,
             NoticeLevel::Warning,
-            format!("{what}: not available in an agent session"),
+            format!("Cannot {what} in the session of an agent."),
         );
         true
     }
@@ -430,14 +431,16 @@ impl super::Dispatcher {
                 &self.bus,
                 id,
                 NoticeLevel::Warning,
-                format!("{what}: stop or wait for the agents first"),
+                format!("Cannot {what} while agents run. Stop them or wait for them."),
             );
         }
         !busy
     }
 
     pub(super) fn new_session(&mut self, id: SessionId) {
-        if self.refuse_for_agent(id, "new session") || !self.ensure_tree_idle(id, "new session") {
+        if self.refuse_for_agent(id, "start a new session")
+            || !self.ensure_tree_idle(id, "start a new session")
+        {
             return;
         }
         let session = &self.sessions[&id];
@@ -461,7 +464,7 @@ impl super::Dispatcher {
         let (path, mut header) = match planned {
             Ok(planned) => planned,
             Err(err) => {
-                self.error(id, format!("new session: {err}"));
+                self.error(id, format!("Could not start a new session: {err}"));
                 return;
             }
         };
@@ -480,14 +483,14 @@ impl super::Dispatcher {
             None,
             Vec::new(),
             Vec::new(),
-            format!("new session: {}", short_id(new_id)),
+            format!("New session: {}", short_id(new_id)),
         );
     }
 
     /// The session to open is the one already open: say so and refuse.
     fn already_open(&mut self, id: SessionId) -> String {
-        self.info(id, "that session is already open".to_owned());
-        "that session is already open".to_owned()
+        self.info(id, "That session is already open.".to_owned());
+        "That session is already open.".to_owned()
     }
 
     /// Open the recorded session `path` in place of session `id`,
@@ -499,7 +502,7 @@ impl super::Dispatcher {
     /// moved.
     pub(super) fn load_session(&mut self, id: SessionId, path: &Path) -> Result<(), String> {
         if self.refuse_for_agent(id, "resume") {
-            return Err("resume: not available in an agent session".to_owned());
+            return Err("Cannot resume in the session of an agent.".to_owned());
         }
         if !self.ensure_tree_idle(id, "resume") {
             let idle = self
@@ -507,9 +510,9 @@ impl super::Dispatcher {
                 .get(&id)
                 .is_some_and(|s| s.idle.is_some() && s.shells.is_empty());
             return Err(if idle {
-                "resume: stop or wait for the agents first".to_owned()
+                "Cannot resume while agents run. Stop them or wait for them.".to_owned()
             } else {
-                "resume: wait for the current run to finish or cancel it".to_owned()
+                "Cannot resume during a run. Wait for it to finish or cancel it.".to_owned()
             });
         }
         if self.sessions[&id].path.as_deref() == Some(path) {
@@ -543,23 +546,22 @@ impl super::Dispatcher {
             Ok(Some(opened)) => opened,
             Ok(None) => {
                 let reason =
-                    "resume: external agent sessions cannot be loaded by the native engine"
+                    "This is a session of another agent, so kage's own agent cannot resume it."
                         .to_owned();
                 self.error(id, reason.clone());
                 return Err(reason);
             }
             Err(kage_session::SessionError::Locked { .. }) => {
                 let reason = format!(
-                    "resume: session {} is open in another kage process. Quit kage \
-                     there and resume it again. When a `kage serve` hosts it, \
-                     `kage resume` can attach to it.",
+                    "Session {} is open in another kage process. Quit kage there and resume it \
+                     again. When a `kage serve` hosts it, `kage resume` can attach to it.",
                     path.display()
                 );
                 self.error(id, reason.clone());
                 return Err(reason);
             }
             Err(err) => {
-                let reason = format!("resume {}: {err}", path.display());
+                let reason = format!("Could not resume {}: {err}", path.display());
                 self.error(id, reason.clone());
                 return Err(reason);
             }
@@ -567,7 +569,7 @@ impl super::Dispatcher {
         let initial_usage = super::usage_from_replay(&replay, &self.registry);
         let session = self.sessions.get_mut(&id).expect("session checked");
         let Some(idle) = session.idle.as_ref() else {
-            return Err("resume: the session is not idle".to_owned());
+            return Err("The session is busy, so it cannot be resumed now.".to_owned());
         };
         let mut cx = super::clone_shallow(&idle.cx);
         let mut fallback = None;
@@ -575,7 +577,7 @@ impl super::Dispatcher {
             session.state.model.clone_from(&replay.model);
         } else {
             fallback = Some(format!(
-                "session model {} unavailable; using {} instead",
+                "The model of this session, {}, is not available. Using {} instead.",
                 replay.model, session.state.model
             ));
         }
@@ -584,7 +586,7 @@ impl super::Dispatcher {
         session.gate.resume_plan(plan);
         let new_id = replay.header.session;
         let message = format!(
-            "resumed session {} on {}",
+            "Resumed session {} on {}",
             short_id(new_id),
             session.state.model
         );
@@ -611,27 +613,30 @@ impl super::Dispatcher {
             return;
         }
         let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(id, "clone: the session is not recorded".to_owned());
+            self.error(
+                id,
+                "This session is not recorded, so it cannot be cloned.".to_owned(),
+            );
             return;
         };
         let (dst, new_id) = match fork_session(&src, None) {
             Ok(forked) => forked,
             Err(err) => {
-                self.error(id, format!("clone: {err}"));
+                self.error(id, format!("Could not clone the session: {err}"));
                 return;
             }
         };
         let writer = match SessionWriter::open(&dst) {
             Ok(writer) => writer,
             Err(err) => {
-                self.error(id, format!("clone: {err}"));
+                self.error(id, format!("Could not clone the session: {err}"));
                 return;
             }
         };
         let stored = match kage_session::replay(&dst) {
             Ok(stored) => stored,
             Err(err) => {
-                self.error(id, format!("clone: {err}"));
+                self.error(id, format!("Could not clone the session: {err}"));
                 return;
             }
         };
@@ -654,7 +659,7 @@ impl super::Dispatcher {
             stored.title,
             stored.timeline,
             stored.compacted_agents,
-            format!("cloned session: {}", short_id(new_id)),
+            format!("Cloned into session {}", short_id(new_id)),
         );
     }
 
@@ -663,7 +668,10 @@ impl super::Dispatcher {
             return;
         }
         let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(id, "fork: the session is not recorded".to_owned());
+            self.error(
+                id,
+                "This session is not recorded, so it cannot be forked.".to_owned(),
+            );
             return;
         };
         let at = match self.vetted_fork_point(id, &src, at) {
@@ -676,11 +684,11 @@ impl super::Dispatcher {
         match fork_session(&src, at.as_deref()) {
             Ok((dst, new_id)) if switch => {
                 if self.load_session(id, &dst).is_err() {
-                    self.info(id, format!("forked session: {}", short_id(new_id)));
+                    self.info(id, format!("Forked into session {}", short_id(new_id)));
                 }
             }
-            Ok((_, new_id)) => self.info(id, format!("forked session: {}", short_id(new_id))),
-            Err(err) => self.error(id, format!("fork: {err}")),
+            Ok((_, new_id)) => self.info(id, format!("Forked into session {}", short_id(new_id))),
+            Err(err) => self.error(id, format!("Could not fork: {err}")),
         }
     }
 
@@ -787,13 +795,16 @@ impl super::Dispatcher {
             return;
         }
         let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(id, "undo: the session is not recorded".to_owned());
+            self.error(
+                id,
+                "This session is not recorded, so it cannot be undone.".to_owned(),
+            );
             return;
         };
         let tree = match SessionTree::read(&src) {
             Ok(tree) => tree,
             Err(err) => {
-                self.error(id, format!("undo: {err}"));
+                self.error(id, format!("Could not undo: {err}"));
                 return;
             }
         };
@@ -802,7 +813,7 @@ impl super::Dispatcher {
                 self.rewind_to(id, "undo", tree, prompt.cut, prompt.content);
             }
             None => {
-                self.error(id, "undo: nothing to undo".to_owned());
+                self.error(id, "There is nothing to undo.".to_owned());
             }
         }
     }
@@ -815,13 +826,16 @@ impl super::Dispatcher {
             return;
         }
         let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(id, "rewind: the session is not recorded".to_owned());
+            self.error(
+                id,
+                "This session is not recorded, so it cannot be rewound.".to_owned(),
+            );
             return;
         };
         let tree = match SessionTree::read(&src) {
             Ok(tree) => tree,
             Err(err) => {
-                self.error(id, format!("rewind: {err}"));
+                self.error(id, format!("Could not rewind: {err}"));
                 return;
             }
         };
@@ -832,11 +846,11 @@ impl super::Dispatcher {
         let prompt = match matches.len() {
             1 => matches.remove(0),
             0 => {
-                self.error(id, format!("rewind: no user prompt matches `{at}`"));
+                self.error(id, format!("No prompt of yours matches `{at}`."));
                 return;
             }
             _ => {
-                self.error(id, format!("rewind: `{at}` matches more than one prompt"));
+                self.error(id, format!("`{at}` matches more than one prompt."));
                 return;
             }
         };
@@ -864,13 +878,19 @@ impl super::Dispatcher {
         prompt: Vec<Content>,
     ) {
         let Some(path) = self.sessions[&id].path.clone() else {
-            self.error(id, format!("{what}: the session is not recorded"));
+            self.error(
+                id,
+                format!("Cannot {what}, because this session is not recorded."),
+            );
             return;
         };
         // A torn last line means an earlier append failed: a marker
         // written after it would be glued onto it.
         if tree.truncated() {
-            self.error(id, format!("{what}: the session file ends in a torn line"));
+            self.error(
+                id,
+                format!("Cannot {what}, because the last line of the session file is damaged."),
+            );
             return;
         }
         let (state, usage, title, timeline, compacted_agents, fallback) = {
@@ -891,7 +911,7 @@ impl super::Dispatcher {
             };
             if let Err(err) = appended {
                 session.idle = Some(idle);
-                self.error(id, format!("{what}: {err}"));
+                self.error(id, format!("Could not {what}: {err}"));
                 return;
             }
             // The session is idle and this engine its only writer, so the
@@ -903,7 +923,7 @@ impl super::Dispatcher {
                 Ok(replay) => replay,
                 Err(err) => {
                     session.idle = Some(idle);
-                    self.error(id, format!("{what}: {err}"));
+                    self.error(id, format!("Could not {what}: {err}"));
                     return;
                 }
             };
@@ -913,7 +933,7 @@ impl super::Dispatcher {
                 session.state.model.clone_from(&replay.model);
             } else {
                 fallback = Some(format!(
-                    "session model {} unavailable; using {} instead",
+                    "The model of this session, {}, is not available. Using {} instead.",
                     replay.model, session.state.model
                 ));
             }
@@ -1002,7 +1022,10 @@ impl super::Dispatcher {
             return;
         }
         let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(id, "rewind: the session is not recorded".to_owned());
+            self.error(
+                id,
+                "This session is not recorded, so it cannot be rewound.".to_owned(),
+            );
             return;
         };
         match SessionTree::read(&src) {
@@ -1018,7 +1041,7 @@ impl super::Dispatcher {
                 self.bus.publish(id, HostEvent::PromptList { prompts });
             }
             Err(err) => {
-                self.error(id, format!("rewind: {err}"));
+                self.error(id, format!("Could not rewind: {err}"));
             }
         }
     }
@@ -1028,8 +1051,8 @@ impl super::Dispatcher {
             return;
         }
         match fork_session(path, None) {
-            Ok((_, new_id)) => self.info(id, format!("forked session: {}", short_id(new_id))),
-            Err(err) => self.error(id, format!("fork: {err}")),
+            Ok((_, new_id)) => self.info(id, format!("Forked into session {}", short_id(new_id))),
+            Err(err) => self.error(id, format!("Could not fork: {err}")),
         }
     }
 
@@ -1039,7 +1062,7 @@ impl super::Dispatcher {
             .values()
             .any(|s| s.path.as_deref() == Some(path))
         {
-            self.info(id, "cannot delete an open session".to_owned());
+            self.info(id, "An open session cannot be deleted.".to_owned());
             return;
         }
         match kage_session::delete_with_agents(path) {
@@ -1049,15 +1072,18 @@ impl super::Dispatcher {
                     .and_then(|s| s.to_str())
                     .map(|s| s.chars().take(8).collect())
                     .unwrap_or_default();
-                self.info(id, format!("deleted session: {short}"));
+                self.info(id, format!("Deleted session {short}"));
             }
-            Err(err) => self.error(id, format!("delete failed: {err}")),
+            Err(err) => self.error(id, format!("Could not delete the session: {err}")),
         }
     }
 
     pub(super) fn export(&self, id: SessionId, dest: Option<PathBuf>) {
         let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(id, "export: the session is not recorded".to_owned());
+            self.error(
+                id,
+                "This session is not recorded, so it cannot be exported.".to_owned(),
+            );
             return;
         };
         let tx = self.tx.clone();

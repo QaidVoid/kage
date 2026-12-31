@@ -643,7 +643,7 @@ gives way to the list.
 Stopping asks first, and only live agents stop.
 
 The rows stay live while the list is open. With no agent in the session
-yet, `ctrl+t` shows `no agents in this session yet`. The list also opens
+yet, `ctrl+t` shows `This session has no agents yet.`. The list also opens
 over an approval panel and takes the keys until it closes, so you can
 look before you answer.
 
@@ -668,8 +668,9 @@ agent, not to the main session.
 - Stopping a queued agent ends it before it starts.
 
 Starting a new session, resuming another one or cloning the session
-waits until no agent runs. Until then kage refuses with a warning
-such as `new session: stop or wait for the agents first`. Afterwards the agents list starts empty.
+waits until no agent runs. Until then kage refuses with a warning such
+as `Cannot start a new session while agents run. Stop them or wait for
+them.` Afterwards the agents list starts empty.
 
 ## sessions on disk
 

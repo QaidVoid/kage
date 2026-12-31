@@ -303,10 +303,13 @@ pub(crate) fn start_notices(
     match crate::state::record_version_seen(current) {
         Ok(Some(prev)) => notices.push((
             NoticeLevel::Info,
-            format!("kage updated: {prev} -> {current}"),
+            format!("kage was updated from {prev} to {current}."),
         )),
         Ok(None) => {}
-        Err(err) => notices.push((NoticeLevel::Error, format!("state: {err}"))),
+        Err(err) => notices.push((
+            NoticeLevel::Error,
+            format!("Could not read the state of kage: {err}"),
+        )),
     }
     if let Some(using) = model
         && let Some(configured) = crate::configured_default_model()
@@ -352,7 +355,7 @@ fn untrusted_notice(summary: &kage_core::trust::TrustSummary) -> String {
         ));
     }
     let head = format!(
-        "project settings ignored because the project is not trusted: {}",
+        "Project settings are ignored, because you have not trusted this project: {}",
         ignored.join(", ")
     );
     if summary.changes.is_empty() {
@@ -382,8 +385,8 @@ fn default_model_notice(
     }
     let provider = kage_core::split_model(configured).map_or(configured, |(p, _)| p);
     Some(format!(
-        "default_model {configured} is unavailable (no credentials for {provider}). \
-         Using {using}. Run /login {provider} to connect it."
+        "Your default model {configured} is not available, because there are no credentials for \
+         {provider}. Using {using}. Run /login {provider} to connect it."
     ))
 }
 
@@ -408,7 +411,7 @@ fn credential_notices(
                 1 => "expires in 1 day".to_owned(),
                 days => format!("expires in {days} days"),
             };
-            format!("the {provider} login {when}. Run /login {provider}.")
+            format!("The {provider} login {when}. Run /login {provider}.")
         });
     let failed = state
         .auth_failures
@@ -510,7 +513,7 @@ mod tests {
         let notices = credential_notices(&State::empty(), &auth, &registry_with_mock(), now());
         assert_eq!(
             notices,
-            ["the anthropic login expires in 1 day. Run /login anthropic."]
+            ["The anthropic login expires in 1 day. Run /login anthropic."]
         );
     }
 
@@ -522,7 +525,7 @@ mod tests {
         let notices = credential_notices(&State::empty(), &auth, &registry_with_mock(), now());
         assert_eq!(
             notices,
-            ["the anthropic login has expired. Run /login anthropic."]
+            ["The anthropic login has expired. Run /login anthropic."]
         );
     }
 
@@ -614,7 +617,7 @@ mod tests {
         };
         assert_eq!(
             untrusted_notice(&summary),
-            "project settings ignored because the project is not trusted: mcp, permissions, \
+            "Project settings are ignored, because you have not trusted this project: mcp, permissions, \
              agents (reviewer), skills (helper). Run `kage trust` here and restart to use them."
         );
     }
@@ -628,7 +631,7 @@ mod tests {
         };
         assert_eq!(
             untrusted_notice(&summary),
-            "project settings ignored because the project is not trusted: instructions \
+            "Project settings are ignored, because you have not trusted this project: instructions \
              (.kage/AGENTS.md, .agents/AGENTS.md). Run `kage trust` here and restart to use them."
         );
         summary.changes.push(kage_core::trust::TrustChange {
@@ -658,7 +661,7 @@ mod tests {
         };
         assert_eq!(
             untrusted_notice(&summary),
-            "project settings ignored because the project is not trusted: skills (helper), \
+            "Project settings are ignored, because you have not trusted this project: skills (helper), \
              changed since you trusted it: project skill `helper` content changed. \
              Run `kage trust` here and restart to see the diff and use them."
         );

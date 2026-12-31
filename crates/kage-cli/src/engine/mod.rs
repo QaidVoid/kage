@@ -90,7 +90,7 @@ pub(crate) use bus::{Subscriber, SubscriptionId, answering};
 pub(crate) use cost::{models_from_replay, usage_from_replay};
 pub(crate) use media_tool::WithMediaTools;
 pub(crate) use recorder::Recorder;
-pub(crate) use sessions::render_session_markdown;
+pub(crate) use sessions::{busy, render_session_markdown};
 
 use agent_tool::{AGENT_TOOL, AgentTool, Spawn};
 use agents::{AgentLink, CheckedOut, SwarmResumed, depth_of};
@@ -874,8 +874,8 @@ impl Dispatcher {
                 Input::SyncMcp { id, servers } => self.sync_mcp(id, servers),
                 Input::ShellDone(done) => self.shell_done(*done),
                 Input::ExportDone { session, result } => match result {
-                    Ok(out) => self.info(session, format!("exported to {}", out.display())),
-                    Err(err) => self.error(session, format!("export: {err}")),
+                    Ok(out) => self.info(session, format!("Exported to {}", out.display())),
+                    Err(err) => self.error(session, format!("Could not export the session: {err}")),
                 },
                 Input::Title { session, title } => {
                     if let Some(s) = self.sessions.get_mut(&session)
@@ -1119,7 +1119,7 @@ impl Dispatcher {
                 &self.bus,
                 id,
                 NoticeLevel::Error,
-                format!("unknown session {id}"),
+                format!("There is no session {id}."),
             );
             return;
         }
@@ -1261,7 +1261,7 @@ impl Dispatcher {
             &self.bus,
             id,
             NoticeLevel::Info,
-            format!("swarm mode {}", if on { "on" } else { "off" }),
+            format!("Swarm mode {}", if on { "on" } else { "off" }),
         );
     }
 
@@ -1311,7 +1311,7 @@ impl Dispatcher {
                     &self.bus,
                     id,
                     NoticeLevel::Success,
-                    format!("goal met: {goal}"),
+                    format!("Goal met: {goal}"),
                 );
                 return;
             }
@@ -1320,7 +1320,7 @@ impl Dispatcher {
                     &self.bus,
                     id,
                     NoticeLevel::Warning,
-                    format!("could not check the goal ({why}); send a prompt to keep going"),
+                    format!("Could not check the goal ({why}). Send a prompt to keep going."),
                 );
                 return;
             }
@@ -1340,7 +1340,8 @@ impl Dispatcher {
                 id,
                 NoticeLevel::Warning,
                 format!(
-                    "goal not met after {MAX_GOAL_TURNS} more turns; send a prompt to keep going"
+                    "The goal is not met after {MAX_GOAL_TURNS} more turns. Send a prompt to \
+                     keep going."
                 ),
             );
             return;
@@ -1356,7 +1357,7 @@ impl Dispatcher {
             &self.bus,
             id,
             NoticeLevel::Info,
-            format!("goal not met yet{said}; continuing ({turn}/{MAX_GOAL_TURNS})"),
+            format!("The goal is not met yet{said}. Continuing ({turn}/{MAX_GOAL_TURNS})"),
         );
         let text = format!(
             "[goal] The goal is not met yet: {goal}.{still} Keep working toward it. If it \
@@ -1507,9 +1508,9 @@ impl Dispatcher {
             content.retain(|c| !is_image(c));
             let model = &session.state.model;
             let text = if content.is_empty() {
-                format!("{model} does not accept images; nothing to send")
+                format!("{model} does not accept images, so there was nothing to send.")
             } else {
-                format!("{model} does not accept images; sent the prompt without them")
+                format!("{model} does not accept images, so the prompt was sent without them.")
             };
             notice(&self.bus, id, NoticeLevel::Warning, text.clone());
             if content.is_empty() {
@@ -1961,8 +1962,8 @@ impl Dispatcher {
             root,
             NoticeLevel::Warning,
             format!(
-                "agents stopped: they used the agent budget of {budget} tokens since your last \
-                 prompt"
+                "The agents were stopped, because they used their budget of {budget} tokens \
+                 since your last prompt."
             ),
         );
     }
@@ -2160,7 +2161,7 @@ impl Dispatcher {
             },
         );
         let reason = format!(
-            "rate limited; retrying in {}s (attempt {} of {MAX_REQUEUES})",
+            "Rate limited. Trying again in {}s (attempt {} of {MAX_REQUEUES})",
             backoff.as_secs().max(1),
             attempts + 1
         );
@@ -2507,7 +2508,7 @@ fn apply_forked_snapshot(bus: &Bus, id: SessionId, path: &Path, cx: &mut AgentCo
             bus,
             id,
             NoticeLevel::Warning,
-            format!("cannot load the forked conversation: {err}"),
+            format!("Could not load the forked conversation: {err}"),
         ),
     }
 }
@@ -2519,7 +2520,7 @@ fn report_write(bus: &Bus, id: SessionId, result: Result<(), kage_session::Sessi
             bus,
             id,
             NoticeLevel::Error,
-            format!("session write failed: {err}"),
+            format!("Could not save to the session: {err}"),
         );
     }
 }
@@ -2533,10 +2534,10 @@ fn unresolvable_model_message(
     err: impl std::fmt::Display,
 ) -> String {
     if crate::has_usable_provider(registry) {
-        format!("model {model} unavailable: {err}")
+        format!("The model {model} is not available: {err}")
     } else {
-        "no provider credentials found; add one with `kage auth login`, \
-         an API-key env var, or the provider settings"
+        "No provider credentials were found. Add them with `kage auth login`, an environment \
+         variable or the provider settings."
             .to_owned()
     }
 }
@@ -2551,7 +2552,7 @@ fn warn_unmatched(bus: &Bus, id: SessionId, names: BTreeSet<String>) {
             bus,
             id,
             NoticeLevel::Warning,
-            format!("tools.{name} matches no tool; ignoring it (check the name and its case)"),
+            format!("tools.{name} matches no tool, so it is ignored. Check the name and its case."),
         );
     }
 }
@@ -2723,7 +2724,7 @@ fn flush_entries(
                 bus,
                 id,
                 NoticeLevel::Error,
-                format!("session write failed: {err}"),
+                format!("Could not save to the session: {err}"),
             );
         }
     }
@@ -2749,7 +2750,7 @@ fn record_mode(bus: &Bus, id: SessionId, session: &mut Session, kind: &str, on: 
                     bus,
                     id,
                     NoticeLevel::Error,
-                    format!("session write failed: {err}"),
+                    format!("Could not save to the session: {err}"),
                 );
             }
         }

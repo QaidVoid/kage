@@ -64,7 +64,7 @@ impl App {
             let note = match prompt {
                 Some(prompt) => {
                     self.restore_prompt_into_editor(prompt.clone());
-                    "rewound: the prompt is back in the editor"
+                    "Rewound. The prompt is back in the input box."
                 }
                 None => "rewound",
             };
@@ -204,7 +204,7 @@ impl App {
         let Some(content) = content else {
             self.answer(
                 NoticeLevel::Warning,
-                "that prompt was already delivered".into(),
+                "That prompt was already delivered.".into(),
             );
             return;
         };
@@ -683,7 +683,7 @@ impl App {
             let Some(crate::app::StoredAgent { messages, .. }) =
                 self.agent_loader.as_ref().and_then(|load| load(session))
             else {
-                self.notify("the agent's transcript could not be read");
+                self.notify("The agent's conversation could not be read.");
                 return;
             };
             let buffer = crate::events::shared_buffer();
@@ -976,7 +976,7 @@ impl App {
         .with_grant(&approval.grant)
         .with_change(approval.change.as_ref());
         if let Some(notice) = panel.parse_notice() {
-            self.answer(NoticeLevel::Warning, format!("{}: {notice}", approval.tool));
+            self.answer(NoticeLevel::Warning, notice.to_owned());
         }
         self.approval_panel = Some(panel);
         self.pending_permission = Some(approval);

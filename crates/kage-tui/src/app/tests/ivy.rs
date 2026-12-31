@@ -236,7 +236,8 @@ fn a_tiny_frame_keeps_the_too_small_notice_off_the_band() {
     let rows = snapshot_rows(&terminal);
     assert!(rows.iter().any(|r| r.contains("1 of 1")), "{rows:#?}");
     assert!(
-        rows.iter().all(|r| !r.contains("terminal too small")),
+        rows.iter()
+            .all(|r| !r.contains("The terminal is too small.")),
         "{rows:#?}"
     );
 }

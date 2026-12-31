@@ -42,12 +42,15 @@ fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 fn editor_failure(editor: &str, code: Option<i32>) -> String {
     match code {
         Some(127) => {
-            format!("editor `{editor}` not found. Set $VISUAL or $EDITOR to an installed editor.")
+            format!(
+                "The editor `{editor}` was not found. Set $VISUAL or $EDITOR to an \
+                     installed editor."
+            )
         }
         Some(code) => {
-            format!("editor `{editor}` exited with status {code}. The prompt is unchanged.")
+            format!("The editor `{editor}` exited with status {code}. The prompt is unchanged.")
         }
-        None => format!("editor `{editor}` was stopped by a signal. The prompt is unchanged."),
+        None => format!("The editor `{editor}` was stopped by a signal. The prompt is unchanged."),
     }
 }
 
@@ -97,7 +100,7 @@ impl super::App {
     /// or say why not and leave the prompt untouched.
     pub(crate) fn edit_in_external_editor(&mut self, tui: &mut Tui) {
         let Some(editor) = editor_command() else {
-            self.notify("no editor: set $VISUAL or $EDITOR");
+            self.notify("No editor is set. Set $VISUAL or $EDITOR.");
             return;
         };
         // A per-process unique name is enough: only one editor runs
@@ -114,7 +117,7 @@ impl super::App {
             create_private(&path).and_then(|mut file| file.write_all(self.input.text().as_bytes()));
         if let Err(e) = written {
             let _ = std::fs::remove_file(&path);
-            self.notify(format!("editor: {e}"));
+            self.notify(format!("Could not open the editor: {e}"));
             return;
         }
 
@@ -128,11 +131,11 @@ impl super::App {
             .arg(&path)
             .status();
         if let Err(err) = tui.resume() {
-            self.notify(format!("terminal: {err}"));
+            self.notify(format!("Could not restore the terminal: {err}"));
         }
 
         let Ok(status) = status else {
-            self.notify(format!("editor: could not run `{}`", editor.trim()));
+            self.notify(format!("Could not run the editor `{}`.", editor.trim()));
             let _ = std::fs::remove_file(&path);
             return;
         };
@@ -144,7 +147,7 @@ impl super::App {
         let edited = std::fs::read_to_string(&path);
         let _ = std::fs::remove_file(&path);
         let Ok(edited) = edited else {
-            self.notify("editor: could not read back the temp file");
+            self.notify("Could not read the text back from the editor.");
             return;
         };
         let edited = normalize_edited_text(&edited);
@@ -176,7 +179,7 @@ mod tests {
     #[test]
     fn a_missing_editor_says_how_to_fix_it() {
         let msg = editor_failure("nosuchedit", Some(127));
-        assert!(msg.contains("`nosuchedit` not found"), "{msg}");
+        assert!(msg.contains("`nosuchedit` was not found"), "{msg}");
         assert!(msg.contains("$EDITOR"), "{msg}");
         assert!(editor_failure("vi", Some(1)).contains("status 1"));
     }

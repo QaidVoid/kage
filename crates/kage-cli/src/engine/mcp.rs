@@ -110,7 +110,12 @@ impl super::Dispatcher {
         thread::spawn(move || {
             let mut tools = before.clone();
             for (name, err) in manager.start_waiting(&mut tools) {
-                notice(&bus, id, NoticeLevel::Error, format!("mcp `{name}`: {err}"));
+                notice(
+                    &bus,
+                    id,
+                    NoticeLevel::Error,
+                    format!("MCP server `{name}`: {err}"),
+                );
             }
             bus.publish(
                 id,
@@ -223,13 +228,18 @@ pub(super) fn refresh_mcp(
                 bus,
                 id,
                 NoticeLevel::Error,
-                format!("mcp `{server}`: {err}"),
+                format!("MCP server `{server}`: {err}"),
             );
         }
     }
     for name in restarts {
         match mcp.restart(name, tools) {
-            Ok(()) => notice(bus, id, NoticeLevel::Info, format!("restarted `{name}`")),
+            Ok(()) => notice(
+                bus,
+                id,
+                NoticeLevel::Info,
+                format!("Restarted the MCP server `{name}`"),
+            ),
             Err(err) => restart_failed(bus, id, name, &err),
         }
     }
@@ -238,7 +248,7 @@ pub(super) fn refresh_mcp(
             bus,
             id,
             NoticeLevel::Error,
-            format!("mcp `{server}`: {err}"),
+            format!("MCP server `{server}`: {err}"),
         );
     }
     let catalog = mcp.catalog();
@@ -258,6 +268,6 @@ pub(super) fn restart_failed(bus: &Bus, id: SessionId, name: &str, err: &McpErro
         bus,
         id,
         NoticeLevel::Error,
-        format!("mcp restart `{name}`: {err}"),
+        format!("Could not restart the MCP server `{name}`: {err}"),
     );
 }

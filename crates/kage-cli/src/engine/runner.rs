@@ -306,7 +306,11 @@ impl Run {
                 let recorded = rec.observe(&event, &model, amount.map(|cost| cost.amount));
                 if let Err(err) = recorded {
                     self.recorder = None;
-                    notice(&self.bus, session, format!("session write failed: {err}"));
+                    notice(
+                        &self.bus,
+                        session,
+                        format!("Could not save to the session: {err}"),
+                    );
                 }
             }
             let attempt_usage = match &event {
@@ -397,7 +401,7 @@ impl Run {
                         notice(
                             &self.bus,
                             session,
-                            "compact: not enough history yet".to_owned(),
+                            "There is not enough history to compact yet.".to_owned(),
                         );
                         Ok(())
                     }

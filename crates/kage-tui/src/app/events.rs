@@ -49,7 +49,7 @@ impl App {
     /// Say that the agent on screen has finished and takes no input.
     pub(crate) fn notify_read_only_prompt(&mut self) {
         let agent = self.focused_agent().unwrap_or("the agent");
-        let text = format!("{agent} has finished; only a running agent can be steered");
+        let text = format!("{agent} has finished. You can steer an agent only while it runs.");
         self.notify(text);
     }
 
@@ -98,7 +98,7 @@ impl App {
             pastes,
         }) {
             self.restore_submission(None, text, images, &pastes);
-            self.push_error("submit failed: agent worker has stopped");
+            self.push_error("The prompt was not sent, because kage's worker has stopped.");
             return None;
         }
         self.follow();
@@ -126,7 +126,7 @@ impl App {
             .send_request(RunRequest::RecallPrompt { session, delivery })
             .is_err()
         {
-            self.push_error("recall failed: agent worker has stopped");
+            self.push_error("The prompt was not taken back, because kage's worker has stopped.");
         }
     }
 
@@ -171,7 +171,7 @@ impl App {
         })) = self.send_request(submit)
         {
             self.restore_submission(session, text, images, &pastes);
-            self.push_error("submit failed: agent worker has stopped");
+            self.push_error("The prompt was not sent, because kage's worker has stopped.");
             return;
         }
         self.follow();
@@ -229,7 +229,7 @@ impl App {
                 if let SendError(RunRequest::RunShell(text)) = err {
                     self.input.restore_shell_command(&text);
                 }
-                self.push_error("shell failed: agent worker has stopped");
+                self.push_error("The command did not run, because kage's worker has stopped.");
             }
         }
     }
@@ -243,7 +243,7 @@ impl App {
             InputAction::Escape => return self.escalate(keys::Trigger::Esc),
             InputAction::RunShell(text) => self.handle_shell(text),
             InputAction::DroppedStaleAttach => {
-                self.notify("dropped stale image attach (the prompt was empty)");
+                self.notify("The attached image was dropped, because the prompt is empty.");
             }
             InputAction::Scroll(delta) => self.scroll_by(delta),
             InputAction::ScrollToTop => self.set_scroll(0),
@@ -343,7 +343,7 @@ impl App {
                 Ok(())
             }
             Err(err) => {
-                self.notify("agent worker stopped - request not delivered");
+                self.notify("The request was not sent, because kage's worker has stopped.");
                 Err(err)
             }
         }

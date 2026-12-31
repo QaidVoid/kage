@@ -1736,7 +1736,7 @@ fn a_rate_limited_swarm_child_pauses_with_a_reason_and_finishes() {
         .position(|p| p["update"]["subagentSessionId"] == b && p["update"]["state"] == "paused")
         .expect("b pauses");
     let reason = updates[paused_at]["update"]["reason"].as_str().unwrap();
-    assert!(reason.contains("rate limited"), "{reason}");
+    assert!(reason.contains("Rate limited"), "{reason}");
     let terminal_at = updates
         .iter()
         .position(|p| is_terminal(p) && p["update"]["subagentSessionId"] == b)
@@ -1877,14 +1877,14 @@ fn the_swarm_option_toggles_swarm_mode_with_enter_and_exit_notices() {
     let updates = updates_until(&h.inbox, &h.session, "_kage/notice");
     let notice = updates.last().unwrap();
     assert_eq!(notice["update"]["tone"], "info");
-    assert_eq!(notice["update"]["text"], "swarm mode on");
+    assert_eq!(notice["update"]["text"], "Swarm mode on");
 
     let cleared = set_option(&h, "swarm", "off").unwrap();
     assert_eq!(cleared["configOptions"][3]["currentValue"], "off");
     let updates = updates_until(&h.inbox, &h.session, "_kage/notice");
     let notice = updates.last().unwrap();
     assert_eq!(notice["update"]["tone"], "info");
-    assert_eq!(notice["update"]["text"], "swarm mode off");
+    assert_eq!(notice["update"]["text"], "Swarm mode off");
 }
 
 #[test]
@@ -1950,7 +1950,7 @@ fn a_set_goal_is_sent_to_the_agent_checked_each_turn_and_clearing_stops_the_chec
     let mut texts: Vec<String> = Vec::new();
     loop {
         texts.extend(notice_texts(&h.inbox));
-        if h.mock.call_count() >= 4 && texts.iter().any(|t| t == "goal met: ship it") {
+        if h.mock.call_count() >= 4 && texts.iter().any(|t| t == "Goal met: ship it") {
             break;
         }
         assert!(
@@ -1972,8 +1972,8 @@ fn a_set_goal_is_sent_to_the_agent_checked_each_turn_and_clearing_stops_the_chec
         texts.extend(notice_texts(&h.inbox));
         let reopened = texts
             .iter()
-            .any(|t| t == "goal not met yet; continuing (1/8)");
-        let met = texts.iter().any(|t| t == "goal met: ship it");
+            .any(|t| t == "The goal is not met yet. Continuing (1/8)");
+        let met = texts.iter().any(|t| t == "Goal met: ship it");
         if h.mock.call_count() >= 8 && reopened && met {
             break;
         }
@@ -4301,7 +4301,7 @@ fn a_close_refusal_during_a_run_reaches_the_client_as_a_warn_notice() {
     assert_eq!(notice["tone"], "warn");
     assert_eq!(
         notice["text"],
-        "close: wait for the current run to finish or cancel it"
+        "Cannot close during a run. Wait for it to finish or cancel it."
     );
 
     h.release.send(()).unwrap();
@@ -9955,7 +9955,7 @@ fn undo_is_refused_at_once_while_a_turn_runs_or_with_nothing_to_undo() {
     until(|| h.host.busy());
     let refused = undo().unwrap_err();
     assert!(
-        refused.message.contains("wait for the current run"),
+        refused.message.contains("Cannot undo during a run"),
         "{}",
         refused.message
     );

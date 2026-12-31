@@ -138,9 +138,9 @@ impl App {
             return CommandResult::Done(None);
         }
 
-        let mut msg = format!("unknown command: {head}");
+        let mut msg = format!("Unknown command: {head}");
         if let Some(suggestion) = crate::cmdparse::suggest_command(registry, head) {
-            msg = format!("{msg} (did you mean {prefix}{suggestion}?)");
+            msg = format!("{msg}. Did you mean {prefix}{suggestion}?");
         }
         CommandResult::ValidationError(msg)
     }
@@ -169,7 +169,7 @@ impl App {
         }
         let agent = self.focused_agent().unwrap_or("the agent");
         Some(CommandResult::ValidationError(format!(
-            "{agent} has finished; only a running agent can be steered"
+            "{agent} has finished. You can steer an agent only while it runs."
         )))
     }
 
@@ -229,7 +229,7 @@ impl App {
                 if rest == "all" {
                     self.set_all_folds(true);
                 } else {
-                    self.push_error("fold: usage `/fold all`");
+                    self.push_error("Use `/fold all`.");
                 }
                 None
             }
@@ -237,7 +237,7 @@ impl App {
                 if rest == "all" {
                     self.set_all_folds(false);
                 } else {
-                    self.push_error("unfold: usage `/unfold all`");
+                    self.push_error("Use `/unfold all`.");
                 }
                 None
             }
@@ -409,7 +409,7 @@ impl App {
     pub(crate) fn run_login_command(&mut self, rest: &str) {
         let arg = rest.trim();
         if self.login_runner.is_none() {
-            self.push_error("login: unavailable in this host");
+            self.push_error("Logging in is not available here.");
             return;
         }
         self.pending_login = Some(if arg.is_empty() {
@@ -450,7 +450,7 @@ impl App {
             "save" => Some(ImageAction::Save),
             other => {
                 self.push_error(format!(
-                    "{command}: unknown subcommand `{other}` (try open, save)"
+                    "`{command}` takes `open` or `save`, not `{other}`."
                 ));
                 None
             }
@@ -466,9 +466,7 @@ impl App {
                 let _ = self.send_request(RunRequest::RestartMcp(server.to_owned()));
             }
             "login" => self.mcp_login(server),
-            other => self.push_error(format!(
-                "mcp: unknown subcommand `{other}` (try restart, login)"
-            )),
+            other => self.push_error(format!("`/mcp` takes `restart` or `login`, not `{other}`.")),
         }
     }
 
@@ -477,7 +475,7 @@ impl App {
     /// flow suspends.
     pub(crate) fn mcp_login(&mut self, server: &str) {
         if self.mcp_login_runner.is_none() {
-            self.push_error("mcp login: unavailable in this host");
+            self.push_error("Logging in to an MCP server is not available here.");
             return;
         }
         self.pending_login = Some(PendingLogin::Mcp(server.to_owned()));
@@ -574,7 +572,7 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.push_error(format!(
-                    "permission: no mode `{arg}`; this agent offers: {values}"
+                    "This agent has no mode `{arg}`. It offers: {values}"
                 ));
             }
             return;
@@ -623,7 +621,7 @@ impl App {
         let arg = rest.trim();
         match arg {
             "" => {
-                self.push_error("swarm: usage `/swarm on`, `/swarm off` or `/swarm <task>`");
+                self.push_error("Use `/swarm on`, `/swarm off` or `/swarm <task>`.");
             }
             "on" | "off" => {
                 self.swarm_oneshot = None;
@@ -631,7 +629,7 @@ impl App {
             }
             task => {
                 if self.session_running(None) {
-                    self.push_error("swarm: stop the current run first");
+                    self.push_error("Stop the current run before you change swarm mode.");
                     return;
                 }
                 self.swarm_oneshot = Some(task.to_owned());
@@ -651,18 +649,18 @@ impl App {
     /// works toward, or clear it.
     pub(crate) fn run_goal_command(&mut self, rest: &str) {
         match rest.trim() {
-            "" => self.push_error("goal: usage `/goal <what done looks like>` or `/goal clear`"),
+            "" => self.push_error("Use `/goal <what done looks like>` or `/goal clear`."),
             "clear" => {
                 let _ = self.send_request(RunRequest::SetGoal { goal: None });
-                self.push_info("goal cleared".to_owned());
+                self.push_info("Goal cleared".to_owned());
             }
             goal => {
                 let _ = self.send_request(RunRequest::SetGoal {
                     goal: Some(goal.to_owned()),
                 });
                 self.push_info(format!(
-                    "goal set: {goal}. Sent to the agent; kage checks it after each turn and \
-                     keeps going until it is met."
+                    "Goal set: {goal}. kage checks it after each turn and keeps going until it \
+                     is met."
                 ));
             }
         }
@@ -681,7 +679,7 @@ impl App {
             }
             task => {
                 if self.session_running(None) {
-                    self.push_error("plan: stop the current run first");
+                    self.push_error("Stop the current run before you change plan mode.");
                     return;
                 }
                 let _ = self.send_request(RunRequest::PlanMode { on: true });
@@ -855,7 +853,7 @@ impl App {
             return;
         }
         let n = Self::copy_to_clipboard(&text);
-        self.notify(format!("copied {n} characters"));
+        self.notify(format!("Copied {n} characters"));
     }
 
     /// Copy block `idx`'s raw source to the clipboard. Backs the
@@ -869,7 +867,7 @@ impl App {
         let text = text.trim_end();
         let n = Self::copy_to_clipboard(text);
         if n > 0 {
-            self.notify(format!("copied {n} characters"));
+            self.notify(format!("Copied {n} characters"));
         }
     }
 
@@ -1116,4 +1114,4 @@ fn set_os_clipboard(text: String) {
 /// Why a queued prompt to a subagent is refused before it is sent: the
 /// engine takes only live steering for a subagent.
 pub(super) const SUBAGENT_QUEUE_REFUSAL: &str =
-    "subagents accept live steering only; queued prompts are not supported";
+    "An agent takes a prompt only while it runs, so prompts cannot be queued for it.";

@@ -615,7 +615,7 @@ impl App {
         match self.run_command_line(command, &registry, ':') {
             CommandResult::Done(exit) => exit,
             CommandResult::ValidationError(msg) => {
-                self.push_error(format!("mapping `:{command}`: {msg}"));
+                self.push_error(format!("The key bound to `:{command}` failed. {msg}"));
                 None
             }
         }

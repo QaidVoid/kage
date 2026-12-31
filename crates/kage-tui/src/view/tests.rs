@@ -3078,7 +3078,8 @@ fn a_terminal_too_small_for_the_buffer_says_so() {
         })
         .collect();
     assert!(
-        rows.iter().any(|r| r.contains("terminal too small")),
+        rows.iter()
+            .any(|r| r.contains("The terminal is too small.")),
         "{rows:#?}"
     );
 }

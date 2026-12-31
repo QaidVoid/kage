@@ -375,7 +375,7 @@ browser was sent to (the page will not load) and press Enter.
 
 In the TUI, `/mcp login linear` or `enter` on a `needs login` row runs
 the same flow: the TUI steps aside the way `/login` does, and when the
-login succeeds it says `mcp linear: logged in, reconnecting` and
+login succeeds it says `Logged in to linear. Reconnecting.` and
 restarts the server.
 
 `kage mcp login` reads the servers of the config for the current

@@ -200,13 +200,13 @@ fn a_failed_request_stays_in_the_conversation() {
         &events,
         vec![
             notice(NoticeLevel::Error, "fork: no such session"),
-            notice(NoticeLevel::Success, "session deleted"),
+            notice(NoticeLevel::Success, "Session deleted"),
         ],
     );
     let _ = rendered(&mut app, 80, 18);
     assert_eq!(last_block_text(&app.buffer), "fork: no such session");
     assert_eq!(lock(&app.buffer).blocks().len(), 1);
-    assert_eq!(flash_text(&app), "session deleted");
+    assert_eq!(flash_text(&app), "Session deleted");
 }
 
 #[test]

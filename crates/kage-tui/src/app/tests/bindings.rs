@@ -171,7 +171,7 @@ fn config_action_binding_wins_over_builtin_handler() {
 fn a_bad_mapped_command_records_an_error_notification() {
     let (mut app, _rx, buffer) = app_with_config(&[("ctrl+g", "nosuchcommand")]);
     assert_eq!(app.handle_key(ctrl('g')), None);
-    assert_error_notification(&app, "mapping `:nosuchcommand`");
+    assert_error_notification(&app, "The key bound to `:nosuchcommand` failed");
     assert!(lock(&buffer).blocks().is_empty());
 }
 

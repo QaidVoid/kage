@@ -97,7 +97,7 @@ impl Dispatcher {
         }
         let Some(src) = self.sessions.get(&id).and_then(|s| s.path.clone()) else {
             if self.sessions.contains_key(&id) {
-                return Err("fork: the session is not recorded".to_owned());
+                return Err("This session is not recorded, so it cannot be forked.".to_owned());
             }
             return Err("no live session is attached".to_owned());
         };
@@ -117,11 +117,11 @@ impl Dispatcher {
                     // not follow it.
                     let _ = self.load_session(id, &dst);
                 } else {
-                    self.info(id, format!("forked session: {}", short_id(child)));
+                    self.info(id, format!("Forked into session {}", short_id(child)));
                 }
                 Ok(String::new())
             }
-            Err(err) => Err(format!("fork: {err}")),
+            Err(err) => Err(format!("Could not fork: {err}")),
         }
     }
 

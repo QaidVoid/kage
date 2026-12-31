@@ -63,7 +63,7 @@ fn tree_command_without_source_reports_unavailable() {
             .is_none()
     );
     assert!(app.session_tree.is_none());
-    assert_error_notification(&app, "tree: session browser unavailable");
+    assert_error_notification(&app, "The session list is not available here.");
     assert!(lock(&buffer).blocks().is_empty());
 }
 
@@ -247,7 +247,7 @@ fn a_failed_settings_save_leaves_the_live_value_alone() {
         Some(dir.path().to_path_buf()),
     );
     assert_eq!(lock(&app.options).get("thinking_level").cloned(), before);
-    assert_error_notification(&app, "save failed");
+    assert_error_notification(&app, "Could not save the settings");
 }
 
 #[test]
@@ -425,7 +425,7 @@ fn a_removed_model_falls_back_to_the_current_model_with_a_notice() {
     assert_eq!(values, ["fake/a", "fake/c"]);
     assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/a"));
     let notice = last_notification(&app);
-    assert!(notice.text.contains("left the list"), "{notice:?}");
+    assert!(notice.text.contains("is no longer listed"), "{notice:?}");
 }
 
 #[test]
@@ -932,7 +932,7 @@ fn the_jump_action_menu_copies_the_block_text() {
     app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(!app.ivy_open());
     let notice = last_notification(&app);
-    assert_eq!(notice.text, "copied 5 characters", "{notice:?}");
+    assert_eq!(notice.text, "Copied 5 characters", "{notice:?}");
 }
 
 #[test]
@@ -1088,7 +1088,7 @@ fn a_model_refresh_without_a_match_selects_the_first_row() {
     assert!(app.drain_model_choices());
     assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/x"));
     let notice = last_notification(&app);
-    assert!(notice.text.contains("first available"), "{notice:?}");
+    assert!(notice.text.contains("the first model"), "{notice:?}");
 }
 
 #[test]

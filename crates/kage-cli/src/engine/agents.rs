@@ -741,7 +741,7 @@ impl super::Dispatcher {
             &self.bus,
             parent,
             NoticeLevel::Info,
-            format!("resuming {} swarm member(s)", resumed.len()),
+            format!("Resuming {} agents of the swarm", resumed.len()),
         );
         let accepted = resumed.iter().map(|member| member.id).collect();
         let engine = self.tx.clone();
@@ -803,7 +803,7 @@ impl super::Dispatcher {
             &self.bus,
             parent,
             level,
-            format!("resumed swarm members finished: {summary}"),
+            format!("The resumed agents of the swarm finished: {summary}"),
         );
     }
 
@@ -837,7 +837,7 @@ impl super::Dispatcher {
                     &self.bus,
                     id,
                     NoticeLevel::Error,
-                    format!("session write failed: {err}"),
+                    format!("Could not save to the session: {err}"),
                 );
                 return;
             }
@@ -1457,7 +1457,7 @@ fn resumed_spec(
         (
             from.state.model.clone(),
             Some(format!(
-                "session model {} unavailable; using {} instead",
+                "The model of this session, {}, is not available. Using {} instead.",
                 replay.model, from.state.model
             )),
         )

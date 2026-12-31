@@ -14,8 +14,8 @@ the popup closed `enter` runs the line. A submitted command is kept
 in the prompt history, so `up` recalls it like any other draft.
 
 Invalid input on submit restores the draft and shows the reason above
-the prompt. For example, `/quut` shows `unknown command: quut (did you
-mean /quit?)`.
+the prompt. For example, `/quut` shows `Unknown command: quut. Did
+you mean /quit?`.
 
 Commands that answer with text, such as `/theme current`,
 `/keybindings list` and `/events`, write it into the conversation as a

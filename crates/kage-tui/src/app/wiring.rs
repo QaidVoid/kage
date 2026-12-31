@@ -737,7 +737,7 @@ impl App {
         tui.suspend();
         self.run_login_flow(request);
         if let Err(err) = tui.resume() {
-            self.push_error(format!("terminal: {err}"));
+            self.push_error(format!("Could not restore the terminal: {err}"));
         }
         true
     }
@@ -755,10 +755,10 @@ impl App {
                 };
                 match runner(&server) {
                     Ok(()) => {
-                        self.notify(format!("mcp {server}: logged in, reconnecting"));
+                        self.notify(format!("Logged in to {server}. Reconnecting."));
                         let _ = self.send_request(RunRequest::RestartMcp(server));
                     }
-                    Err(e) => self.push_error(format!("mcp login {server}: {e}")),
+                    Err(e) => self.push_error(format!("Could not log in to {server}: {e}")),
                 }
                 return;
             }
@@ -767,10 +767,10 @@ impl App {
             return;
         };
         if runner(provider.as_deref()) {
-            self.notify("credentials updated");
+            self.notify("Credentials updated");
             let _ = self.send_request(RunRequest::RefreshProviders);
         } else {
-            self.notify("login cancelled");
+            self.notify("Login cancelled");
         }
     }
 }

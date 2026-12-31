@@ -334,7 +334,7 @@ fn invalid_choice_message_lists_choices_without_brackets() {
     let err = parse_input(&ONE_CHOICE, "yes").unwrap_err();
     assert_eq!(
         err.to_string(),
-        "argument `state` must be one of: on, off, toggle (got `yes`)"
+        "`state` must be one of on, off, toggle, not `yes`."
     );
 }
 

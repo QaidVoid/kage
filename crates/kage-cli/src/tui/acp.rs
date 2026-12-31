@@ -719,15 +719,15 @@ fn start_run_recorder(runs: mpsc::Receiver<(String, RunOutcome)>) {
 }
 
 /// What the App sees once the agent is gone.
-const DETACHED: &str = "the kage agent stopped; this TUI is detached";
+const DETACHED: &str = "kage's session host stopped, so this window is no longer connected.";
 
 /// The answer to a prompt or stop aimed at an agent whose session no
 /// longer maps, such as one left open past its eviction.
-const GONE_AGENT: &str = "that agent is gone";
+const GONE_AGENT: &str = "That agent is gone.";
 
 /// The answer to a request for the session while none is open, as
 /// after the first one failed to open.
-const NO_SESSION: &str = "no session is open; start one with /new or resume one";
+const NO_SESSION: &str = "No session is open. Start one with /new or open one with /resume.";
 
 /// Whether `request` starts work a stop takes back while it waits for a
 /// session to open.
@@ -1535,7 +1535,7 @@ impl Pump {
             });
             self.notice(
                 NoticeLevel::Info,
-                "a prompt the run never reached is back in the editor".to_owned(),
+                "A prompt that was not reached is back in the input box.".to_owned(),
             );
             return;
         }
@@ -1649,10 +1649,13 @@ impl Pump {
                     };
                     self.notice(
                         NoticeLevel::Warning,
-                        format!("the session did not open; {what} did not run"),
+                        format!("The session did not open, so {what} did not run."),
                     );
                 }
-                self.return_held(work, "the session did not open; the prompt was not sent");
+                self.return_held(
+                    work,
+                    "The session did not open, so the prompt was not sent.",
+                );
                 for request in rest {
                     self.handle(request);
                 }
@@ -1662,12 +1665,12 @@ impl Pump {
                 .iter()
                 .filter(|request| !matches!(request, RunRequest::Submit { .. }))
                 .count();
-            self.return_held(held, "no session opened; the prompt was not sent");
+            self.return_held(held, "No session opened, so the prompt was not sent.");
             if settings > 0 {
                 self.notice(
                     NoticeLevel::Warning,
                     format!(
-                        "no session opened; {settings} earlier request{} did not run",
+                        "No session opened, so {settings} earlier request{} did not run.",
                         if settings == 1 { "" } else { "s" }
                     ),
                 );
@@ -1839,7 +1842,7 @@ impl Pump {
                 self.notice(
                     NoticeLevel::Warning,
                     format!(
-                        "{agent} has no thinking level {value:?}; its levels are: {}",
+                        "{agent} has no thinking level {value:?}. Its levels are: {}",
                         choice_values(&option)
                     ),
                 );
@@ -1853,7 +1856,7 @@ impl Pump {
                     let agent = self.external().unwrap_or_default();
                     self.notice(
                         NoticeLevel::Warning,
-                        format!("{agent} names its own modes; run /permission to pick one"),
+                        format!("{agent} has its own modes. Run /permission to pick one."),
                     );
                     true
                 } else {
@@ -1921,7 +1924,7 @@ impl Pump {
         let Some(option) = self.config_option("mode") else {
             self.notice(
                 NoticeLevel::Warning,
-                format!("{agent} offers no modes to switch"),
+                format!("{agent} has no modes to switch."),
             );
             return;
         };
@@ -1929,7 +1932,7 @@ impl Pump {
             self.notice(
                 NoticeLevel::Warning,
                 format!(
-                    "{agent} has no mode {value:?}; its modes are: {}",
+                    "{agent} has no mode {value:?}. Its modes are: {}",
                     choice_values(&option)
                 ),
             );
@@ -1981,13 +1984,13 @@ impl Pump {
         if opening {
             self.return_held(
                 switch.held,
-                "the session changed before its mode did; the prompt was not sent",
+                "You changed sessions before the mode did, so the prompt was not sent.",
             );
             return;
         }
         let agent = self.external().unwrap_or_default();
         let message = format!(
-            "{agent} did not switch to {:?}; the prompt was not sent",
+            "{agent} did not switch to {:?}, so the prompt was not sent.",
             switch.value
         );
         self.return_held(switch.held, &message);
@@ -2027,7 +2030,7 @@ impl Pump {
             } else {
                 self.notice(
                     NoticeLevel::Warning,
-                    "this agent has no plan mode; run /permission to pick one".to_owned(),
+                    "This agent has no plan mode. Run /permission to pick a mode.".to_owned(),
                 );
             }
             return;
@@ -2040,7 +2043,10 @@ impl Pump {
                 let agent = self.external().unwrap_or_default();
                 self.notice(
                     NoticeLevel::Warning,
-                    format!("nothing to restore {agent} from; run /permission to pick a mode"),
+                    format!(
+                        "kage does not know the earlier mode of {agent}. Run /permission to \
+                             pick one."
+                    ),
                 );
             }
             return;
@@ -2055,7 +2061,7 @@ impl Pump {
             let agent = self.external().unwrap_or_default();
             self.notice(
                 NoticeLevel::Warning,
-                format!("{agent} no longer offers {restore:?}; run /permission to pick a mode"),
+                format!("{agent} no longer offers {restore:?}. Run /permission to pick a mode."),
             );
             return;
         }
@@ -2298,7 +2304,7 @@ impl Pump {
                 if self.unknown.insert(method.clone()) {
                     self.notice(
                         NoticeLevel::Warning,
-                        format!("the agent sent {method}, which this kage cannot show"),
+                        format!("The agent sent {method}, which this version of kage cannot show."),
                     );
                 }
             }
@@ -2754,7 +2760,7 @@ impl Pump {
                             message: sub
                                 .reason
                                 .clone()
-                                .unwrap_or_else(|| "subagent failed".to_owned()),
+                                .unwrap_or_else(|| "The agent failed.".to_owned()),
                         },
                     },
                     Some(SubagentState::Cancelled) => RunOutcome::Cancelled,
@@ -2952,10 +2958,7 @@ impl Pump {
         self.handed = None;
         self.pre_plan_mode = None;
         if let Some(switch) = self.mode_switch.take() {
-            self.return_held(
-                switch.held,
-                "the session changed before its mode switch was answered",
-            );
+            self.return_held(switch.held, "You changed sessions before the mode did.");
         }
         // The mode the session opens in seeds the plan-edge tracking:
         // `/plan off` restores the mode the session came from only if
@@ -3206,8 +3209,11 @@ impl Pump {
             PathBuf::from(format!("{}.md", self.wire.get(..8).unwrap_or("kage")))
         });
         match std::fs::write(&path, markdown) {
-            Ok(()) => self.notice(NoticeLevel::Success, format!("wrote {}", path.display())),
-            Err(error) => self.notice(NoticeLevel::Error, format!("export: {error}")),
+            Ok(()) => self.notice(NoticeLevel::Success, format!("Wrote {}", path.display())),
+            Err(error) => self.notice(
+                NoticeLevel::Error,
+                format!("Could not export the session: {error}"),
+            ),
         }
     }
 
@@ -3357,10 +3363,10 @@ impl Pump {
                 };
                 self.notice(
                     NoticeLevel::Info,
-                    format!("cancelled before the session opened: {what}"),
+                    format!("Cancelled before the session opened: {what}"),
                 );
             }
-            self.return_held(cancelled, "cancelled before the session opened");
+            self.return_held(cancelled, "Cancelled before the session opened");
         } else {
             let opens =
                 |r: &RunRequest| matches!(r, RunRequest::NewSession | RunRequest::ResumeSession(_));
@@ -3589,7 +3595,7 @@ impl Pump {
                 {
                     self.notice(
                         NoticeLevel::Warning,
-                        "clone: the session is busy".to_owned(),
+                        "The session is busy, so it cannot be cloned now.".to_owned(),
                     );
                 } else if self.pending_clone.is_none() {
                     self.pending_clone =
@@ -3604,13 +3610,19 @@ impl Pump {
                 Some(id) => {
                     self.store.client().fork_session(&id, None, None);
                 }
-                None => self.notice(NoticeLevel::Error, format!("fork: {}", path.display())),
+                None => self.notice(
+                    NoticeLevel::Error,
+                    format!("Could not find the session to fork: {}", path.display()),
+                ),
             },
             RunRequest::DeleteSession(path) => match recorded_id(&path) {
                 Some(id) => {
                     self.store.client().delete_session(&id);
                 }
-                None => self.notice(NoticeLevel::Error, format!("delete: {}", path.display())),
+                None => self.notice(
+                    NoticeLevel::Error,
+                    format!("Could not find the session to delete: {}", path.display()),
+                ),
             },
             RunRequest::RestartMcp(server) => {
                 self.store.client().restart_mcp(&self.wire, &server);
@@ -3630,7 +3642,7 @@ impl Pump {
             RunRequest::ReloadPlugins => {
                 self.store.client().ui_attach(&self.cwd, None);
                 self.refresh_providers();
-                self.notice(NoticeLevel::Success, "plugins reloaded".to_owned());
+                self.notice(NoticeLevel::Success, "Plugins reloaded".to_owned());
             }
             other => self.refuse(&other),
         }
@@ -3655,7 +3667,7 @@ impl Pump {
             ),
             RunRequest::Cancel { .. } => {}
             RunRequest::SwitchModel(model) => {
-                self.notice(NoticeLevel::Info, format!("{model} opens the next session"));
+                self.notice(NoticeLevel::Info, format!("New sessions use {model}."));
                 self.model = model;
             }
             _ => self.notice(NoticeLevel::Warning, NO_SESSION.to_owned()),
@@ -3757,9 +3769,12 @@ impl Pump {
                 .get(wire)
                 .is_some_and(|track| track.running && !track.ended);
             let refusal = if queue {
-                Some("subagents accept live steering only; queued prompts are not supported")
+                Some(
+                    "An agent takes a prompt only while it runs, so prompts cannot be \
+                         queued for it.",
+                )
             } else if !live {
-                Some("that agent has finished; only a running agent can be steered")
+                Some("That agent has finished. You can steer an agent only while it runs.")
             } else {
                 None
             };
@@ -3783,10 +3798,10 @@ impl Pump {
                     false,
                     match error {
                         kage_client::SteerError::NotRunning => {
-                            "that agent is no longer running".to_owned()
+                            "That agent is no longer running.".to_owned()
                         }
                         kage_client::SteerError::NotAdvertised => {
-                            "the host does not support live steering".to_owned()
+                            "This session host cannot steer a running agent.".to_owned()
                         }
                     },
                 );
@@ -3871,7 +3886,7 @@ impl Pump {
             };
             self.notice(
                 NoticeLevel::Warning,
-                format!("{dropped} {noun} cannot ride the ACP link and {verb} dropped"),
+                format!("{dropped} {noun} could not be sent and {verb} dropped."),
             );
         }
         blocks
@@ -3925,7 +3940,7 @@ impl Pump {
         } else {
             self.notice(
                 NoticeLevel::Warning,
-                "subagent steering cannot be recalled".to_owned(),
+                "A prompt sent to an agent cannot be taken back.".to_owned(),
             );
         }
     }
@@ -4133,7 +4148,7 @@ impl Pump {
             else {
                 self.notice(
                     NoticeLevel::Warning,
-                    "this model has no thinking levels".to_owned(),
+                    "This model has no thinking levels.".to_owned(),
                 );
                 return;
             };
@@ -4146,7 +4161,7 @@ impl Pump {
             if ladder.is_empty() {
                 self.notice(
                     NoticeLevel::Warning,
-                    "this model has no thinking levels".to_owned(),
+                    "This model has no thinking levels.".to_owned(),
                 );
                 return;
             }
@@ -4175,7 +4190,7 @@ impl Pump {
         else {
             self.notice(
                 NoticeLevel::Error,
-                "that session has no id to open".to_owned(),
+                "That session has no ID to open.".to_owned(),
             );
             return;
         };
@@ -4243,11 +4258,11 @@ impl Pump {
                 use base64::Engine as _;
                 let result = base64::engine::general_purpose::STANDARD
                     .decode(data)
-                    .map_err(|error| format!("cannot decode media: {error}"))
+                    .map_err(|error| format!("Could not read the media: {error}"))
                     .and_then(|bytes| (self.media_opener)(mime, &bytes));
                 match result {
                     Ok(path) => {
-                        self.notice(NoticeLevel::Info, format!("opened {}", path.display()));
+                        self.notice(NoticeLevel::Info, format!("Opened {}", path.display()));
                     }
                     Err(error) => self.notice(NoticeLevel::Error, error),
                 }
@@ -4263,7 +4278,7 @@ impl Pump {
         else {
             self.notice(
                 NoticeLevel::Error,
-                "the media save path is not UTF-8".to_owned(),
+                "The path to save the media to is not valid text.".to_owned(),
             );
             return;
         };
@@ -4285,12 +4300,12 @@ impl Pump {
 
     fn refuse(&mut self, request: &RunRequest) {
         let what = match request {
-            RunRequest::SwitchSession(SwitchTarget::PendingFork(_)) => "that switch",
-            _ => "that command",
+            RunRequest::SwitchSession(SwitchTarget::PendingFork(_)) => "That switch",
+            _ => "That command",
         };
         self.notice(
             NoticeLevel::Error,
-            format!("{what} is not available over the ACP link yet"),
+            format!("{what} is not available here yet."),
         );
     }
 
@@ -4416,8 +4431,8 @@ impl Pump {
             self.notice(
                 NoticeLevel::Warning,
                 format!(
-                    "nothing was written, because these files may hold other changes: {}. \
-                     `{command} overwrite` replaces them and `{command} keep` leaves them out",
+                    "Nothing was written, because these files may hold other changes: {}. \
+                     `{command} overwrite` replaces them and `{command} keep` leaves them out.",
                     listed(changed)
                 ),
             );
@@ -4441,8 +4456,8 @@ impl Pump {
                     self.notice(
                         NoticeLevel::Info,
                         format!(
-                            "the undo of session {} finished after you left it; \
-                             its prompt is in the editor",
+                            "The undo of session {} finished after you left it. Its prompt is \
+                             in the input box.",
                             session_id.get(..8).unwrap_or(&session_id)
                         ),
                     );
@@ -4467,12 +4482,12 @@ impl Pump {
                     }
                 } else if let Some(error) = error {
                     let text = format!(
-                        "the conversation went back, but its files did not: {error}. \
-                         `/restore` puts them back one turn at a time"
+                        "The conversation went back, but its files did not: {error}. `/restore` \
+                         puts them back one turn at a time."
                     );
                     self.notice(NoticeLevel::Error, text);
                 } else if !files.is_empty() || !changed.is_empty() {
-                    self.notice(NoticeLevel::Info, put_back("rewind", &files, &changed));
+                    self.notice(NoticeLevel::Info, put_back("Rewind", &files, &changed));
                 }
             }
             Change::Prompts {
@@ -4491,10 +4506,10 @@ impl Pump {
             }
             Change::Forked { to, .. } => self.notice(
                 NoticeLevel::Success,
-                format!("forked into {}", to.get(..8).unwrap_or(&to)),
+                format!("Forked into {}", to.get(..8).unwrap_or(&to)),
             ),
             Change::Deleted { .. } => {
-                self.notice(NoticeLevel::Success, "session deleted".to_owned());
+                self.notice(NoticeLevel::Success, "Session deleted".to_owned());
             }
             _ => {}
         }
@@ -6396,7 +6411,7 @@ mod tests {
             outcomes,
             [RunOutcome::Failed {
                 error: kage_core::LoopError::Other {
-                    message: "subagent failed".to_owned(),
+                    message: "The agent failed.".to_owned(),
                 },
             }],
             "the terminal parent announcement, not the earlier provider turn, determines the child outcome"
@@ -6596,7 +6611,7 @@ mod tests {
             ("cancelled", "Cancelled"),
             (
                 "failed",
-                "Failed { error: Other { message: \"subagent failed\" } }",
+                "Failed { error: Other { message: \"The agent failed.\" } }",
             ),
         ] {
             let (mut pump, app, _dialogs, _feed, dir) = test_pump();
@@ -7466,7 +7481,7 @@ mod tests {
         assert!(
             notices(&app)
                 .iter()
-                .any(|(_, message)| message.contains("cannot be recalled"))
+                .any(|(_, message)| message.contains("cannot be taken back"))
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -9278,7 +9293,10 @@ mod tests {
             .map(|(_, text)| text)
             .collect();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("nothing to restore"), "{warnings:?}");
+        assert!(
+            warnings[0].contains("does not know the earlier mode"),
+            "{warnings:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10409,7 +10427,7 @@ mod tests {
             result: serde_json::json!({}),
         });
         let texts: Vec<String> = notices(&app).into_iter().map(|(_, text)| text).collect();
-        assert_eq!(texts, ["forked into 01234567", "session deleted"]);
+        assert_eq!(texts, ["Forked into 01234567", "Session deleted"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10585,7 +10603,7 @@ mod tests {
         assert!(
             notices(&app)
                 .iter()
-                .any(|(_, text)| text == "opened local/clip.wav")
+                .any(|(_, text)| text == "Opened local/clip.wav")
         );
         let _ = std::fs::remove_dir_all(dir);
     }

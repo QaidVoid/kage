@@ -309,7 +309,7 @@ block under the pointer. A click on the
 scrolled up, snaps back to the bottom. Dragging selects text, and
 dragging past the top or bottom edge scrolls. Releasing the button
 copies the selection to the clipboard and shows
-`copied N characters`. A right-click opens a menu for the block under
+`Copied N characters`. A right-click opens a menu for the block under
 the pointer. `/mouse off` hands selection back to the terminal.
 
 ## command pathways
@@ -361,10 +361,10 @@ The `:` line keeps the line open on an invalid command and shows an
 inline error next to it. A `/` draft on the prompt restores the draft
 and shows the reason above the prompt. Examples:
 
-- `/mouse maybe` shows ``argument `state` must be one of: on, off, toggle (got `maybe`)``
-- `/theme set` shows ``missing required argument `name` ``, adds a
+- `/mouse maybe` shows `` `state` must be one of on, off, toggle, not `maybe`. ``
+- `/theme set` shows ``The argument `name` is missing.``, adds a
   space after the command and lists the values it accepts
-- `/quut` shows `unknown command: quut (did you mean /quit?)`
+- `/quut` shows `Unknown command: quut. Did you mean /quit?`
 
 Editing the line clears the error.
 

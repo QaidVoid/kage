@@ -429,7 +429,7 @@ fn permission_switches_an_agent_mode_on_an_external_session() {
     assert!(rx_idle(&rx), "an unknown agent mode sends nothing");
     assert_error_notification(
         &app,
-        "permission: no mode `bogus`; this agent offers: code, ask, plan",
+        "This agent has no mode `bogus`. It offers: code, ask, plan",
     );
     assert!(lock(&app.buffer).blocks().is_empty());
 
@@ -548,9 +548,9 @@ fn validated_unknown_command_returns_error_with_suggestion() {
     let result = app.run_command_validated("quut", &registry);
     match result {
         CommandResult::ValidationError(msg) => {
-            assert!(msg.contains("unknown command: quut"), "got {msg:?}");
+            assert!(msg.contains("Unknown command: quut"), "got {msg:?}");
             assert!(
-                msg.contains("did you mean /quit?"),
+                msg.contains("Did you mean /quit?"),
                 "should suggest closest match with the / sigil, got {msg:?}"
             );
         }
@@ -570,7 +570,7 @@ fn the_colon_line_suggests_with_its_own_prefix() {
     type_str(&mut app, "quut");
     app.handle_key(code(KeyCode::Enter));
     let error = app.cmdline.as_ref().and_then(|c| c.error()).unwrap_or("");
-    assert_eq!(error, "unknown command: quut (did you mean :quit?)");
+    assert_eq!(error, "Unknown command: quut. Did you mean :quit?");
 }
 
 #[test]
@@ -880,7 +880,7 @@ fn login_command_errors_without_a_runner() {
     let result = app.run_command_validated("login", &registry);
     assert!(matches!(result, CommandResult::Done(None)));
     assert_eq!(app.pending_login, None, "no flow queued without a runner");
-    assert_error_notification(&app, "login: unavailable");
+    assert_error_notification(&app, "Logging in is not available");
     assert!(lock(&buffer).blocks().is_empty());
 }
 
@@ -961,7 +961,7 @@ fn slash_missing_argument_restores_the_draft_with_the_reason() {
     assert_eq!(app.input().text(), "/theme set", "the draft is restored");
     let flash = flash_text(&app);
     assert!(
-        flash.contains("missing required argument `name`"),
+        flash.contains("The argument `name` is missing."),
         "{flash:?}"
     );
 }
@@ -985,12 +985,12 @@ fn answers_to_commands_land_in_the_conversation() {
     let (mut app, _rx, _events) = app_with_events();
     let registry = builtin_registry();
     for (line, want) in [
-        ("theme current", "theme: "),
+        ("theme current", "The theme is "),
         (
             "mcp",
             "Add one under mcp.servers.<name> in kage.config.stav",
         ),
-        ("agents", "no agents in this session yet"),
+        ("agents", "This session has no agents yet."),
     ] {
         let result = app.run_command_validated(line, &registry);
         assert!(matches!(result, CommandResult::Done(None)), "{line}");

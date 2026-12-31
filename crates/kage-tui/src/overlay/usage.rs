@@ -262,7 +262,7 @@ fn context_row(session: &SessionUsage) -> Fact {
             format_tokens(session.context_window)
         )
     };
-    let mut preview = details("context window", &facts);
+    let mut preview = details("Context window", &facts);
     if session.context_estimated {
         preview.push_str("\n\n~ marks an estimate after a compaction, until the next reply.");
     }
@@ -293,7 +293,7 @@ fn cost_row(view: &UsageView<'_>) -> Fact {
         .map(|(model, _)| model.width())
         .max()
         .unwrap_or(0);
-    let mut lines = vec!["cost".to_owned(), String::new()];
+    let mut lines = vec!["Cost".to_owned(), String::new()];
     lines.extend(models.iter().filter_map(|(model, row)| {
         let cost = cost_label(row.cost, row.cost_status)?;
         Some(format!(
@@ -303,7 +303,7 @@ fn cost_row(view: &UsageView<'_>) -> Fact {
         ))
     }));
     if lines.len() == 2 {
-        lines.push("nothing priced has been spent yet".to_owned());
+        lines.push("Nothing with a known price has been used yet.".to_owned());
     }
     match status {
         CostStatus::Recorded => {}
@@ -315,7 +315,7 @@ fn cost_row(view: &UsageView<'_>) -> Fact {
         }
         CostStatus::Incomplete => lines.extend([
             String::new(),
-            "partial: some usage has no known price.".to_owned(),
+            "This is only a part. Some usage has no known price.".to_owned(),
         ]),
     }
     ("cost", value, lines.join("\n"))
@@ -362,7 +362,7 @@ fn time_row(view: &UsageView<'_>, report: &UsageReport) -> Fact {
             ),
         ));
     }
-    let mut preview = details("time", &facts);
+    let mut preview = details("Time", &facts);
     preview.push_str(
         "\n\nbusy is the time on models and in tools, without the pauses before your prompts.",
     );
@@ -394,7 +394,7 @@ fn tools_row(view: &UsageView<'_>, report: &UsageReport) -> Fact {
         .chain([agent_calls.to_string().len()])
         .max()
         .unwrap_or(1);
-    let mut lines = vec!["tool calls".to_owned(), String::new()];
+    let mut lines = vec!["Tool calls".to_owned(), String::new()];
     lines.extend(
         report
             .tools
@@ -408,7 +408,7 @@ fn tools_row(view: &UsageView<'_>, report: &UsageReport) -> Fact {
         ));
     }
     if lines.len() == 2 {
-        lines.push("no tools called yet".to_owned());
+        lines.push("No tools have been called yet.".to_owned());
     }
     if report.compactions > 0 {
         lines.extend([
@@ -447,7 +447,7 @@ fn edits_row(report: &UsageReport) -> Fact {
         .max()
         .unwrap_or(0)
         + 1;
-    let mut lines = vec!["edits".to_owned(), String::new()];
+    let mut lines = vec!["Edits".to_owned(), String::new()];
     lines.extend(report.edits.iter().map(|edit| {
         format!(
             "{:>added_width$}{GAP}{:>removed_width$}{GAP}{}",
@@ -457,7 +457,7 @@ fn edits_row(report: &UsageReport) -> Fact {
         )
     }));
     if report.edits.is_empty() {
-        lines.push("no edit or write call changed a file yet".to_owned());
+        lines.push("No file has been changed yet.".to_owned());
     }
     lines.extend([
         String::new(),

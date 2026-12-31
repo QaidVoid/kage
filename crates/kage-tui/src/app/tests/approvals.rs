@@ -478,7 +478,7 @@ fn an_unparseable_question_request_falls_back_with_a_warning() {
     assert!(panel.parse_notice().is_some());
     assert!(panel.hint().starts_with("enter to answer"), "plain panel");
     let flash = flash_text(&app);
-    assert!(flash.contains("did not parse"), "{flash:?}");
+    assert!(flash.contains("could not be read"), "{flash:?}");
 }
 
 #[test]

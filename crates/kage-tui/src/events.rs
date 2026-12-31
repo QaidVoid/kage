@@ -569,8 +569,8 @@ fn engine_note(text: &str) -> Option<String> {
     const MODES: [(&str, &str); 4] = [
         ("[plan mode on]", "plan mode on"),
         ("[plan mode off]", "plan mode off"),
-        ("[swarm mode on]", "swarm mode on"),
-        ("[swarm mode off]", "swarm mode off"),
+        ("[swarm mode on]", "Swarm mode on"),
+        ("[swarm mode off]", "Swarm mode off"),
     ];
     let text = text.trim_start();
     if let Some((_, label)) = MODES.iter().find(|(tag, _)| text.starts_with(tag)) {
@@ -825,7 +825,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                ("kage:mode".to_owned(), "swarm mode on".to_owned()),
+                ("kage:mode".to_owned(), "Swarm mode on".to_owned()),
                 (
                     "kage:mode".to_owned(),
                     "goal check: The goal is not met yet: tests pass.".to_owned()

@@ -1214,7 +1214,7 @@ fn undo_on_a_session_without_prompts_reports_nothing_to_undo() {
             })
         )
     });
-    assert!(format!("{:?}", seen.last().unwrap().event).contains("nothing to undo"));
+    assert!(format!("{:?}", seen.last().unwrap().event).contains("There is nothing to undo"));
     assert_eq!(kage_session::replay(&path).unwrap().history.len(), 0);
 }
 
@@ -1406,7 +1406,7 @@ fn rewind_with_an_unknown_entry_reports_an_error() {
             })
         )
     });
-    assert!(format!("{:?}", seen.last().unwrap().event).contains("no user prompt matches"));
+    assert!(format!("{:?}", seen.last().unwrap().event).contains("No prompt of yours matches"));
     assert_eq!(
         kage_session::replay(&path).unwrap().history.len(),
         2,
@@ -1512,7 +1512,7 @@ fn load_session_rejects_external_backend() {
     ));
     let seen = wait_for(
         &h.events,
-        |e| matches!(&e.event, Event::Host(HostEvent::Notice { text, .. }) if text.contains("external agent sessions cannot be loaded")),
+        |e| matches!(&e.event, Event::Host(HostEvent::Notice { text, .. }) if text.contains("a session of another agent")),
     );
     assert_eq!(seen.last().unwrap().session, id);
     assert!(!seen.iter().any(is_session_changed));
@@ -1647,7 +1647,7 @@ fn refused(envelope: &Envelope) -> bool {
     matches!(
         &envelope.event,
         Event::Host(HostEvent::Notice { text, level, .. })
-            if *level == NoticeLevel::Error && text.contains("refused")
+            if *level == NoticeLevel::Error && text.contains(" stopped the ")
     )
 }
 
@@ -1672,7 +1672,7 @@ fn a_switch_veto_refuses_and_names_the_package() {
     assert!(
         notices(&seen)
             .iter()
-            .any(|text| text == "session switch refused by gatekeeper: busy"),
+            .any(|text| text == "gatekeeper stopped the session switch: busy"),
         "{:?}",
         notices(&seen)
     );
@@ -1749,7 +1749,7 @@ fn a_switch_redirect_to_a_denied_session_refuses() {
     assert!(
         notices(&seen)
             .iter()
-            .any(|text| text == "session switch refused by gatekeeper: denied"),
+            .any(|text| text == "gatekeeper stopped the session switch: denied"),
         "{:?}",
         notices(&seen)
     );
@@ -1777,7 +1777,7 @@ fn a_fork_veto_refuses_and_names_the_package() {
     assert!(
         notices(&seen)
             .iter()
-            .any(|text| text == "fork refused by gatekeeper: no forks"),
+            .any(|text| text == "gatekeeper stopped the fork: no forks"),
         "{:?}",
         notices(&seen)
     );
@@ -1853,7 +1853,7 @@ fn a_fork_redirect_to_a_denied_entry_refuses() {
     assert!(
         notices(&seen)
             .iter()
-            .any(|text| text == "fork refused by gatekeeper: denied"),
+            .any(|text| text == "gatekeeper stopped the fork: denied"),
         "{:?}",
         notices(&seen)
     );
@@ -1881,9 +1881,10 @@ fn a_fork_patch_loop_refuses_at_the_pass_bound() {
     ));
     let seen = wait_for(&h.events, refused);
     assert!(
-        notices(&seen).iter().any(
-            |text| text == "fork refused by gatekeeper: the veto kept patching across 4 passes"
-        ),
+        notices(&seen)
+            .iter()
+            .any(|text| text
+                == "gatekeeper stopped the fork: the veto kept patching across 4 passes"),
         "{:?}",
         notices(&seen)
     );
@@ -1933,7 +1934,7 @@ fn a_refused_reseat_after_fork_still_acknowledges_the_fork() {
     assert!(
         notices(&seen)
             .iter()
-            .any(|text| text == "session switch refused by gatekeeper: stay"),
+            .any(|text| text == "gatekeeper stopped the session switch: stay"),
         "{:?}",
         notices(&seen)
     );
@@ -1941,13 +1942,13 @@ fn a_refused_reseat_after_fork_still_acknowledges_the_fork() {
         matches!(
             &envelope.event,
             Event::Host(HostEvent::Notice { text, .. })
-                if text.starts_with("forked session: ")
+                if text.starts_with("Forked into session ")
         )
     });
     assert!(
         notices(&acked)
             .iter()
-            .any(|text| text.starts_with("forked session: ")),
+            .any(|text| text.starts_with("Forked into session ")),
         "{:?}",
         notices(&acked)
     );
@@ -2134,7 +2135,7 @@ fn fork_export_and_delete_report_through_notices() {
         },
     ));
     let fork = wait_for(&h.events, is_notice);
-    assert!(notices(&fork)[0].starts_with("forked session: "));
+    assert!(notices(&fork)[0].starts_with("Forked into session "));
 
     let out = dir.path().join("out.md");
     h.engine.send(Command::to(
@@ -2155,7 +2156,7 @@ fn fork_export_and_delete_report_through_notices() {
         CommandKind::DeleteSession { path: path.clone() },
     ));
     let refused = wait_for(&h.events, is_notice);
-    assert_eq!(notices(&refused), ["cannot delete an open session"]);
+    assert_eq!(notices(&refused), ["An open session cannot be deleted."]);
     assert!(path.exists());
 }
 
@@ -2281,7 +2282,7 @@ fn a_command_already_running_is_refused() {
     assert!(
         host_events(&seen).iter().any(|e| matches!(
             e,
-            HostEvent::Notice { text, .. } if text == "`echo up; sleep 5` is already running"
+            HostEvent::Notice { text, .. } if text == "`echo up; sleep 5` is already running."
         )),
         "{seen:?}"
     );
@@ -2506,7 +2507,7 @@ fn compact_without_history_is_a_no_op() {
     h.engine.send(Command::to(id, CommandKind::Compact));
     let events = until_runs_end(&h.events, 1);
     assert_eq!(outcomes(&events), [RunOutcome::Completed]);
-    assert!(notices(&events).contains(&"compact: not enough history yet".to_owned()));
+    assert!(notices(&events).contains(&"There is not enough history to compact yet.".to_owned()));
 }
 
 /// A manual compaction whose summarizer fails must be visible: the
@@ -2764,7 +2765,7 @@ fn the_goal_check_carries_the_sessions_workdir_and_env() {
     wait_for(&h.events, |e| {
         notices(std::slice::from_ref(e))
             .iter()
-            .any(|n| n.starts_with("goal met"))
+            .any(|n| n.starts_with("Goal met"))
     });
     h.engine.shutdown();
     let requests = mock.requests();
@@ -3746,13 +3747,13 @@ fn new_session_waits_for_agents_then_drops_them() {
     let refused = wait_for(&h.events, is_notice);
     assert_eq!(
         notices(&refused),
-        ["new session: stop or wait for the agents first"]
+        ["Cannot start a new session while agents run. Stop them or wait for them."]
     );
     h.engine.send(Command::to(child, CommandKind::NewSession));
     let refused = wait_for(&h.events, is_notice);
     assert_eq!(
         notices(&refused),
-        ["new session: not available in an agent session"]
+        ["Cannot start a new session in the session of an agent."]
     );
 
     h.release.send(()).unwrap();
@@ -3761,7 +3762,7 @@ fn new_session_waits_for_agents_then_drops_them() {
     wait_for(&h.events, is_session_changed);
     prompt(&h.engine, child, "gone?", Delivery::Steer);
     let unknown = wait_for(&h.events, |e| {
-        is_notice(e) && notices(std::slice::from_ref(e))[0].starts_with("unknown session")
+        is_notice(e) && notices(std::slice::from_ref(e))[0].starts_with("There is no session")
     });
     assert_eq!(unknown.last().unwrap().session, child);
 }
@@ -5289,7 +5290,7 @@ fn restart(engine: &Engine, id: SessionId, server: &str) {
 fn restart_notices(events: &[Envelope]) -> Vec<String> {
     notices(events)
         .into_iter()
-        .filter(|n| n.starts_with("mcp restart"))
+        .filter(|n| n.starts_with("Could not restart the MCP server"))
         .collect()
 }
 
@@ -5307,7 +5308,9 @@ fn restart_while_idle_republishes_the_catalog() {
     let notices = restart_notices(&events);
     assert_eq!(notices.len(), 1);
     assert!(
-        notices[0].starts_with(&format!("mcp restart `broken`: spawn `{BROKEN_COMMAND}`")),
+        notices[0].starts_with(&format!(
+            "Could not restart the MCP server `broken`: spawn `{BROKEN_COMMAND}`"
+        )),
         "{notices:?}"
     );
     let servers = mcp_snapshots(&events).remove(0);
@@ -5318,7 +5321,7 @@ fn restart_while_idle_republishes_the_catalog() {
     let events = wait_for(&h.events, is_mcp_servers);
     assert_eq!(
         restart_notices(&events),
-        ["mcp restart `ghost`: no mcp server named `ghost`"]
+        ["Could not restart the MCP server `ghost`: no mcp server named `ghost`"]
     );
 }
 
@@ -5391,7 +5394,7 @@ fn deferred_mcp_servers_start_after_open() {
     });
     let started: Vec<String> = notices(&events)
         .into_iter()
-        .filter(|n| n.starts_with("mcp `broken`"))
+        .filter(|n| n.starts_with("MCP server `broken`"))
         .collect();
     assert_eq!(started.len(), 1, "{started:?}");
 
@@ -6826,7 +6829,7 @@ fn an_image_only_prompt_to_a_text_only_model_ends_the_run_at_once() {
 
     assert_eq!(
         notices(&events),
-        ["mock/m does not accept images; nothing to send"]
+        ["mock/m does not accept images, so there was nothing to send."]
     );
     let ends: Vec<RunOutcome> = events
         .iter()
@@ -6839,7 +6842,7 @@ fn an_image_only_prompt_to_a_text_only_model_ends_the_run_at_once() {
         ends,
         [RunOutcome::Failed {
             error: LoopError::InvalidPrompt {
-                message: "mock/m does not accept images; nothing to send".into(),
+                message: "mock/m does not accept images, so there was nothing to send.".into(),
             },
         }]
     );
@@ -6941,7 +6944,7 @@ fn close_drops_an_idle_session_and_its_idle_agents() {
     h.engine.send(Command::to(parent, CommandKind::Close));
     prompt(&h.engine, child, "gone?", Delivery::Steer);
     let unknown = wait_for(&h.events, |e| {
-        is_notice(e) && notices(std::slice::from_ref(e))[0].starts_with("unknown session")
+        is_notice(e) && notices(std::slice::from_ref(e))[0].starts_with("There is no session")
     });
     assert_eq!(unknown.last().unwrap().session, child);
     assert!(h.engine.hosted_sessions().is_empty());
@@ -7034,7 +7037,7 @@ fn close_during_a_run_warns_and_keeps_the_session() {
     let refused = wait_for(&h.events, is_notice);
     assert_eq!(
         notices(&refused),
-        ["close: wait for the current run to finish or cancel it"]
+        ["Cannot close during a run. Wait for it to finish or cancel it."]
     );
 
     h.engine.send(Command::to(id, CommandKind::Cancel));
@@ -7340,7 +7343,7 @@ fn a_delivered_agent_is_dropped_and_takes_no_more_prompts() {
     prompt(&h.engine, child, "more", Delivery::Steer);
     let seen = wait_for(&h.events, is_notice);
     h.engine.shutdown();
-    assert_eq!(notices(&seen), [format!("unknown session {child}")]);
+    assert_eq!(notices(&seen), [format!("There is no session {child}.")]);
     assert_eq!(mock.call_count(), 3, "nothing ran");
 }
 
@@ -7393,9 +7396,8 @@ fn a_client_resume_keeps_the_member_on_its_card_and_reports_to_the_parent() {
                 .any(|n| n.contains("finished"))
     });
     assert!(
-        notices(&done)
-            .iter()
-            .any(|n| n == "resumed swarm members finished: completed: 1, failed: 0, cancelled: 0"),
+        notices(&done).iter().any(|n| n
+            == "The resumed agents of the swarm finished: completed: 1, failed: 0, cancelled: 0"),
         "{:?}",
         notices(&done)
     );
@@ -7442,7 +7444,7 @@ fn a_set_goal_reaches_the_agent_and_keeps_the_session_working_until_met() {
     let met = wait_for(&h.events, |e| {
         notices(std::slice::from_ref(e))
             .iter()
-            .any(|n| n.starts_with("goal met"))
+            .any(|n| n.starts_with("Goal met"))
     });
     h.engine.shutdown();
     let requests = mock.requests();
@@ -7455,10 +7457,10 @@ fn a_set_goal_reaches_the_agent_and_keeps_the_session_working_until_met() {
     seen.extend(notices(&met));
     assert!(
         seen.iter()
-            .any(|n| n == "goal not met yet; continuing (1/8)"),
+            .any(|n| n == "The goal is not met yet. Continuing (1/8)"),
         "{seen:?}"
     );
-    assert!(seen.iter().any(|n| n == "goal met: ship it"), "{seen:?}");
+    assert!(seen.iter().any(|n| n == "Goal met: ship it"), "{seen:?}");
     assert_eq!(mock.call_count(), 4, "no turn after the goal is met");
 }
 
@@ -7533,14 +7535,14 @@ fn a_met_goal_is_checked_again_and_reopens_when_a_later_turn_fails_it() {
     let first = wait_for(&h.events, |e| {
         notices(std::slice::from_ref(e))
             .iter()
-            .any(|n| n == "goal met: ship it")
+            .any(|n| n == "Goal met: ship it")
     });
     prompt(&h.engine, id, "now break it", Delivery::Queue);
     let more = until_runs_end(&h.events, 2);
     let reopened = wait_for(&h.events, |e| {
         notices(std::slice::from_ref(e))
             .iter()
-            .any(|n| n == "goal met: ship it")
+            .any(|n| n == "Goal met: ship it")
     });
     h.engine.shutdown();
     let mut seen = notices(&first);
@@ -7548,7 +7550,7 @@ fn a_met_goal_is_checked_again_and_reopens_when_a_later_turn_fails_it() {
     seen.extend(notices(&reopened));
     assert!(
         seen.iter()
-            .any(|n| n == "goal not met yet; continuing (1/8)"),
+            .any(|n| n == "The goal is not met yet. Continuing (1/8)"),
         "{seen:?}"
     );
     assert_eq!(mock.call_count(), 6, "no turn after the goal is met again");
@@ -7569,7 +7571,7 @@ fn a_goal_check_without_a_verdict_stops_instead_of_looping() {
     let stopped = wait_for(&h.events, |e| {
         notices(std::slice::from_ref(e))
             .iter()
-            .any(|n| n.starts_with("could not check the goal"))
+            .any(|n| n.starts_with("Could not check the goal"))
     });
     h.engine.shutdown();
     assert_eq!(outcomes(&stopped).len(), 1, "no turn follows");
@@ -7596,13 +7598,13 @@ fn a_missing_part_is_named_in_the_notice() {
     let met = wait_for(&h.events, |e| {
         notices(std::slice::from_ref(e))
             .iter()
-            .any(|n| n.starts_with("goal met"))
+            .any(|n| n.starts_with("Goal met"))
     });
     h.engine.shutdown();
     let seen = notices(&met);
     assert!(
         seen.iter()
-            .any(|n| n == "goal not met yet: the tests still fail; continuing (1/8)"),
+            .any(|n| n == "The goal is not met yet: the tests still fail. Continuing (1/8)"),
         "{seen:?}"
     );
     let nudge = &mock.requests()[2];
@@ -7636,7 +7638,7 @@ fn an_unmet_goal_stops_after_its_turn_cap() {
     let stopped = wait_for(&h.events, |e| {
         notices(std::slice::from_ref(e))
             .iter()
-            .any(|n| n.starts_with("goal not met after"))
+            .any(|n| n.starts_with("The goal is not met after"))
     });
     h.engine.shutdown();
     let runs = outcomes(&stopped).len();
@@ -8054,7 +8056,7 @@ fn agents_past_the_budget_stop_until_the_next_prompt() {
     );
     assert!(events.iter().any(|e| e.session == parent
         && matches!(&e.event, Event::Host(HostEvent::Notice { text, .. })
-            if text.contains("agent budget of 20 tokens"))));
+            if text.contains("budget of 20 tokens"))));
 
     prompt(&h.engine, parent, "again", Delivery::Steer);
     let events = wait_for(&h.events, run_ended_on(parent));

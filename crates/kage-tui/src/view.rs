@@ -376,7 +376,7 @@ fn render_too_small_notice(frame: &mut Frame) {
         ..area
     };
     let line = Line::styled(
-        "terminal too small",
+        "The terminal is too small.",
         Style::default().fg(crate::theme::current().warning_fg),
     );
     frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), row);

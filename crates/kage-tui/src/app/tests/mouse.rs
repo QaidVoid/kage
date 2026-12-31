@@ -277,7 +277,7 @@ fn a_drag_release_reports_the_copied_characters() {
     assert!(app.screen_selection.is_none());
     let flash = flash_text(&app);
     assert!(
-        flash.starts_with("copied ") && flash.ends_with(" characters"),
+        flash.starts_with("Copied ") && flash.ends_with(" characters"),
         "{flash:?}"
     );
 }
@@ -312,7 +312,7 @@ fn a_drag_that_starts_between_two_messages_copies() {
     app.handle_mouse_event(left(MouseEventKind::Up(MouseButton::Left), second, 40));
     assert!(app.screen_selection.is_none(), "the selection was taken");
     let flash = flash_text(&app);
-    assert!(flash.starts_with("copied "), "{flash:?}");
+    assert!(flash.starts_with("Copied "), "{flash:?}");
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn a_drag_released_over_the_picker_band_still_copies() {
     app.handle_mouse_event(release);
     assert!(app.screen_selection.is_none(), "the selection was taken");
     let flash = flash_text(&app);
-    assert!(flash.starts_with("copied "), "{flash:?}");
+    assert!(flash.starts_with("Copied "), "{flash:?}");
 }
 
 #[test]

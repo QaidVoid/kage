@@ -39,10 +39,6 @@ use super::bridge::{
 use super::options::{Settings, Shown, config_options};
 use crate::engine::Commander;
 
-/// The notice the engine publishes when a close lands on a session
-/// with a run or shell still in flight (`Dispatcher::close`).
-const CLOSE_REFUSED: &str = "close: wait for the current run to finish or cancel it";
-
 /// What a connection attaching to a hosted session is given, copied
 /// under the bus lock so no envelope moves during the copy.
 pub(super) struct Snapshot {
@@ -597,7 +593,7 @@ impl Live {
                 level: NoticeLevel::Warning,
                 text,
                 ..
-            } if text == CLOSE_REFUSED => {
+            } if *text == crate::engine::busy("close") => {
                 self.closing.remove(&session);
             }
             _ => {}

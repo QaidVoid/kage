@@ -640,7 +640,6 @@ fn an_interrupt_stops_the_run_and_runs_ahead_of_the_queue() {
     wait_for(&h.events, is_tool_start);
     prompt(&h.engine, id, "later", Delivery::Queue);
     prompt(&h.engine, id, "now", Delivery::Interrupt);
-    h.release.send(()).unwrap();
     let events = until_runs_end(&h.events, 3);
 
     assert_eq!(

@@ -220,11 +220,6 @@ fn start_lines() -> Vec<SlotItem> {
         SlotItem::Builtin("mark"),
         SlotItem::Builtin("brand"),
         blank(),
-        SlotItem::Builtin("model"),
-        SlotItem::Builtin("cwd"),
-        SlotItem::Builtin("permission"),
-        SlotItem::Builtin("thinking"),
-        blank(),
         SlotItem::Builtin("sessions"),
         SlotItem::Builtin("notices"),
         text(

@@ -169,18 +169,18 @@ fn a_background_line_waits_for_the_streaming_reply() {
 fn a_background_line_keeps_the_start_card() {
     let (mut app, _rx, _events) = app_with_events();
     app.set_start_info(crate::view::StartInfo {
-        permissions: "asks before edits".into(),
+        notices: vec![(NoticeLevel::Warning, "the login expires".into())],
         ..Default::default()
     });
     let before = rendered(&mut app, 80, 24);
     assert!(
-        row_with(&before, "asks before edits").is_some(),
+        row_with(&before, "the login expires").is_some(),
         "{before:?}"
     );
     announce(&app, NoticeLevel::Error, "plugin failed");
     let rows = rendered(&mut app, 80, 24);
     let line = row_with(&rows, "\u{2717} plugin failed").expect("the line shows");
-    let card = row_with(&rows, "asks before edits").expect("the card stays");
+    let card = row_with(&rows, "the login expires").expect("the card stays");
     assert!(line < card, "{rows:?}");
 }
 

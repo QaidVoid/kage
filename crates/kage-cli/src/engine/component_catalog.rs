@@ -526,7 +526,7 @@ impl Component {
     /// then reports as missing.
     fn segment(name: &'static str) -> Option<Self> {
         let note = match name {
-            "mark" => "Shows the kage mark on the start card.",
+            "mark" => "Shows the kage cat on the input box, beside or below the start card.",
             "eyes" => "Shows the eyes of the kage cat, which look around during a run.",
             "brand" => "Shows the name kage, with its version on the start card.",
             "breadcrumb" => "Shows which agent is on screen and how it is doing.",

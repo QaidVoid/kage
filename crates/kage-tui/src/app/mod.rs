@@ -1041,6 +1041,8 @@ pub struct App {
     key_labels: chrome::KeyLabels,
     /// What the start card lists. `None` until the host sets it.
     start_info: Option<view::StartInfo>,
+    /// When the start screen opened, while its cat still comes up.
+    greeting: Option<Instant>,
     /// Prompts sent during a run that the engine has not delivered
     /// yet, in send order, with the agent session they went to (`None`
     /// for the main session). Only the rows of the session on screen

@@ -500,11 +500,6 @@ slot:start = Slot {
         segment(name = "mark")
         segment(name = "brand")
         span(text = "", hl = none, fg = none, bg = none, bold = false, dim = false, italic = false, underline = false)
-        segment(name = "model")
-        segment(name = "cwd")
-        segment(name = "permission")
-        segment(name = "thinking")
-        span(text = "", hl = none, fg = none, bg = none, bold = false, dim = false, italic = false, underline = false)
         segment(name = "sessions")
         segment(name = "notices")
         span(text = "Tip: While kage works, enter queues a message and ctrl+x stops the run to send it now.", hl = "KageMuted", fg = none, bg = none, bold = false, dim = false, italic = false, underline = false)
@@ -537,7 +532,7 @@ slot:input_status = Slot {
 
 | component | settings | description | requires | owns |
 | --- | --- | --- | --- | --- |
-| `segment:mark` | `NoSettings` | Shows the kage mark on the start card. | `slot:start` |  |
+| `segment:mark` | `NoSettings` | Shows the kage cat on the input box, beside or below the start card. | `slot:start` |  |
 | `segment:eyes` | `NoSettings` | Shows the eyes of the kage cat, which look around during a run. |  |  |
 | `segment:brand` | `NoSettings` | Shows the name kage, with its version on the start card. |  |  |
 | `segment:breadcrumb` | `NoSettings` | Shows which agent is on screen and how it is doing. |  |  |

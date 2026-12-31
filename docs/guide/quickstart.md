@@ -12,16 +12,17 @@ you can set one and restart instead. After connecting, you land in the
 interactive TUI. The cursor sits in the input box at the bottom of
 the screen, ready for your prompt.
 
-Above the input, the start card shows the kage cat, then the model,
-the working directory, the permission summary and the thinking level,
-each with the key or command that changes it. The thinking level reads
-`high (auto)` until you pick one: kage uses high, or the nearest level
-the model accepts, and `model default` for a model with no thinking
-setting. Below them come your three most
-recent sessions (`ctrl+s` opens the session picker to resume one),
-startup notices such as a missing or expiring credential with the
-`/login` command that fixes it, and a tip. The card goes away once
-the conversation starts.
+The kage cat sits on the input box. In a short window it only looks over
+the edge, and it stays away when there is no room. The start card next
+to it shows the version, your three most recent sessions (`ctrl+s` opens
+the session picker to resume one), startup notices such as a missing or
+expiring credential with the `/login` command that fixes it, and a tip.
+In a small window the tip goes first and then the sessions. The cat and
+the card go away once the conversation starts.
+
+The lower edge of the box names the permission mode, the model and the
+thinking level. Until you pick a level, kage uses `high` or the nearest
+one the model accepts.
 
 ## a first turn
 

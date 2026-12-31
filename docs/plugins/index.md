@@ -309,7 +309,8 @@ your own text. It takes `hl`, `fg`, `bg`, `bold`, `dim`, `italic` and
 space by default.
 
 `footer` takes up to four rows and the other slots take one. `start`
-shows each `left` item of its rows on its own line. A header or footer
+shows each `left` item of its rows on its own line, and its `mark` item
+puts the kage cat on the input box. A header or footer
 row that has nothing to show takes no space.
 
 kage draws the last layout it got and never calls the package while it

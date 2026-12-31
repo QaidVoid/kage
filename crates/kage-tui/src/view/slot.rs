@@ -328,31 +328,88 @@ const START_NOTICES_KEPT: usize = 2;
 /// order. `Always` lines stay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keep {
-    Mark,
     Tip,
     Sessions,
     ExtraNotices,
     Always,
 }
 
+/// Columns the text of the start card needs to stand beside the cat.
+const START_TEXT_MIN: u16 = 56;
+/// Free columns on either side of the cat.
+const START_CAT_GAP: u16 = 3;
+
+/// The rows of `area` for the text of the start card and for the cat,
+/// both down to the input box. A wide window puts the cat beside the
+/// text. A narrow one puts it below the text, in the rows the `text`
+/// rows of the card leave. The cat sits on the box where it has the
+/// room, looks over it where it has less, and stays away otherwise.
+fn start_split(area: Rect, text: u16) -> (Rect, Option<Rect>) {
+    use super::mark::{PEEKING, SITTING, WIDTH};
+    let taken = WIDTH + START_CAT_GAP * 2;
+    let beside = area.width >= START_TEXT_MIN + taken;
+    let free = if beside {
+        area.height
+    } else {
+        area.height.saturating_sub(text + 1)
+    };
+    let Some(rows) = [SITTING, PEEKING].into_iter().find(|rows| *rows <= free) else {
+        return (area, None);
+    };
+    if area.width < taken {
+        return (area, None);
+    }
+    let cat = Rect::new(
+        area.right() - START_CAT_GAP - WIDTH,
+        area.bottom() - rows,
+        WIDTH,
+        rows,
+    );
+    let text = if beside {
+        Rect {
+            width: area.width - taken,
+            ..area
+        }
+    } else {
+        Rect {
+            height: area.height - rows,
+            ..area
+        }
+    };
+    (text, Some(cat))
+}
+
 /// Paint the start slot bottom-aligned in `area`, the rows between the
-/// last notice block and the input. Span lines, such as the tip, wrap
-/// at the card width. Lines drop when it does not fit: the mark first,
-/// then the tip, then the sessions, then notices past the first two.
+/// last notice block and the input, with the cat where the slot has its
+/// `mark`. Span lines, such as the tip, wrap at the card width. Lines
+/// drop when they do not fit: the tip first, then the sessions, then
+/// notices past the first two.
 pub(super) fn render_start(frame: &mut Frame, area: Rect, src: &Sources<'_>) {
     let spec = src.status.slots.get(SlotName::Start);
     if spec.lines.is_empty() || area.height == 0 || area.width == 0 {
         return;
     }
+    let rows_at = |width: u16| start_lines(&spec, src, usize::from(width));
+    let mut area = area;
+    if spec.lines.contains(&SlotItem::Builtin("mark")) {
+        let text = u16::try_from(rows_at(area.width).len()).unwrap_or(u16::MAX);
+        let (rest, cat) = start_split(area, text);
+        area = rest;
+        if let Some(cat) = cat {
+            let theme = crate::theme::current();
+            let lines = super::mark::lines(&theme, cat, src.status.greeting);
+            frame.render_widget(Paragraph::new(lines), cat);
+        }
+    }
     let height = usize::from(area.height);
-    let mut lines = start_lines(&spec, src, usize::from(area.width));
+    let mut lines = rows_at(area.width);
     let trim = |lines: &mut Vec<(Keep, Line<'static>)>| {
         while lines.last().is_some_and(|(_, line)| line.width() == 0) {
             lines.pop();
         }
     };
     trim(&mut lines);
-    for drop in [Keep::Mark, Keep::Tip, Keep::Sessions, Keep::ExtraNotices] {
+    for drop in [Keep::Tip, Keep::Sessions, Keep::ExtraNotices] {
         if lines.len() <= height {
             break;
         }
@@ -389,12 +446,7 @@ fn start_lines(spec: &SlotSpec, src: &Sources<'_>, width: usize) -> Vec<(Keep, L
                     Span::styled(format!(" {}", kage_core::build::version()), styles.base),
                 ]),
             )),
-            SlotItem::Builtin("mark") => {
-                if width >= START_INDENT + super::mark::WIDTH {
-                    let mark = super::mark::lines(&theme, START_INDENT);
-                    out.extend(mark.into_iter().map(|line| (Keep::Mark, line)));
-                }
-            }
+            SlotItem::Builtin("mark") => {}
             SlotItem::Builtin(name @ ("model" | "cwd" | "permission" | "thinking")) => {
                 let (label, text, hint) = labeled(name, src);
                 out.push((

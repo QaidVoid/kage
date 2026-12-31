@@ -1087,11 +1087,6 @@ struct Components {
             segment(name = "mark")
             segment(name = "brand")
             span(text = "", hl = none, fg = none, bg = none, bold = false, dim = false, italic = false, underline = false)
-            segment(name = "model")
-            segment(name = "cwd")
-            segment(name = "permission")
-            segment(name = "thinking")
-            span(text = "", hl = none, fg = none, bg = none, bold = false, dim = false, italic = false, underline = false)
             segment(name = "sessions")
             segment(name = "notices")
             span(text = "Tip: While kage works, enter queues a message and ctrl+x stops the run to send it now.", hl = "KageMuted", fg = none, bg = none, bold = false, dim = false, italic = false, underline = false)
@@ -1120,7 +1115,7 @@ struct Components {
         lines = []
         rows = []
     }
-    ## Shows the kage mark on the start card.
+    ## Shows the kage cat on the input box, beside or below the start card.
     segment_mark: NoSettings as "segment:mark" = NoSettings {}
     ## Shows the eyes of the kage cat, which look around during a run.
     segment_eyes: NoSettings as "segment:eyes" = NoSettings {}

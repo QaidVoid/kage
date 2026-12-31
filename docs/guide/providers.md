@@ -541,9 +541,8 @@ it sends `high`, or the nearest level the model accepts when it has no
 `alt+t`, the settings dialog or `ui.thinking_level` is fitted the
 same way, and only an explicit `off` turns thinking off. On a model
 that cannot switch thinking off, `off` becomes its lowest level.
-`alt+t` only visits levels the model accepts. The start card shows an
-automatic level as `high (auto)`, and the settings dialog and editors
-name it `auto`.
+`alt+t` only visits levels the model accepts. The settings dialog and
+editors name an automatic level `auto`.
 
 The catalog lists how each model takes thinking, and kage maps the
 level onto it:

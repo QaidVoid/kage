@@ -152,15 +152,19 @@ fn key_label_follows_a_remap_of_the_model_picker() {
 }
 
 #[test]
-fn the_card_hint_follows_a_remap_of_the_model_picker() {
+fn the_card_hint_follows_a_remap_of_the_session_picker() {
     let (mut app, _rx, _buffer) = app_with_keys(&[(
         kage_core::keymap::Mode::Global,
         "<M-m>",
-        Some(act("OpenModelPicker")),
+        Some(act("OpenSessionPicker")),
     )]);
+    app.set_start_info(view::StartInfo {
+        sessions: vec![PickItem::simple("s1").with_label("earlier work")],
+        ..Default::default()
+    });
     let rows = snapshot_rows(&render_app(&mut app));
-    let model = rows.iter().find(|r| r.starts_with("   model ")).unwrap();
-    assert!(model.ends_with("alt+m to change"), "{rows:#?}");
+    let recent = rows.iter().find(|r| r.starts_with("   recent ")).unwrap();
+    assert!(recent.ends_with("alt+m to resume"), "{rows:#?}");
 }
 
 #[test]

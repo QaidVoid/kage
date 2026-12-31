@@ -108,6 +108,7 @@ impl App {
             swarm_oneshot: None,
             key_labels: chrome::KeyLabels::default(),
             start_info: None,
+            greeting: None,
             start_sessions: None,
             pending: Vec::new(),
             pinned_hits: Vec::new(),

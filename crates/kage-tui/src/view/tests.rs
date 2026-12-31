@@ -1850,33 +1850,14 @@ fn card_rows(buffer: &mut Buffer, info: &StartInfo, area: Rect) -> Vec<String> {
 }
 
 #[test]
-fn the_card_reads_as_labeled_rows_with_change_hints() {
+fn the_card_lists_the_version_the_sessions_and_the_notices() {
     let info = start_info(1);
     let rows = card_rows(&mut Buffer::new(), &info, Rect::new(0, 0, 80, 24));
-    let row = |label: &str| {
-        rows.iter()
-            .find(|r| r.starts_with(&format!("   {label} ")))
-            .unwrap_or_else(|| panic!("no {label} row in {rows:#?}"))
-            .clone()
-    };
-    assert_eq!(
-        row("kage"),
-        format!("   kage {}", kage_core::build::version())
-    );
-    assert!(row("model").starts_with("   model         Fake (fake:m)"));
-    assert!(row("model").ends_with("ctrl+p to change"));
-    assert_eq!(row("model").len(), 77);
-    assert_eq!(row("directory"), "   directory     /work/kage");
-    assert!(row("permissions").contains("built-in tools run without asking"));
-    assert!(row("permissions").ends_with("/permission to change"));
-    assert!(row("thinking").starts_with("   thinking      model default"));
-    assert!(row("thinking").ends_with("shift+tab to change"));
-    assert!(row("recent").starts_with("   recent        fix the parser tests  Today 09:30"));
-    assert!(row("recent").ends_with("ctrl+s to resume"));
-    assert!(
-        rows.iter()
-            .any(|r| r.starts_with("   ! the `anthropic` login"))
-    );
+    let has = |start: &str| rows.iter().any(|r| r.starts_with(start));
+    assert!(has(&format!("   kage {}", kage_core::build::version())));
+    assert!(has("   recent        fix the parser tests  Today 09:30"));
+    assert!(rows.iter().any(|r| r.ends_with("ctrl+s to resume")));
+    assert!(has("   ! the `anthropic` login"), "{rows:#?}");
 }
 
 #[test]
@@ -1904,26 +1885,27 @@ fn shell_output_hides_the_card() {
 }
 
 #[test]
-fn the_card_ends_directly_above_the_input_rule() {
+fn the_card_and_the_cat_end_directly_above_the_input_box() {
     let info = start_info(3);
-    let rows = card_rows(&mut Buffer::new(), &info, Rect::new(0, 0, 120, 36));
-    let rule = rows.len() - 4;
-    assert!(rows[rule].starts_with(UPPER), "{rows:#?}");
-    assert_eq!(rows[rule - 1], TIP, "{rows:#?}");
+    let rows = card_rows(&mut Buffer::new(), &info, Rect::new(0, 0, 140, 36));
+    let edge = rows.len() - 4;
+    assert!(rows[edge].starts_with(UPPER), "{rows:#?}");
+    assert!(rows[edge - 1].starts_with(TIP), "{rows:#?}");
+    assert!(rows[edge - 1].contains('\u{2580}'), "{rows:#?}");
 }
 
 #[test]
-fn the_card_leads_with_the_mark_and_drops_it_before_the_tip() {
+fn a_narrow_window_shows_as_much_of_the_cat_as_the_card_leaves_room_for() {
     let info = start_info(3);
-    let is_mark = |r: &String| r.contains('\u{2580}') || r.contains('\u{2584}');
-    let tall = card_rows(&mut Buffer::new(), &info, Rect::new(0, 0, 80, 40));
-    let brand = tall.iter().position(|r| r.starts_with("   kage ")).unwrap();
-    let mark = &tall[brand - crate::view::mark::HEIGHT..brand];
-    assert!(mark.iter().all(is_mark), "{tall:#?}");
-    assert!(mark.iter().all(|r| r.starts_with("   ")), "{tall:#?}");
-    let short = card_rows(&mut Buffer::new(), &info, Rect::new(0, 0, 80, 24));
-    assert!(!short.iter().any(is_mark), "{short:#?}");
-    assert!(short.iter().any(|r| r.contains("Tip:")), "{short:#?}");
+    let cat = |height| {
+        let rows = card_rows(&mut Buffer::new(), &info, Rect::new(0, 0, 80, height));
+        assert!(rows.iter().any(|r| r.contains("Tip:")), "{rows:#?}");
+        let is_cat = |r: &&String| r.contains('\u{2580}') || r.contains('\u{2584}');
+        u16::try_from(rows.iter().filter(is_cat).count()).unwrap()
+    };
+    assert_eq!(cat(40), crate::view::mark::SITTING);
+    assert_eq!(cat(24), crate::view::mark::PEEKING);
+    assert_eq!(cat(16), 0);
 }
 
 #[test]
@@ -1950,16 +1932,13 @@ fn a_short_card_drops_the_tip_then_the_sessions() {
     let rows = card_rows(&mut filler(1 + spare + 1), &info, area);
     assert!(rows.iter().all(|r| !r.contains("Tip:")), "{rows:#?}");
     assert!(rows.iter().any(|r| r.contains("recent")), "{rows:#?}");
-    let rows = card_rows(&mut filler(1 + spare + 3), &info, area);
+    let rows = card_rows(&mut filler(1 + spare + 4), &info, area);
     assert!(rows.iter().all(|r| !r.contains("recent")), "{rows:#?}");
     assert!(
         rows.iter().any(|r| r.contains("! the `anthropic`")),
         "{rows:#?}"
     );
-    assert!(
-        rows.iter().any(|r| r.starts_with("   thinking")),
-        "{rows:#?}"
-    );
+    assert!(rows.iter().any(|r| r.starts_with("   kage ")), "{rows:#?}");
 }
 
 #[test]

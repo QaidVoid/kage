@@ -29,6 +29,7 @@ impl App {
         let input = InputReader::spawn()?;
         self.forward_engine_events();
         let mut engine = Some(self.wake.1.clone());
+        self.greeting = lock(&self.buffer).blocks().is_empty().then(Instant::now);
         // Always paint once before the steady-state loop.
         let mut last_buffer_version = self.buffer_version();
         let mut last_notification_revision = self.notification_revision();
@@ -110,6 +111,7 @@ impl App {
             // `has_running_tool_call` locks the buffer and scans every
             // block, so calling it twice per iteration is wasteful.
             let animating = self.opening.is_some()
+                || self.greeting.is_some()
                 || self.is_working()
                 || self.is_run_in_flight()
                 || self.has_running_tool_call();
@@ -222,6 +224,12 @@ impl App {
             // static buffer during a long tool call (build, test run,
             // sleep) costs ~10 redraws/s rather than one per 50ms wake,
             // and never repaints a byte-identical frame.
+            if let Some(at) = self.greeting {
+                needs_redraw = true;
+                if at.elapsed() >= crate::view::GREETING {
+                    self.greeting = None;
+                }
+            }
             if !needs_redraw && animating {
                 let now = crate::view::animation_frame();
                 if now != last_frame {
@@ -477,6 +485,7 @@ impl App {
             branch: branch.as_deref(),
             model_id: model_id.as_deref(),
             start: self.start_info.as_ref(),
+            greeting: self.greeting.map(|at| at.elapsed()),
             start_keys,
             pending: &pending,
             agents: &agent_rows,

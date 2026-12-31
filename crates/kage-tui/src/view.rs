@@ -100,6 +100,8 @@ pub struct StatusCtx<'a> {
     pub model_id: Option<&'a str>,
     /// What the start card lists, when the host provided it.
     pub start: Option<&'a StartInfo>,
+    /// Time since the start screen opened, while its cat still comes up.
+    pub greeting: Option<std::time::Duration>,
     /// Keys for the start card's change hints.
     pub start_keys: StartKeys,
     /// Prompts sent during the run that were not delivered yet, listed
@@ -563,6 +565,7 @@ pub(crate) use input::{
     INPUT_GLYPH_WIDTH, INPUT_RIGHT_WIDTH, agents_height, pending_height, pinned_area_rows,
     pinned_shown_agents, pinned_summary_hit, split_input,
 };
+pub(crate) use mark::GREETING;
 pub use modeline::input_visual_row_count;
 pub(crate) use modeline::{animation_frame, spinner_frame};
 pub(crate) use slot::START_SESSIONS;

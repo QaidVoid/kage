@@ -149,9 +149,9 @@ pub(crate) fn connect_http(
 /// without them every phase is unbounded, so a server that accepts the
 /// connection and never answers parks a thread and socket forever.
 /// `recv_body` is an idle bound recomputed on every read, so long
-/// tool calls and the GET stream are never capped in total;
-/// `recv_response` stays unset so a streaming response cannot die
-/// mid-flight while data keeps arriving. Redirects are never
+/// tool calls and the GET stream are never capped in total.
+/// `recv_response` bounds only the wait for the response headers, so a
+/// request whose caller gave up does not hold its thread and socket forever. Redirects are never
 /// followed: an MCP endpoint has no reason to redirect, and not
 /// following keeps configured headers and bearer tokens on the
 /// configured host.
@@ -161,6 +161,7 @@ fn transport_config() -> ureq::config::Config {
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_send_request(Some(Duration::from_secs(600)))
         .timeout_send_body(Some(Duration::from_secs(600)))
+        .timeout_recv_response(Some(Duration::from_secs(600)))
         .timeout_recv_body(Some(Duration::from_secs(600)))
         .max_redirects(0)
         .build()
@@ -178,8 +179,7 @@ fn transport_agent() -> ureq::Agent {
 /// whole exchange is bounded to one request timeout instead. ureq
 /// charges its phases one after another, so per-phase deadlines alone
 /// would sum to several request timeouts; `timeout_global` caps the
-/// total. Unlike [`transport_config`], `recv_response` is set too,
-/// since a notification's reply is a small 202 and never a stream.
+/// total, since a notification's reply is a small 202 and never a stream.
 fn transport_config_bounded() -> ureq::config::Config {
     ureq::Agent::config_builder()
         .timeout_global(Some(crate::server::REQUEST_TIMEOUT))
@@ -248,9 +248,10 @@ fn open_http_with(
     ))
 }
 
-/// Write one newline-terminated JSON-RPC message into the pipe, or
-/// fail once the transport has been closed.
-fn forward(out: &OutSlot, msg: &[u8]) -> io::Result<()> {
+/// Write one JSON-RPC message into the pipe, or fail once the transport has
+/// been closed. The reader takes one message per line, so the message goes
+/// out compact, however the server laid it out.
+fn forward(out: &OutSlot, message: &serde_json::Value) -> io::Result<()> {
     let mut guard = kage_core::sync::lock(out);
     let Some(sink) = guard.as_mut() else {
         return Err(io::Error::new(
@@ -258,8 +259,7 @@ fn forward(out: &OutSlot, msg: &[u8]) -> io::Result<()> {
             "mcp http connection closed",
         ));
     };
-    sink.write_all(msg)?;
-    sink.write_all(b"\n")
+    sink.write_all(format!("{message}\n").as_bytes())
 }
 
 /// Read the next SSE frame's joined `data` payload from `reader`,
@@ -282,7 +282,7 @@ fn pump_sse<R: Read>(body: R, shared: &SharedState, out: &OutSlot) -> io::Result
             continue;
         };
         record_version(shared, &message);
-        forward(out, data.as_bytes())?;
+        forward(out, &message)?;
     }
     Ok(())
 }
@@ -328,6 +328,15 @@ struct PostFailure {
 }
 
 impl PostFailure {
+    /// A failure of this one request, which leaves the transport open.
+    fn request(message: String) -> Self {
+        Self {
+            error: io::Error::other(message),
+            fatal: false,
+            code: INTERNAL,
+        }
+    }
+
     fn fatal(error: io::Error) -> Self {
         Self {
             error,
@@ -411,11 +420,14 @@ fn post_and_forward(
             )));
         }
         Err(ureq::Error::StatusCode(code)) => {
-            return Err(PostFailure {
-                error: io::Error::other(format!("mcp post {url}: status {code}")),
-                fatal: false,
-                code: INTERNAL,
-            });
+            return Err(PostFailure::request(format!(
+                "mcp post {url}: status {code}"
+            )));
+        }
+        // The server took the request and answers others, so only this
+        // one fails.
+        Err(e @ ureq::Error::Timeout(ureq::Timeout::RecvResponse)) => {
+            return Err(PostFailure::request(format!("mcp post {url}: {e}")));
         }
         Err(e) => {
             return Err(PostFailure::fatal(io::Error::other(format!(
@@ -439,11 +451,9 @@ fn post_and_forward(
     // arrives here as a plain response. There is nothing to act on:
     // fail the request instead of forwarding an empty success.
     if !response.status().is_success() {
-        return Err(PostFailure {
-            error: io::Error::other(format!("mcp post {url}: status {status}")),
-            fatal: false,
-            code: INTERNAL,
-        });
+        return Err(PostFailure::request(format!(
+            "mcp post {url}: status {status}"
+        )));
     }
     let content_type = response
         .headers()
@@ -473,12 +483,19 @@ fn post_and_forward(
     if status == 202 || payload.iter().all(u8::is_ascii_whitespace) {
         return Ok(());
     }
-    if kage_core::sync::lock(&shared.0).protocol_version.is_none()
-        && let Ok(message) = serde_json::from_slice::<serde_json::Value>(&payload)
-    {
-        record_version(shared, &message);
-    }
-    forward(out, &payload).map_err(PostFailure::fatal)
+    let message = match serde_json::from_slice(&payload) {
+        Ok(message) => message,
+        // Nobody waits for the reply to a notification, and some servers
+        // answer one with plain text.
+        Err(_) if request_id(body).is_none() => return Ok(()),
+        Err(err) => {
+            return Err(PostFailure::request(format!(
+                "mcp post {url}: the reply is not JSON: {err}"
+            )));
+        }
+    };
+    record_version(shared, &message);
+    forward(out, &message).map_err(PostFailure::fatal)
 }
 
 /// `Write` adapter that POSTs each buffered JSON-RPC message to the
@@ -537,7 +554,7 @@ impl Write for HttpPoster {
                 "id": id,
                 "error": { "code": failure.code, "message": failure.error.to_string() },
             });
-            let _ = forward(&out, reply.to_string().as_bytes());
+            let _ = forward(&out, &reply);
             if failure.fatal {
                 close(&out);
             }
@@ -643,6 +660,18 @@ mod tests {
         assert_eq!(got.trim_end(), "{\"jsonrpc\":\"2.0\",\"id\":7}");
         let mut eof = [0u8; 1];
         assert_eq!(pipe_rx.read(&mut eof).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_message_spread_over_lines_is_forwarded_as_one_line() {
+        let (mut pipe_rx, pipe_tx) = io::pipe().unwrap();
+        let out: OutSlot = Arc::new(Mutex::new(Some(pipe_tx)));
+        let stream: &[u8] = b"data: {\ndata:   \"id\": 7,\ndata:   \"result\": {}\ndata: }\n\n";
+        pump_sse(stream, &SharedState::default(), &out).unwrap();
+        close(&out);
+        let mut got = String::new();
+        pipe_rx.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "{\"id\":7,\"result\":{}}\n");
     }
 
     #[test]

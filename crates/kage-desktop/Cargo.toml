@@ -78,7 +78,7 @@ ureq = "2.10"
 # Unpacks the release archives (tar.xz, or zip on Windows).
 compak = { workspace = true, features = ["tar", "xz", "zip"] }
 # The native file dialog, through the XDG portal.
-rfd = "0.17"
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # Watches for the error `rfd` logs when no folder picker answers.
 log = "0.4"
 

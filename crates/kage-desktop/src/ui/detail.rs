@@ -966,7 +966,7 @@ fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
             }],
             open: Some(Rc::new(open)),
         })
-        .focusable()
+        .activate_on_keys()
         .accessible_label("Toggle todos")
         .on_press(move || fold.update(|state| state.toggle(index))),
     );
@@ -1442,7 +1442,7 @@ fn question_body(
                     .padding(px(4.0))
                     .corner_radius(4.0)
                     .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                    .focusable()
+                    .activate_on_keys()
                     .accessible_label(text.clone())
                     .cursor(Cursor::Pointer)
                     .on_press(move || {
@@ -1480,7 +1480,7 @@ fn question_body(
                 .padding(px(4.0))
                 .corner_radius(4.0)
                 .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                .focusable()
+                .activate_on_keys()
                 .accessible_label(choice_label.clone())
                 .cursor(Cursor::Pointer)
                 .on_press(move || {

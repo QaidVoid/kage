@@ -788,7 +788,7 @@ fn suggestion_menu(
                     height: 0.0,
                 })
                 .corner_radius(6.0)
-                .focusable()
+                .activate_on_keys()
                 .accessible_label(entry.title.clone())
                 .child(icon(entry.icon, ColorToken::TEXT_MUTED, 14.0))
                 .child(
@@ -1283,7 +1283,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .justify_content(Justify::Center)
                 .corner_radius(SQUARE_BTN / 2.0)
                 .hover(|patch| patch.background(KAGE_HOVER))
-                .focusable()
+                .activate_on_keys()
                 .accessible_label("Attach")
                 .child(icon("plus", KAGE_MUTED, 16.0))
                 .cursor(Cursor::Pointer)
@@ -1312,7 +1312,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 })
                 .corner_radius(PILL_H / 2.0)
                 .hover(|patch| patch.background(KAGE_HOVER))
-                .focusable()
+                .activate_on_keys()
                 .accessible_label("Permission mode")
                 .child(
                     for_each(
@@ -1362,7 +1362,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     }
                 })
                 .accessible_label("Context")
-                .focusable()
+                .activate_on_keys()
                 .child(icon("circle", ring_tint, 16.0))
                 .child(
                     label(cost_text)
@@ -1411,7 +1411,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             })
             .cursor(Cursor::Pointer)
             .on_press(model_toggle.clone())
-            .focusable()
+            .activate_on_keys()
             .overlay_in(Layer::Popup, model_open, Placement::AboveEnd, model_view),
         )
         .child(
@@ -1422,7 +1422,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .justify_content(Justify::Center)
                 .background(send_bg)
                 .corner_radius(SEND_D / 2.0)
-                .focusable()
+                .activate_on_keys()
                 .role(smudge::core::semantics::Role::Button)
                 .accessible_label("Send or interrupt")
                 .child(show(move || stop_running() && stop_empty(), {
@@ -1431,7 +1431,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         panel()
                             .width(px(14.0))
                             .height(px(14.0))
-                            .focusable()
+                            .activate_on_keys()
                             .accessible_label("Interrupt")
                             .child(icon("pause", KAGE_INK, 14.0))
                             .cursor(Cursor::Pointer)
@@ -1811,7 +1811,7 @@ fn progress_chip(
             .hover(|patch| patch.background(KAGE_HOVER))
             .role(Role::Button)
             .accessible_label("Show progress")
-            .focusable()
+            .activate_on_keys()
             .cursor(Cursor::Pointer)
             .on_press(move || toggle.update(|open| *open = !*open))
             .overlay_in(Layer::Popup, shown, Placement::Above, move || {
@@ -1886,7 +1886,7 @@ fn mode_chip(
         })
         .background(surface)
         .corner_radius(13.0)
-        .focusable()
+        .activate_on_keys()
         .accessible_label(tip)
         .child(icon(glyph, tone, 12.0))
         .child(

@@ -779,7 +779,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             .padding(px(0.0))
             .role(Role::Button)
             .accessible_label(item.label)
-            .focusable()
+            .activate_on_keys()
             .corner_radius(ROW_RADIUS)
             .child(list_row(
                 item.icon,
@@ -834,7 +834,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             .padding(px(0.0))
             .role(Role::Button)
             .accessible_label(label)
-            .focusable()
+            .activate_on_keys()
             .disabled(inert)
             .corner_radius(ROW_RADIUS)
             .child(list_row(
@@ -976,7 +976,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 .padding(px(0.0))
                 .role(Role::Button)
                 .accessible_label(name.clone())
-                .focusable()
+                .activate_on_keys()
                 .corner_radius(ROW_RADIUS)
                 .reveal(move || {
                     (row_reveal.get() == index).then(|| Rect::new(0.0, 0.0, 1.0, MODE_ROW_H))
@@ -1308,7 +1308,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .padding(px(0.0))
                 .role(Role::Button)
                 .accessible_label(name.clone())
-                .focusable()
+                .activate_on_keys()
                 .corner_radius(ROW_RADIUS)
                 .reveal(move || {
                     (row_reveal.get() == index).then(|| Rect::new(0.0, 0.0, 1.0, MODEL_ROW_H))

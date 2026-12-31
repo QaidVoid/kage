@@ -506,7 +506,7 @@ fn icon_button(
         .corner_radius(8.0)
         .hover(|patch| patch.background(KAGE_FILL_HOVER))
         .child(icon(name, glyph, move || tint))
-        .focusable()
+        .activate_on_keys()
         .role(Role::Button)
         .accessible_label(label)
 }
@@ -667,7 +667,7 @@ fn session_row(
         )
         .child(kids)
         .child(row_trail(entry, now))
-        .focusable()
+        .activate_on_keys()
         .role(Role::Button)
         .accessible_label(entry.title.clone())
         .accessible_selected(selected)
@@ -848,7 +848,7 @@ fn group_header(
     let title_hovered = hovered.clone();
     row()
         .width(pct(100.0))
-        .focusable()
+        .activate_on_keys()
         .role(Role::Button)
         .accessible_label(name.clone())
         .accessible_expanded(expand.clone())
@@ -923,7 +923,7 @@ fn action_row(
         .padding_xy(Size::new(PANE_INSET, 0.0))
         .corner_radius(8.0)
         .hover(|patch| patch.background(KAGE_HOVER))
-        .focusable()
+        .activate_on_keys()
         .role(Role::Button)
         .accessible_label(text)
         .child(
@@ -1111,7 +1111,7 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                         .justify_content(Justify::Center)
                         .corner_radius(RadiusToken::SMALL)
                         .hover(|patch| patch.background(KAGE_HOVER))
-                        .focusable()
+                        .activate_on_keys()
                         .role(Role::Button)
                         .accessible_label(move || {
                             if label_grouping() {

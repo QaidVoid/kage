@@ -294,7 +294,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                     })
                     .corner_radius(RadiusToken::SMALL)
                     .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                    .focusable()
+                    .activate_on_keys()
                     .role(Role::Button)
                     .accessible_label("Session title, press twice to rename")
                     .child(
@@ -582,7 +582,7 @@ fn menu_row(action: &'static str, enabled: bool, on_press: impl FnMut() + 'stati
                 .child(icon(name, MENU_ICON, ink))
                 .child(label(text).text_size(MENU_TEXT).text_color(ink)),
         )
-        .focusable()
+        .activate_on_keys()
         .role(Role::Button)
         .accessible_label(text)
         .disabled(!enabled)
@@ -706,7 +706,7 @@ fn session_menu(state: &Rc<AppState>) -> impl IntoElement + use<> {
         .justify_content(Justify::Center)
         .corner_radius(8.0)
         .hover(|p| p.background(KAGE_FILL_HOVER))
-        .focusable()
+        .activate_on_keys()
         .role(Role::Button)
         .accessible_label("Session actions")
         .accessible_expanded(move || expanded.get())

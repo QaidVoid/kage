@@ -410,7 +410,7 @@ mod pointer {
     use kage_desktop::ui::{bridge::AppState, controls::wb_pane, theme::theme_for};
     use serde_json::{Value, json};
     use smudge::core::app::{App, AppConfig, RepaintMode};
-    use smudge::core::input::{InputEvent, PointerButton};
+    use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
     use smudge::core::semantics::{Role, SemanticsNode};
     use smudge::prelude::*;
 
@@ -576,6 +576,24 @@ mod pointer {
             .set(smudge::text::TextDocument::from("Review"));
         press(&mut app, "Mention in composer");
         assert_eq!(state.composer_text.get().to_string(), "Review @README.md ");
+    }
+
+    #[test]
+    fn enter_and_space_press_the_focused_control() {
+        let (mut app, _state) = mount();
+        for (name, key) in [("Files", Key::Enter), ("Agents", Key::Space)] {
+            let tab = visible(&app, name).id;
+            assert!(app.request_focus(tab), "{name} takes the focus");
+            app.handle_event(InputEvent::Key(KeyEvent {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::default(),
+                text: None,
+            }));
+            settle(&mut app);
+            assert_eq!(visible(&app, name).selected, Some(true));
+        }
     }
 
     #[test]

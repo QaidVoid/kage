@@ -1,4 +1,5 @@
 import { defineConfig } from "vitepress";
+import stav from "./stav.tmLanguage.json";
 
 export default defineConfig({
   title: "kage",
@@ -12,6 +13,7 @@ export default defineConfig({
     ["meta", { name: "viewport", content: "width=device-width, initial-scale=1" }],
   ],
   markdown: {
+    languages: [stav as any],
     theme: {
       light: "github-light",
       dark: "vitesse-dark",

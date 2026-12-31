@@ -313,9 +313,10 @@ Mode selector sets the session's permission mode (see
 
 The panel's title names the action, such as `Run this command?`,
 `Edit src/lib.rs?` or `Allow github.create_issue?`. Below it, a shell
-call shows its command, an edit shows its diff, a write shows the path
-and the first lines, and any other tool shows its arguments as
-`key value` rows. The options follow, with `Yes` selected:
+call shows its command, an edit shows its diff, a write shows the new
+file, and any other tool shows its arguments as `key value` rows. A
+write over an existing file asks `Replace src/lib.rs?` and shows only
+the lines it changes. The options follow, with `Yes` selected:
 
 | Option | Keys | Effect |
 |---|---|---|

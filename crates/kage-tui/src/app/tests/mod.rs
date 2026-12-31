@@ -249,6 +249,7 @@ fn permission_request(id: &str, request: u64) -> kage_core::protocol::Event {
         subject: "ls".into(),
         input: serde_json::json!({ "command": "ls" }),
         grant: kage_core::protocol::PermissionGrant::Tool,
+        change: None,
     }
     .into()
 }

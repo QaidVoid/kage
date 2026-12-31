@@ -131,12 +131,13 @@ impl RuleSet {
     }
 }
 
-/// What the call of a file tool names, `None` when it names nothing.
-fn path_of(input: &Value) -> Option<&Path> {
+/// The path the call of a file tool names, as it wrote it. The tools take
+/// it as `path` or as `filePath`.
+#[must_use]
+pub fn named_path(input: &Value) -> Option<&str> {
     ["path", "filePath"]
         .iter()
         .find_map(|key| input.get(*key)?.as_str())
-        .map(Path::new)
 }
 
 impl PermissionsConfig {
@@ -180,8 +181,8 @@ impl PermissionsConfig {
                 return None;
             }
             let path = match set {
-                RuleSet::Edit => path_of(input)?,
-                _ => path_of(input).unwrap_or(Path::new(".")),
+                RuleSet::Edit => named_path(input).map(Path::new)?,
+                _ => named_path(input).map_or(Path::new("."), Path::new),
             };
             paths::PathRules::new(rules, workdir).judge(path)
         };
@@ -215,9 +216,9 @@ impl PermissionsConfig {
         let rules = match set {
             RuleSet::Commands => commands::suggest(&self.commands, text("command")?, self.shell)?,
             RuleSet::Hosts => vec![hosts::suggest(text("url")?)?],
-            RuleSet::Edit => vec![paths::suggest(workdir, path_of(input)?)?],
+            RuleSet::Edit => vec![paths::suggest(workdir, named_path(input).map(Path::new)?)?],
             RuleSet::Read => {
-                let path = path_of(input).unwrap_or(Path::new("."));
+                let path = named_path(input).map_or(Path::new("."), Path::new);
                 vec![paths::suggest(workdir, path)?]
             }
         };

@@ -17,6 +17,7 @@ use kage_core::display::{
     TreeRow,
 };
 use kage_core::event::TOOL_CANCELLED_TEXT;
+use kage_core::permissions::named_path;
 use kage_core::{MAX_TOOL_RESULT_BYTES, ToolOutput};
 use serde_json::Value;
 
@@ -577,13 +578,6 @@ fn counts(output: &ToolOutput, key: &str, shown: usize) -> bool {
         .structured
         .as_ref()
         .is_none_or(|made| made[key].as_u64() == Some(amount(shown)))
-}
-
-/// The path a call names, exactly as it names it.
-fn named_path(input: &Value) -> Option<&str> {
-    ["path", "filePath"]
-        .into_iter()
-        .find_map(|key| input[key].as_str())
 }
 
 /// The path a call searches, which it can leave out. The tools read an

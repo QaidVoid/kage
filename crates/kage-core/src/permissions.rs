@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 
 use crate::config::config_error;
 
-pub use rule_set::RuleSet;
+pub use rule_set::{RuleSet, named_path};
 
 /// One step on the permission ladder.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

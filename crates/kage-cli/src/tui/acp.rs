@@ -2831,6 +2831,7 @@ impl Pump {
                     subject: ask.subject(),
                     input: ask.tool_call.raw_input.clone().unwrap_or(Value::Null),
                     grant: grant_of(&ask),
+                    change: ask.change(),
                 },
             );
         }
@@ -3048,6 +3049,7 @@ impl Pump {
                     subject: ask.subject(),
                     input: ask.tool_call.raw_input.clone().unwrap_or(Value::Null),
                     grant: grant_of(&ask),
+                    change: ask.change(),
                 });
             }
         }

@@ -13,6 +13,22 @@ fn sample_edit(old: &str) -> serde_json::Value {
     sample_edit_at("sample.rs", old)
 }
 
+/// The change the host reports for the sample edit of `old`.
+fn change_of(old: &str) -> kage_core::protocol::FileChange {
+    use kage_core::diff::{EditDiff, EditSide};
+    use kage_core::protocol::FileChange;
+    EditDiff::from_file(&sample_edit(old), SAMPLE_BEFORE, EditSide::Before).map_or_else(
+        || FileChange {
+            note: Some("The text to replace is not in sample.rs.".to_owned()),
+            ..FileChange::default()
+        },
+        |diff| FileChange {
+            diff: Some(diff.unified("sample.rs")),
+            ..FileChange::default()
+        },
+    )
+}
+
 fn edit_events_at(
     id: &str,
     path: &str,
@@ -147,10 +163,7 @@ fn a_resumed_session_shows_line_diffs_and_no_diff_for_a_failed_edit() {
 
 #[test]
 fn the_edit_approval_previews_the_file_lines_or_says_the_text_is_gone() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("sample.rs"), SAMPLE_BEFORE).unwrap();
     let (mut app, _rx, events) = app_with_events();
-    app.set_workdir(dir.path().to_path_buf());
     let request = |old: &str, request: u64| -> kage_core::protocol::Event {
         kage_core::protocol::HostEvent::PermissionRequested {
             request_id: kage_core::protocol::RequestId(request),
@@ -159,6 +172,7 @@ fn the_edit_approval_previews_the_file_lines_or_says_the_text_is_gone() {
             subject: "sample.rs".into(),
             input: sample_edit(old),
             grant: kage_core::protocol::PermissionGrant::Tool,
+            change: Some(change_of(old)),
         }
         .into()
     };
@@ -186,11 +200,8 @@ fn the_edit_approval_previews_the_file_lines_or_says_the_text_is_gone() {
 
 #[test]
 fn a_waiting_edit_without_its_text_shows_no_diffstat() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("sample.rs"), SAMPLE_BEFORE).unwrap();
     let waiting_rows = |old: &str| {
         let (mut app, _rx, events) = app_with_events();
-        app.set_workdir(dir.path().to_path_buf());
         let id = kage_core::ToolCallId::new("c1");
         let start = kage_core::LoopEvent::ToolCallStart {
             id: id.clone(),
@@ -204,6 +215,7 @@ fn a_waiting_edit_without_its_text_shows_no_diffstat() {
             subject: "sample.rs".into(),
             input: sample_edit(old),
             grant: kage_core::protocol::PermissionGrant::Tool,
+            change: Some(change_of(old)),
         };
         feed(&mut app, &events, vec![start.into(), request.into()]);
         edit_rows(&mut app)

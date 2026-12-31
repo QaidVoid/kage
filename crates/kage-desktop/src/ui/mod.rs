@@ -894,3 +894,74 @@ fn announce_update_check(store: &Rc<StoreCell>, toasts: &Toasts) {
         })
         .expect("the check thread starts");
 }
+
+#[cfg(test)]
+mod tests {
+    use kage_client::Frame;
+    use serde_json::json;
+    use smudge::core::app::AppConfig;
+
+    use super::*;
+
+    /// A desktop on an idle session of a scripted host, with its message
+    /// queue running.
+    fn idle_session() -> (App, Rc<AppState>) {
+        TextSystem::bundled_only().install();
+        let mut store = Store::new("/project", true);
+        store.set_connect(State::Connected);
+        store.handshake(false);
+        let mut answer = |method: &str, result: serde_json::Value| {
+            let asked = store
+                .take_outgoing()
+                .into_iter()
+                .find_map(|frame| match frame {
+                    Frame::Request {
+                        id, method: sent, ..
+                    } if sent == method => Some(id),
+                    _ => None,
+                });
+            let id = asked.unwrap_or_else(|| panic!("no {method}"));
+            store.absorb(Frame::Success { id, result });
+            store.new_session();
+        };
+        answer(
+            "initialize",
+            json!({ "protocolVersion": 1, "agentInfo": { "name": "kage", "version": "0.7.0" } }),
+        );
+        answer("session/new", json!({ "sessionId": "one" }));
+        let state = Rc::new(AppState::new(store));
+        state.splash.set(overlays::Splash::Gone);
+        let mounted = Rc::clone(&state);
+        let config = AppConfig {
+            viewport: Size::new(1100.0, 760.0),
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: smudge::core::app::RepaintMode::Damage,
+        };
+        let mut app = App::new(config, move || {
+            install_pump(&mounted);
+            root_view(&mounted).into_any()
+        });
+        theme::theme_for(true).install(&mut app);
+        for _ in 0..3 {
+            app.frame();
+        }
+        (app, state)
+    }
+
+    #[test]
+    fn an_error_shows_in_an_idle_conversation_at_once() {
+        let (mut app, state) = idle_session();
+        let text = "The model is not available.";
+        state.store.borrow_mut().note(NoticeTone::Error, text);
+        for _ in 0..3 {
+            app.frame();
+        }
+        let nodes = app.semantics_nodes();
+        let shown = |part: &Option<String>| part.as_ref().is_some_and(|it| it.contains(text));
+        assert!(
+            nodes.iter().any(|it| shown(&it.label) || shown(&it.value)),
+            "the message waits for the next answer"
+        );
+    }
+}

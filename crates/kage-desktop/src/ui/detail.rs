@@ -605,6 +605,22 @@ pub fn reject_option_id(ask: &PermissionAsk) -> Option<&str> {
         .map(|option| option.option_id.as_str())
 }
 
+/// What an approval card asks: whether kage may do what its call says, or
+/// the title another agent gave its call.
+#[must_use]
+pub fn ask_title(ask: &PermissionAsk) -> String {
+    let call = &ask.tool_call;
+    let title = call.title.as_ref().unwrap_or(&call.tool_call_id);
+    if ask.question.is_some() {
+        return "A question for you".to_owned();
+    }
+    if ask.approval().is_none() {
+        return title.clone();
+    }
+    let input = call.raw_input.as_ref().unwrap_or(&Value::Null);
+    kage_client::tool_label::question(title, input, ask.change().is_some())
+}
+
 /// The subject an ask is about.
 #[must_use]
 pub fn subject_of(ask: &PermissionAsk) -> Option<String> {
@@ -1265,12 +1281,8 @@ pub fn approval_card(
     drop(data);
 
     view.start_ask();
-    let title = ask
-        .tool_call
-        .title
-        .clone()
-        .unwrap_or_else(|| ask.tool_call.tool_call_id.clone());
-    let subject = subject_of(&ask);
+    let title = ask_title(&ask);
+    let subject = subject_of(&ask).filter(|subject| !title.contains(subject.as_str()));
     let reason = reason_of(&ask);
 
     let open = OpenAsk {
@@ -1306,6 +1318,7 @@ pub fn approval_card(
 
     let mut card = panel()
         .column()
+        .width(pct(100.0))
         .gap(CARD_GAP)
         .padding(px(10.0))
         .background(ColorToken::SURFACE)

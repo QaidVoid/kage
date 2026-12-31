@@ -41,6 +41,7 @@ mod config_watch;
 mod custom_models;
 mod doctor;
 mod engine;
+mod file_change;
 mod goal;
 mod history;
 #[cfg(unix)]

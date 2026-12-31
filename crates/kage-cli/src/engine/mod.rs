@@ -2480,6 +2480,7 @@ fn asker(bus: &Arc<Bus>, asks: &Asks, next: &Arc<AtomicU64>, session: SessionId)
                 subject: prompt.subject,
                 input: prompt.input,
                 grant: prompt.grant,
+                change: prompt.change,
             },
         );
         Some(answer)

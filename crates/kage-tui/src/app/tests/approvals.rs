@@ -17,6 +17,7 @@ fn permission_requests_open_a_prompt_and_answer_through_requests() {
                 subject: "ls".into(),
                 input: serde_json::json!({ "command": "ls" }),
                 grant: kage_core::protocol::PermissionGrant::Tool,
+                change: None,
             },
         ))
         .unwrap();
@@ -176,6 +177,7 @@ fn the_panel_labels_the_grant_the_gate_named() {
                 subject: "{}".into(),
                 input: serde_json::json!({ "title": "t" }),
                 grant: kage_core::protocol::PermissionGrant::Server("github".into()),
+                change: None,
             }
             .into(),
         ],
@@ -467,6 +469,7 @@ fn an_unparseable_question_request_falls_back_with_a_warning() {
                 subject: "questions".into(),
                 input: serde_json::json!({"questions": [{"header": 1}]}),
                 grant: kage_core::protocol::PermissionGrant::Tool,
+                change: None,
             }
             .into(),
         ],

@@ -5,13 +5,13 @@
 use super::*;
 
 use kage_core::protocol::{
-    AgentState, Delivery, Envelope, Event, HostEvent, NoticeLevel, PermissionGrant, RequestId,
-    RunOutcome,
+    AgentState, Delivery, Envelope, Event, FileChange, HostEvent, NoticeLevel, PermissionGrant,
+    RequestId, RunOutcome,
 };
 use kage_core::{Content, LoopEvent, MediaSource, Role, SessionId, ToolCallId};
 
 use crate::view::tool_view::{ToolPhase, agent_stats, describe};
-use kage_core::diff::{EditDiff, EditSide};
+use kage_core::diff::EditDiff;
 
 /// A permission request waiting for, or shown in, the approval prompt.
 #[derive(Clone, Debug)]
@@ -31,6 +31,8 @@ pub(crate) struct PendingApproval {
     pub(crate) input: serde_json::Value,
     /// What an allow answer covers.
     pub(crate) grant: PermissionGrant,
+    /// What the call would change in its file, as the host read it.
+    pub(crate) change: Option<FileChange>,
 }
 
 impl App {
@@ -340,6 +342,7 @@ impl App {
                 tool,
                 input,
                 grant,
+                change,
                 ..
             } => {
                 let session = self.active_session.unwrap_or_default();
@@ -351,6 +354,7 @@ impl App {
                     tool,
                     input,
                     grant,
+                    change,
                 });
             }
             HostEvent::PermissionResolved { request_id }
@@ -527,6 +531,7 @@ impl App {
                 tool,
                 input,
                 grant,
+                change,
                 ..
             } => {
                 let agent = self
@@ -541,6 +546,7 @@ impl App {
                     tool,
                     input,
                     grant,
+                    change,
                 });
                 true
             }
@@ -886,10 +892,14 @@ impl App {
     }
 
     /// Queue `approval` for the panel and show its call as waiting, with
-    /// the change an edit would make.
+    /// the change it would make to its file.
     fn push_approval(&mut self, approval: PendingApproval) {
         if let Some(id) = &approval.tool_call_id {
-            let preview = self.edit_preview(&approval.tool, &approval.input);
+            let preview = approval
+                .change
+                .as_ref()
+                .filter(|_| approval.tool == "edit")
+                .map(EditDiff::from_change);
             let shared = self.buffer_of(approval.session);
             let mut buffer = lock(&shared);
             buffer.set_tool_phase(id, ToolPhase::Waiting);
@@ -964,30 +974,13 @@ impl App {
             Instant::now(),
         )
         .with_grant(&approval.grant)
-        .with_diff(self.edit_preview(&approval.tool, &approval.input));
+        .with_change(approval.change.as_ref());
         if let Some(notice) = panel.parse_notice() {
             self.answer(NoticeLevel::Warning, format!("{}: {notice}", approval.tool));
         }
         self.approval_panel = Some(panel);
         self.pending_permission = Some(approval);
         true
-    }
-
-    /// The change a waiting `edit` call would make, as whole lines of
-    /// its file, or a note that the file lacks the text to replace.
-    /// `None` when the file cannot be read.
-    fn edit_preview(&self, tool: &str, input: &serde_json::Value) -> Option<EditDiff> {
-        if tool != "edit" {
-            return None;
-        }
-        let path = input.get("path").and_then(serde_json::Value::as_str)?;
-        let content = self.read_workdir_file(path)?;
-        let diff = EditDiff::from_file(input, &content, EditSide::Before);
-        Some(
-            diff.unwrap_or_else(|| {
-                EditDiff::absent(format!("The text to replace is not in {path}."))
-            }),
-        )
     }
 
     /// Give the finished edits in `buffer` line diffs from their files.
@@ -1097,6 +1090,7 @@ impl App {
             tool: kage_core::protocol::ASK_USER_QUESTION_TOOL.to_owned(),
             input: serde_json::json!({ "questions": questions }),
             grant: PermissionGrant::Tool,
+            change: None,
         });
     }
 

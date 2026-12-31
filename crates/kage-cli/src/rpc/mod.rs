@@ -670,7 +670,6 @@ impl CliAcpAgent {
             models: host.shared_models(),
             shown: Arc::clone(&shown),
             aliases: Arc::clone(&host.aliases),
-            workdirs: Arc::clone(&host.workdirs),
             seen: HashMap::new(),
             attempts: HashMap::new(),
             attempt_output: Arc::clone(&attempt_output),

@@ -5,6 +5,7 @@
 //! ([`EditDiff::from_file`]), else from the input alone
 //! ([`EditDiff::from_input`]).
 
+use crate::protocol::FileChange;
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -49,6 +50,26 @@ impl EditDiff {
     pub fn from_result(structured: &Value) -> Option<Self> {
         let hunks = unified_hunks(structured.get("diff")?.as_str()?)?;
         Some(Self::from_hunks(hunks))
+    }
+
+    /// The change a waiting call would make, as the host read it from the
+    /// file.
+    #[must_use]
+    pub fn from_change(change: &FileChange) -> Self {
+        let hunks = change.diff.as_deref().and_then(unified_hunks);
+        Self {
+            note: change.note.clone(),
+            ..Self::from_hunks(hunks.unwrap_or_default())
+        }
+    }
+
+    /// The change that writes `new` over a file with the text `old`.
+    #[must_use]
+    pub fn from_texts(old: &str, new: &str) -> Self {
+        Self::from_hunks(hunks_between(
+            &normalize_newlines(old),
+            &normalize_newlines(new),
+        ))
     }
 
     /// The change as a unified diff of `path`, which

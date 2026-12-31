@@ -3255,10 +3255,13 @@ pub struct KageMeta {
     /// the request, the user's answer on the response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Box<QuestionMeta>>,
-    /// The change an `edit` call that waits for permission would make to
-    /// its file, as a unified diff.
+    /// The change an `edit` or a `write` call that waits for permission
+    /// would make to its file, as a unified diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// What `diff` does not show, or why there is none, as a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_note: Option<String>,
     /// What an answer to a permission request may carry, on the tool call
     /// that waits, and what it does carry, on the response.
     #[serde(default, skip_serializing_if = "Option::is_none")]

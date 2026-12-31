@@ -649,6 +649,7 @@ mod tests {
             subject: "src/lib.rs".into(),
             input: serde_json::json!({ "path": "src/lib.rs" }),
             grant: PermissionGrant::Tool,
+            change: None,
         };
         assert!(tree.apply(&envelope(child, ask)));
         let node = tree.get(child).unwrap();

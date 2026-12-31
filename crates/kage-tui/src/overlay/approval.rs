@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use kage_core::permissions::RuleSet;
 use kage_core::protocol::{
-    ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision, PermissionGrant,
+    ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, FileChange, PermissionDecision, PermissionGrant,
 };
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -55,7 +55,6 @@ const BASH_LINES: usize = 6;
 const DIFF_LINES: usize = 10;
 /// Lines the page keys move an opened diff by.
 const DIFF_STEP: usize = 10;
-const WRITE_LINES: usize = 6;
 /// Rows an open field shows at most.
 const FIELD_LINES: usize = 6;
 const PLAN_OPTIONS: usize = 3;
@@ -136,7 +135,7 @@ pub struct ApprovalPanel {
     /// Why the text of the open field was not taken.
     error: Option<String>,
     opened_at: Instant,
-    /// The change an `edit` call makes.
+    /// The change an `edit` or a `write` call makes.
     diff: Option<EditDiff>,
     /// The first line the opened diff shows. `None` shows its head only.
     diff_top: Option<usize>,
@@ -174,14 +173,21 @@ impl ApprovalPanel {
         Self {
             tool: tool.to_owned(),
             input: input.clone(),
-            question: tool_view::question(tool, input),
+            question: tool_view::question(tool, input, false),
             agent: agent.map(|(name, task)| (name.to_owned(), task.to_owned())),
             selected: 0,
             field: None,
             parked: Vec::new(),
             error: None,
             opened_at,
-            diff: (tool == "edit").then(|| EditDiff::from_input(input)),
+            diff: match tool {
+                "edit" => Some(EditDiff::from_input(input)),
+                "write" => {
+                    let content = input.get("content").and_then(Value::as_str);
+                    Some(EditDiff::from_texts("", content.unwrap_or_default()))
+                }
+                _ => None,
+            },
             diff_top: None,
             flow,
             parse_notice,
@@ -204,12 +210,14 @@ impl ApprovalPanel {
         self
     }
 
-    /// Show `diff` as an edit's change instead of the one its input
-    /// describes, such as the lines of the file it would change. `None`
-    /// changes nothing.
+    /// Show `change`, which the host read from the file, instead of what
+    /// the input alone describes. `None` changes nothing.
     #[must_use]
-    pub fn with_diff(mut self, diff: Option<EditDiff>) -> Self {
-        self.diff = diff.or(self.diff);
+    pub fn with_change(mut self, change: Option<&FileChange>) -> Self {
+        if let Some(change) = change {
+            self.diff = Some(EditDiff::from_change(change));
+            self.question = tool_view::question(&self.tool, &self.input, true);
+        }
         self
     }
 
@@ -586,7 +594,7 @@ impl ApprovalPanel {
         }
         let text = Style::default().fg(theme.assistant_fg);
         let muted = theme.group_style("KageMuted");
-        let field = |key| self.input.get(key).and_then(Value::as_str).unwrap_or("");
+        let field = |key| tool_view::field(&self.input, key);
         let plain = |s: String| Line::from(Span::styled(s, text));
         let lines = match self.tool.as_str() {
             EXIT_PLAN_TOOL => vec![Line::from(vec![
@@ -616,13 +624,7 @@ impl ApprovalPanel {
                     .collect();
                 capped(rows, BASH_LINES, muted)
             }
-            "edit" => self.diff_rows(theme, width, room),
-            "write" => {
-                let mut rows = vec![plain(field("path").to_owned())];
-                let content = field("content").lines().map(|l| plain(l.to_owned()));
-                rows.extend(capped(content.collect(), WRITE_LINES, muted));
-                rows
-            }
+            "edit" | "write" => self.diff_rows(theme, width, room),
             "read" => vec![plain(field("path").to_owned())],
             _ => tool_view::arg_rows(&self.input)
                 .into_iter()
@@ -643,15 +645,15 @@ impl ApprovalPanel {
             .collect()
     }
 
-    /// The head of the change an edit makes, or the part of it the opened
+    /// The head of the change the call makes, or the part of it the opened
     /// diff is scrolled to.
     fn diff_rows(&self, theme: &Theme, width: u16, room: usize) -> Vec<Line<'static>> {
         let Some(diff) = &self.diff else {
             return Vec::new();
         };
         let muted = theme.group_style("KageMuted");
-        let path = self.input.get("path").and_then(Value::as_str);
-        let extension = path.and_then(|path| std::path::Path::new(path).extension());
+        let path = std::path::Path::new(tool_view::field(&self.input, "path"));
+        let extension = path.extension();
         let look = DiffLook {
             theme,
             width: usize::from(width.saturating_sub(INDENT_WIDTH)),
@@ -1055,9 +1057,21 @@ mod tests {
     #[test]
     fn write_shows_the_path_and_its_head() {
         let at = Instant::now();
-        let input = json!({"path": "b.txt", "content": "one\ntwo"});
-        let rows = rows(&ApprovalPanel::new("write", &input, None, at), 60, 0);
-        assert_eq!(&rows[1..4], ["  b.txt", "  one", "  two"]);
+        let input = json!({"path": "b.txt", "content": "one\ntwo", "overwrite": true});
+        let new = ApprovalPanel::new("write", &input, None, at);
+        let shown = rows(&new, 60, 0);
+        assert!(shown[0].contains("Write b.txt?"), "{shown:#?}");
+        assert!(shown[1].ends_with("+ one"), "{shown:#?}");
+        assert!(shown[2].ends_with("+ two"), "{shown:#?}");
+
+        let change = FileChange {
+            diff: Some(EditDiff::from_texts("one\n2\n", "one\ntwo\n").unified("b.txt")),
+            ..FileChange::default()
+        };
+        let shown = rows(&new.with_change(Some(&change)), 60, 0);
+        assert!(shown[0].contains("Replace b.txt?"), "{shown:#?}");
+        assert!(shown.iter().any(|row| row.ends_with("- 2")), "{shown:#?}");
+        assert!(shown.iter().any(|row| row.ends_with("+ two")), "{shown:#?}");
     }
 
     #[test]

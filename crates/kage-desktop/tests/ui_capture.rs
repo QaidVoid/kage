@@ -1021,6 +1021,30 @@ fn capture_a_command_approval() {
 
 #[test]
 #[ignore = "writes captures for a person to look at"]
+fn capture_an_overwrite_approval() {
+    let (mut app, state) = shell();
+    let diff = "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    run();\n+    let config = load();\n+    run(&config);\n }\n";
+    state.store.borrow_mut().absorb(Frame::Request {
+        id: kage_client::RequestId::Number(902),
+        method: "session/request_permission".to_owned(),
+        params: json!({"sessionId": "drive",
+        "toolCall": {
+            "toolCallId": "write-ask", "title": "write", "status": "pending",
+            "rawInput": {"path": "src/main.rs", "content": "fn main() {}\n", "overwrite": true},
+            "_meta": {"kage": {"approval": {}, "diff": diff}},
+        },
+        "options": [
+            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]}),
+    });
+    state.refresh();
+    settle(&mut app);
+    snap(&mut app, "49-overwrite-approval");
+}
+
+#[test]
+#[ignore = "writes captures for a person to look at"]
 fn capture_a_run_of_reads() {
     let (mut app, state) = shell();
     let calls = [

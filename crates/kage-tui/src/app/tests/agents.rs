@@ -156,6 +156,7 @@ fn an_agent_card_follows_its_latest_tool_and_asks() {
         subject: "cargo test -p router".into(),
         input,
         grant: kage_core::protocol::PermissionGrant::Tool,
+        change: None,
     };
     send_to(&mut app, &events, child, vec![shell.into(), ask.into()]);
     assert_eq!(
@@ -1135,6 +1136,7 @@ fn an_agents_server_grant_reaches_the_panel() {
                 subject: "{}".into(),
                 input: serde_json::json!({ "title": "t" }),
                 grant: kage_core::protocol::PermissionGrant::Server("github".into()),
+                change: None,
             }
             .into(),
         ],
@@ -1663,6 +1665,7 @@ fn allowing_a_tool_for_the_session_answers_its_queued_asks() {
             subject: "x".into(),
             input: serde_json::json!({ "pattern": "x" }),
             grant: kage_core::protocol::PermissionGrant::Tool,
+            change: None,
         }
         .into()
     };

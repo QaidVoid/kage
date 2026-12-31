@@ -151,17 +151,13 @@ pub fn call_change(call: &ToolCallItem) -> Option<EditDiff> {
 }
 
 /// The change `ask` waits for permission to make: the lines of the file
-/// when the host sent them, else the texts of the call. `None` for a call
+/// or why there are none when the host sent that, else the texts of the call. `None` for a call
 /// that is no edit.
 #[must_use]
 pub fn ask_change(ask: &PermissionAsk) -> Option<EditDiff> {
     let call = &ask.tool_call;
-    let sent = call
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.kage.diff.as_deref());
-    if let Some(hunks) = sent.and_then(unified_hunks) {
-        return Some(EditDiff::from_hunks(hunks));
+    if let Some(change) = ask.change() {
+        return Some(EditDiff::from_change(&change));
     }
     let input = call.raw_input.as_ref()?;
     match call.title.as_deref()? {

@@ -6,6 +6,7 @@
 //! view rendering this state shows exactly what the agent said and
 //! nothing it did not.
 
+use kage_core::protocol::FileChange;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -467,6 +468,19 @@ impl PermissionAsk {
     #[must_use]
     pub fn approval(&self) -> Option<&kage_acp_wire::ApprovalMeta> {
         self.tool_call.meta.as_ref()?.kage.approval.as_deref()
+    }
+
+    /// What the call would change in its file, as the host of the session
+    /// read it. `None` for a new file, for a call that changes none, and
+    /// for an ask of another agent than kage.
+    #[must_use]
+    pub fn change(&self) -> Option<FileChange> {
+        let kage = &self.tool_call.meta.as_ref()?.kage;
+        let change = FileChange {
+            diff: kage.diff.clone(),
+            note: kage.diff_note.clone(),
+        };
+        (change != FileChange::default()).then_some(change)
     }
 
     /// The id of the first option of `kind`, when the ask offers one.

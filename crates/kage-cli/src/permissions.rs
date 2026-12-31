@@ -40,7 +40,7 @@ use kage_core::event::denied_with;
 use kage_core::options::OptionValue;
 use kage_core::permissions::{PermissionAction, PermissionMode, PermissionsConfig, RuleSet};
 use kage_core::protocol::{
-    ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision, PermissionGrant,
+    ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, FileChange, PermissionDecision, PermissionGrant,
 };
 use kage_core::sync::lock;
 use kage_core::{CancelFlag, Risk, ToolCallId, ToolOutput};
@@ -96,6 +96,8 @@ pub(crate) struct PermissionPrompt {
     /// What an allow answer covers, filled by the gate before the
     /// prompt is sent.
     pub grant: PermissionGrant,
+    /// What the call would change in its file.
+    pub change: Option<FileChange>,
 }
 
 /// Forwards a prompt to whoever can answer it and returns the channel the
@@ -861,6 +863,7 @@ impl PermissionGate {
             subject: PermissionsConfig::subject_for_tool(name, input),
             input: input.clone(),
             grant: PermissionGrant::Tool,
+            change: crate::file_change::of_call(&self.workdir, name, input),
         };
         let answer = self.ask_user(prompt, &rule, input, persist);
         match rule {
@@ -912,10 +915,7 @@ pub(crate) fn writes_outside(workdir: &Path, name: &str, input: &serde_json::Val
     if !FILE_WRITERS.contains(&name) {
         return false;
     }
-    let Some(path) = ["path", "filePath"]
-        .iter()
-        .find_map(|key| input.get(*key)?.as_str())
-    else {
+    let Some(path) = kage_core::permissions::named_path(input) else {
         return false;
     };
     let Ok(root) = workdir.canonicalize() else {

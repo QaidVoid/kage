@@ -24,7 +24,8 @@ use kage_acp::acp::{
 use kage_acp::agent::{PromptContext, send_update};
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, AgentNode, AgentState, AgentTree, Command, CommandKind, Envelope,
-    Event, HostEvent, NoticeLevel, PermissionGrant, RequestId, RunOutcome, SwarmMember, Usage,
+    Event, FileChange, HostEvent, NoticeLevel, PermissionGrant, RequestId, RunOutcome, SwarmMember,
+    Usage,
 };
 use kage_core::sync::lock;
 use kage_core::{LoopError, LoopEvent, MessageId, SessionId, ToolCallId};
@@ -32,8 +33,8 @@ use kage_jsonrpc::RpcError;
 
 use super::CliAcpAgent;
 use super::bridge::{
-    Attempt, HeldUpdates, approval_meta, ask_kind, permission_call, question_input, spawn_ask,
-    to_update, tool_kind, tool_title, top_agent,
+    Attempt, HeldUpdates, approval_meta, ask_kind, permission_call, question_input, show_change,
+    spawn_ask, to_update, tool_kind, tool_title, top_agent,
 };
 use super::options::{Settings, Shown, config_options};
 use crate::engine::Commander;
@@ -132,6 +133,7 @@ pub(super) struct OpenAsk {
     pub(super) tool: String,
     pub(super) input: serde_json::Value,
     pub(super) grant: PermissionGrant,
+    pub(super) change: Option<FileChange>,
 }
 
 /// What a bridge seeded at attach applies before its next envelope.
@@ -459,6 +461,7 @@ impl Live {
                 tool,
                 input,
                 grant,
+                change,
                 ..
             } => OpenAsk {
                 session,
@@ -467,6 +470,7 @@ impl Live {
                 tool: tool.clone(),
                 input: input.clone(),
                 grant: grant.clone(),
+                change: change.clone(),
             },
             HostEvent::QuestionAsked {
                 request_id,
@@ -479,6 +483,7 @@ impl Live {
                 tool: ASK_USER_QUESTION_TOOL.to_owned(),
                 input: question_input(questions),
                 grant: PermissionGrant::Tool,
+                change: None,
             },
             _ => return,
         };
@@ -1222,7 +1227,7 @@ impl CliAcpAgent {
         let commander = self.host.engine.commander();
         for seed in asks {
             let ask = &seed.ask;
-            let (tool_call, client_id) = match &seed.top {
+            let (mut tool_call, client_id) = match &seed.top {
                 None => (
                     permission_call(ask.tool_call_id.as_ref(), &ask.tool, &ask.input, &ask.grant),
                     client.to_owned(),
@@ -1243,12 +1248,8 @@ impl CliAcpAgent {
                     client.to_owned(),
                 ),
             };
-            let kind = ask_kind(
-                &ask.tool,
-                &ask.input,
-                tool_call,
-                self.host.workdir(ask.session),
-            );
+            show_change(&mut tool_call, ask.change.as_ref());
+            let kind = ask_kind(&ask.tool, &ask.input, tool_call);
             spawn_ask(
                 &self.peer,
                 &commander,
@@ -1370,6 +1371,7 @@ mod tests {
                 tool: "shell".into(),
                 input: serde_json::json!({}),
                 grant: PermissionGrant::Tool,
+                change: None,
             },
         );
         live.observe(&Envelope {

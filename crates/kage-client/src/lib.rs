@@ -28,6 +28,7 @@ mod frame;
 pub mod paste;
 pub mod reply;
 mod state;
+pub mod tool_label;
 
 pub use change::Change;
 pub use client::{Client, PermissionDecision, PromptOutcome, SteerError};

@@ -195,6 +195,10 @@ pub enum HostEvent {
         /// it.
         #[serde(default, skip_serializing_if = "PermissionGrant::is_tool")]
         grant: PermissionGrant,
+        /// What the call would change in the file it names, when that
+        /// file exists.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<FileChange>,
     },
     /// A permission request was answered or abandoned. Durable.
     PermissionResolved {
@@ -672,6 +676,17 @@ impl PermissionGrant {
     }
 }
 
+/// What a waiting `edit` or `write` call would change in its file, read
+/// from the file when the call began to wait.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    /// The changed lines, as a unified diff. `None` when there are none to
+    /// show.
+    pub diff: Option<String>,
+    /// What `diff` does not show, or why there is none, as a sentence.
+    pub note: Option<String>,
+}
+
 /// Answer to a [`HostEvent::PermissionRequested`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1051,6 +1066,7 @@ mod tests {
                 subject: "ls".into(),
                 input: serde_json::json!({ "command": "ls" }),
                 grant: PermissionGrant::Tool,
+                change: None,
             }
             .into(),
             HostEvent::PermissionResolved {
@@ -1120,6 +1136,7 @@ mod tests {
                 subject: "{}".into(),
                 input: serde_json::json!({}),
                 grant,
+                change: None,
             })
         };
         let value = roundtrip(&request(PermissionGrant::Server("github".into())));
@@ -1340,6 +1357,7 @@ mod tests {
                 subject: "{}".into(),
                 input: serde_json::json!({ "path": "a", "bytes": 12 }),
                 grant: PermissionGrant::Tool,
+                change: None,
             },
             HostEvent::PermissionResolved {
                 request_id: RequestId(1),
@@ -1600,6 +1618,7 @@ mod tests {
                 subject: "ls".into(),
                 input: serde_json::json!({ "command": "ls" }),
                 grant: PermissionGrant::Tool,
+                change: None,
             }),
             &canonical,
         );

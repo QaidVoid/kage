@@ -445,6 +445,57 @@ fn permission_buttons_wrap_inside_the_card() {
     );
 }
 
+#[test]
+fn an_ask_of_kage_reads_as_a_question_and_fills_the_column() {
+    let mut store = connected_store();
+    store.absorb(Frame::Request {
+        id: RequestId::Number(17),
+        method: "session/request_permission".to_owned(),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {
+                "toolCallId": "call", "title": "write",
+                "rawInput": {"path": "a.txt", "content": "two\n", "overwrite": true},
+                "_meta": {"kage": {
+                    "approval": {},
+                    "diff": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n",
+                }},
+            },
+            "options": [{"optionId": "yes", "name": "Yes", "kind": "allow_once"}],
+        }),
+    });
+    let (app, _) = mount(AppState::new(store), 600.0, 400.0, |state| {
+        let card = approval_card(
+            &state.store,
+            &state.transcript_rows,
+            &state.transcript_lines,
+            &state.detail,
+            true,
+        )
+        .expect("the active permission ask draws a card");
+        column()
+            .width(pct(100.0))
+            .align_items(smudge::prelude::Align::Center)
+            .child(card)
+            .into_any()
+    });
+    let title = bounds(&app, "Replace a.txt?");
+    assert!(
+        title.x0 < 20.0,
+        "the card is as narrow as its content: {title:?}"
+    );
+    let labels: Vec<_> = app
+        .semantics_nodes()
+        .iter()
+        .filter_map(|it| it.label.clone())
+        .collect();
+    assert!(
+        !labels.contains(&"a.txt".to_owned()),
+        "named twice: {labels:?}"
+    );
+    assert!(labels.contains(&"Removed line 1".to_owned()), "{labels:?}");
+}
+
 /// A connected store whose `_kage/options/list` answer reaches the bridge.
 fn store_with_options() -> Store {
     let mut store = Store::new("/workspace/home", false);

@@ -1255,7 +1255,6 @@ fn test_bridge(h: &Harness) -> Bridge {
         deferred: Deferred::default(),
         models: h.host.shared_models(),
         shown: ShownBySession::default(),
-        workdirs: Arc::default(),
         aliases: Arc::default(),
         seen: HashMap::new(),
         attempts: HashMap::new(),
@@ -5530,7 +5529,7 @@ fn a_malformed_question_ask_shows_as_an_ordinary_permission() {
         &malformed,
         &kage_core::protocol::PermissionGrant::Tool,
     );
-    let kind = ask_kind("ask_user_question", &malformed, tool_call, None);
+    let kind = ask_kind("ask_user_question", &malformed, tool_call);
     let AskKind::Permission(update) = kind else {
         panic!("a malformed questions array must not spawn questions");
     };

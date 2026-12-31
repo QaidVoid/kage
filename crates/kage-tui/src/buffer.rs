@@ -603,6 +603,10 @@ pub struct Buffer {
     /// miss so the renderer rebuilds. Cleared when a rebuild stores
     /// fresh lines and when the stream finishes.
     stream_dirty_since: Option<Instant>,
+    /// Text of the live reply that has arrived and is not shown yet.
+    unshown: String,
+    /// When the live reply may show more of [`Self::unshown`].
+    next_step: Option<Instant>,
     /// Test-only override of the scrollback caps, so cap tests drive
     /// compaction at kilobyte scale. `None` in production, where
     /// [`MAX_BYTES`] and [`MAX_BLOCKS`] always bind.
@@ -638,6 +642,23 @@ type TopologyKey = (u64, usize, u64);
 /// per window instead of one per delta (which was quadratic over the
 /// stream length).
 const STREAM_REPARSE_THROTTLE: Duration = Duration::from_millis(50);
+
+/// How often a paced reply shows more of its text. Each step costs one
+/// re-parse, so this is the pace of [`STREAM_REPARSE_THROTTLE`].
+const PACE_STEP: Duration = STREAM_REPARSE_THROTTLE;
+
+/// The characters each step shows while a paced reply keeps up: 600 a
+/// second, more than most models write, so their text is not held back.
+const PACE_STEADY: usize = 30;
+
+/// The characters waiting above which a paced reply catches up, showing
+/// a quarter of them in each step. A burst of 2,000 characters is on
+/// screen within 0.8 seconds.
+const PACE_BACKLOG: usize = 120;
+
+/// How long text may wait for a step. Steps stop for a conversation that
+/// is off screen, and the first one after that shows everything.
+const PACE_LAPSE: Duration = Duration::from_millis(500);
 
 /// Maximum blocks kept in the conversation buffer. Beyond this, the
 /// oldest blocks are compacted away at draw time so an all-day

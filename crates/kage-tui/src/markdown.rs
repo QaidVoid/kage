@@ -40,10 +40,52 @@ pub fn render(text: &str, fallback: Style) -> Vec<Line<'static>> {
 /// assistant block: markdown structure (headings, lists, quotes,
 /// emphasis) renders live as deltas arrive, while running syntect
 /// over a half-written code body ~30x/sec is deferred until the
-/// turn settles and [`render`] takes over.
+/// turn settles and [`render`] takes over. A table that is still being
+/// written shows as one line that counts its rows, because its columns
+/// would move with every row.
 #[must_use]
 pub fn render_streaming(text: &str, fallback: Style) -> Vec<Line<'static>> {
-    render_with(text, fallback, false)
+    let Some(start) = open_table(text) else {
+        return render_with(text, fallback, false);
+    };
+    let mut lines = render_with(&text[..start], fallback, false);
+    if !lines.is_empty() {
+        lines.push(Line::default());
+    }
+    let rows = text[start..].lines().count().saturating_sub(2);
+    let note = match rows {
+        0 => "Writing a table".to_owned(),
+        1 => "Writing a table, 1 row so far".to_owned(),
+        rows => format!("Writing a table, {rows} rows so far"),
+    };
+    let style = Style::default().fg(crate::theme::current().muted_fg);
+    lines.push(Line::styled(note, style));
+    lines
+}
+
+/// Where the table starts that `text` ends in the middle of. Last lines
+/// of a last paragraph that start with a pipe count too, as the header
+/// of a table to come.
+fn open_table(text: &str) -> Option<usize> {
+    if text.ends_with("\n\n") {
+        return None;
+    }
+    let mut piped = text.len();
+    for line in text.split_inclusive('\n').rev() {
+        if !line.starts_with('|') {
+            break;
+        }
+        piped -= line.len();
+    }
+    let written = text.trim_end().len();
+    Parser::new_ext(text, Options::ENABLE_TABLES)
+        .into_offset_iter()
+        .filter(|(_, range)| range.end >= written)
+        .find_map(|(event, range)| match event {
+            Event::Start(Tag::Table(_)) => Some(range.start),
+            Event::Start(Tag::Paragraph) if piped < text.len() => Some(piped),
+            _ => None,
+        })
 }
 
 /// Indent of fenced code under its language label.
@@ -663,6 +705,36 @@ mod tests {
         let texts: Vec<String> = lines.iter().map(spans_text).collect();
         let blank_idx = texts.iter().position(String::is_empty);
         assert!(blank_idx.is_some(), "expected a blank separator line");
+    }
+
+    #[test]
+    fn a_table_shows_only_when_it_is_complete() {
+        let table = "| a | b |\n| - | - |\n| one | two |\n| three | four |\n";
+        let live = |text: &str| -> Vec<String> {
+            render_streaming(text, Style::default())
+                .iter()
+                .map(spans_text)
+                .collect()
+        };
+        let text = format!("Before.\n\n{table}\nAfter.");
+        for end in ["Before.\n\n".len() + 1..="Before.\n\n".len() + table.len()]
+            .into_iter()
+            .flatten()
+        {
+            let shown = live(&text[..end]);
+            assert_eq!(shown[0], "Before.", "{shown:?}");
+            assert!(shown[2].starts_with("Writing a table"), "{shown:?}");
+            assert_eq!(shown.len(), 3, "{shown:?}");
+        }
+        assert_eq!(
+            live(&text[..text.len() - "\nAfter.".len()])[2],
+            "Writing a table, 2 rows so far"
+        );
+        assert_eq!(live(&text), {
+            let whole = render(&text, Style::default());
+            whole.iter().map(spans_text).collect::<Vec<_>>()
+        });
+        assert_eq!(live("```sh\n| grep x")[1].trim(), "| grep x");
     }
 
     #[test]

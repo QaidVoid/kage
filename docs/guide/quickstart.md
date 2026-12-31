@@ -130,8 +130,13 @@ A turn of under 30 seconds that changed no file has no such row.
 In a low window the rows of tool calls show less of their output, down
 to the header alone. `ctrl+o` still unfolds them.
 
-To stop everything that moves, set `motion = false` under `ui` in
-kage.config.stav, or turn `motion` off in `/settings`.
+A reply that arrives in bursts is shown at an even pace, and its end is
+never held back. A table shows once it is complete. Until then one line
+counts its rows.
+
+To stop everything that moves and show text the moment it arrives, set
+`motion = false` under `ui` in kage.config.stav, or turn `motion` off in
+`/settings`.
 
 ## sending while kage works
 

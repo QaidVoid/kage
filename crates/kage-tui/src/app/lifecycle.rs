@@ -75,6 +75,9 @@ impl App {
                 needs_redraw = true;
             }
             let now = Instant::now();
+            if lock(&self.buffer).show_more(now) {
+                needs_redraw = true;
+            }
             if self.tick_ivy_preview(now) {
                 needs_redraw = true;
             }
@@ -161,6 +164,9 @@ impl App {
                 deadline = deadline.min(until);
             }
             if let Some(at) = reparse_at {
+                deadline = deadline.min(at);
+            }
+            if let Some(at) = lock(&self.buffer).show_more_at() {
                 deadline = deadline.min(at);
             }
             if let Some(at) = self.ivy_preview_deadline() {

@@ -152,6 +152,7 @@ impl Buffer {
             return;
         }
         let attempt = self.attempt.take().expect("active attempt");
+        self.unshown.clear();
         let mut removed = vec![false; self.blocks.len()];
         for index in attempt.blocks {
             removed[index] = !matches!(self.blocks[index].as_ref(), Block::ToolCall { phase, .. }
@@ -251,6 +252,57 @@ impl Buffer {
         }
         self.total_text_bytes += delta.len();
         self.mark_stream_dirty();
+    }
+
+    /// Append text of a reply that streams in. In a provider message, a
+    /// burst is shown over several steps, see [`Self::show_more`].
+    pub fn stream_assistant_delta(&mut self, delta: &str, now: Instant) {
+        if self.attempt.is_none() || !crate::view::motion() {
+            self.append_assistant_delta(delta);
+            return;
+        }
+        if !self.last_is_live_assistant() {
+            self.begin_assistant();
+        }
+        if self.unshown.is_empty() {
+            self.next_step = Some(self.next_step.map_or(now, |at| at.max(now)));
+        }
+        self.unshown.push_str(delta);
+        self.show_more(now);
+    }
+
+    /// Show the next part of a paced reply when it is due. Returns
+    /// whether anything was shown.
+    pub(crate) fn show_more(&mut self, now: Instant) -> bool {
+        let Some(due) = self.next_step.filter(|at| *at <= now) else {
+            return false;
+        };
+        if self.unshown.is_empty() {
+            return false;
+        }
+        let waiting = self.unshown.chars().count();
+        let step = if now - due > PACE_LAPSE {
+            waiting
+        } else if waiting > PACE_BACKLOG {
+            (waiting / 4).max(PACE_STEADY)
+        } else {
+            PACE_STEADY
+        };
+        let end = self.unshown.char_indices().nth(step);
+        let rest = self
+            .unshown
+            .split_off(end.map_or(self.unshown.len(), |(at, _)| at));
+        let shown = std::mem::replace(&mut self.unshown, rest);
+        self.append_assistant_delta(&shown);
+        self.invalidate_last_block_caches();
+        self.stream_dirty_since = None;
+        self.next_step = Some(now + PACE_STEP);
+        true
+    }
+
+    /// When [`Self::show_more`] has more to show.
+    pub(crate) fn show_more_at(&self) -> Option<Instant> {
+        self.next_step.filter(|_| !self.unshown.is_empty())
     }
 
     /// Begin a streaming thinking block. It starts folded, showing only
@@ -852,8 +904,14 @@ impl Buffer {
     }
 
     /// Mark the most recent live (assistant or thinking) block as
-    /// finished. No-op if there is no streaming block.
+    /// finished, showing what is left of it. No-op if there is no
+    /// streaming block.
     pub fn finish_streaming(&mut self) {
+        let unshown = std::mem::take(&mut self.unshown);
+        if !unshown.is_empty() {
+            self.append_assistant_delta(&unshown);
+        }
+        self.next_step = None;
         if let Some(last) = self.blocks.last_mut() {
             Arc::make_mut(last).finish();
         }
@@ -989,6 +1047,7 @@ impl Buffer {
     pub fn clear(&mut self) {
         self.blocks.clear();
         self.attempt = None;
+        self.unshown.clear();
         self.total_text_bytes = 0;
         self.clear_block_caches();
         self.scroll = None;

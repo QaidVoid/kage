@@ -15,6 +15,7 @@
 //! consume.
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
 
 use chrono::{DateTime, Local};
 use kage_client::wire::{
@@ -445,7 +446,7 @@ fn apply_update(buf: &mut Buffer, update: &SessionUpdate) {
         }
         SessionUpdate::UserMessageChunk(chunk) => push_chunk(buf, &chunk.content),
         SessionUpdate::AgentMessageChunk(chunk) => match chunk.content.as_text() {
-            Some(text) => buf.append_assistant_delta(text),
+            Some(text) => buf.stream_assistant_delta(text, Instant::now()),
             None => {
                 if let ContentBlock::Image(blob) | ContentBlock::Audio(blob) = &chunk.content {
                     buf.push_provider_media(produced_media_label(

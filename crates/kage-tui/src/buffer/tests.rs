@@ -70,6 +70,49 @@ fn append_keeps_growing_block_cache_until_window_expires() {
     );
 }
 
+/// The text of the last block, which is a reply.
+fn reply(buf: &Buffer) -> &str {
+    match buf.blocks().last().map(Arc::as_ref) {
+        Some(Block::Assistant { text, .. }) => text,
+        other => panic!("expected a reply, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_burst_of_a_reply_is_shown_in_steps_and_its_end_shows_the_rest() {
+    let mut buf = Buffer::new();
+    let start = Instant::now();
+    let at = |step: u32| start + PACE_STEP * step;
+    buf.start_attempt("m1");
+    buf.stream_assistant_delta(&"a".repeat(20), start);
+    assert_eq!(reply(&buf).len(), 20, "slow text is shown as it arrives");
+
+    buf.stream_assistant_delta(&"b".repeat(400), at(1));
+    assert_eq!(reply(&buf).len(), 120, "a quarter of a long backlog");
+    assert!(!buf.show_more(at(1)), "one step at a time");
+    assert_eq!(buf.show_more_at(), Some(at(2)));
+    let mut shown = Vec::new();
+    for step in 2..7 {
+        buf.show_more(at(step));
+        shown.push(reply(&buf).len());
+    }
+    assert_eq!(shown, [195, 251, 293, 324, 354], "then the steady pace");
+
+    buf.end_attempt("m1");
+    assert_eq!(reply(&buf).len(), 420);
+    assert_eq!(buf.show_more_at(), None);
+}
+
+#[test]
+fn a_reply_that_streamed_out_of_sight_is_shown_whole() {
+    let mut buf = Buffer::new();
+    let start = Instant::now();
+    buf.start_attempt("m1");
+    buf.stream_assistant_delta(&"a".repeat(2000), start);
+    buf.show_more(start + Duration::from_secs(5));
+    assert_eq!(reply(&buf).len(), 2000);
+}
+
 #[test]
 fn push_tool_result_invalidates_paired_call_height() {
     let mut buf = Buffer::new();

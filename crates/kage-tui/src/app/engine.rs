@@ -73,6 +73,15 @@ impl App {
             self.show_rewind_picker(prompts.clone());
             return;
         }
+        if let Event::Host(HostEvent::RewindAsks {
+            at,
+            conversation,
+            changed,
+        }) = &envelope.event
+        {
+            self.ask_about_changed_files(at, *conversation, changed);
+            return;
+        }
         if let Event::Host(HostEvent::UsageReport(report)) = &envelope.event {
             self.usage_report = Some(report.clone());
             return;
@@ -364,6 +373,7 @@ impl App {
             HostEvent::PromptWithdrawn { .. }
             | HostEvent::Undone { .. }
             | HostEvent::PromptList { .. }
+            | HostEvent::RewindAsks { .. }
             | HostEvent::UsageReport(_)
             | HostEvent::SessionAdopted
             | HostEvent::OpenFailed
@@ -585,6 +595,7 @@ impl App {
             HostEvent::PromptWithdrawn { .. }
             | HostEvent::Undone { .. }
             | HostEvent::PromptList { .. }
+            | HostEvent::RewindAsks { .. }
             | HostEvent::UsageReport(_)
             | HostEvent::StateChanged { .. }
             | HostEvent::TitleChanged { .. }

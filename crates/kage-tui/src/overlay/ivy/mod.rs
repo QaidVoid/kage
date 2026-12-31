@@ -1543,8 +1543,9 @@ impl OverlayWidget for IvyPanel {
             Some(CandidateKind::History) => {
                 "type to search \u{b7} enter to edit \u{b7} esc to dismiss"
             }
+            Some(CandidateKind::RewindChoice) => "enter to rewind \u{b7} esc to dismiss",
             Some(CandidateKind::Rewind) => {
-                "type to filter \u{b7} enter to rewind \u{b7} esc to dismiss"
+                "type to filter \u{b7} enter to choose \u{b7} esc to dismiss"
             }
             Some(CandidateKind::Mode | CandidateKind::Permission | CandidateKind::Theme) => {
                 "type to filter \u{b7} enter to set \u{b7} esc to dismiss"
@@ -2321,6 +2322,7 @@ mod tests {
             CandidateKind::Command,
             CandidateKind::Agent,
             CandidateKind::Rewind,
+            CandidateKind::RewindChoice,
             CandidateKind::History,
         ];
         for kind in kinds {

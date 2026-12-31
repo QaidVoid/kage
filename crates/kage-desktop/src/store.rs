@@ -15,7 +15,7 @@
 
 use kage_client::wire::{
     ChangedFiles, ContentBlock, FsListResult, FsOp, FsReadResult, NoticeTone, PermissionOption,
-    PermissionOptionKind, SessionConfigOption, UiCommand, UiCompletion,
+    PermissionOptionKind, PromptRef, RewindWhat, SessionConfigOption, UiCommand, UiCompletion,
 };
 use kage_client::{
     Change, Client, Draft, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
@@ -29,7 +29,7 @@ use crate::modes::{PLAN_MODE, active_mode, next_mode_value};
 use crate::package_dialog::PackageDialog;
 use crate::prefs::{HostPrefs, Prefs, PrefsChange};
 use crate::shortcuts::Shortcuts;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::timing::{SessionTimes, Timings};
 use crate::transport::{Link, State};
@@ -171,6 +171,35 @@ fn listed(files: &[String]) -> String {
         0 => shown,
         more => format!("{shown} and {more} more"),
     }
+}
+
+/// What `command` did: the `files` it wrote and the `changed` ones it
+/// left.
+fn put_back(command: &str, files: &[String], changed: &[String]) -> String {
+    let written = if files.is_empty() {
+        "nothing".to_owned()
+    } else {
+        listed(files)
+    };
+    let mut text = format!("{command} put back {written}");
+    if !changed.is_empty() {
+        text = format!("{text}, and left {} alone", listed(changed));
+    }
+    text
+}
+
+/// What the rewind dialog asks about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindAsk {
+    session: String,
+    before: PromptRef,
+    /// The files the turns from the prompt on changed that the host can
+    /// put back.
+    pub files: Vec<String>,
+    /// What the user chose to take back.
+    pub what: RewindWhat,
+    /// The files that changed since, which stopped that rewind.
+    pub changed: Vec<String>,
 }
 
 /// The open plan review of a session, when one is pending.
@@ -370,6 +399,12 @@ pub struct Store {
     package_runs: HashSet<u64>,
     /// What the attached packages offer to follow the draft.
     completion: Completion,
+    /// The rewind the user is asked about.
+    rewind: Option<RewindAsk>,
+    /// Whether [`Self::rewind`] has a question the shell has not shown.
+    rewind_asks: bool,
+    /// How many times the host said something new about [`Self::rewind`].
+    rewind_rev: u64,
     /// The file restores under way, by request id.
     restores: HashSet<u64>,
     /// What package commands inserted, for the composer to take.
@@ -458,6 +493,9 @@ impl Store {
             attachment: None,
             package_runs: HashSet::new(),
             completion: Completion::default(),
+            rewind: None,
+            rewind_asks: false,
+            rewind_rev: 0,
             restores: HashSet::new(),
             inserted: String::new(),
             notes: Vec::new(),
@@ -1025,16 +1063,7 @@ impl Store {
             );
             return;
         }
-        let written = if files.is_empty() {
-            "nothing".to_owned()
-        } else {
-            listed(files)
-        };
-        let mut text = format!("{command} put back {written}");
-        if !changed.is_empty() {
-            text = format!("{text}, and left {} alone", listed(changed));
-        }
-        self.note(NoticeTone::Info, text);
+        self.note(NoticeTone::Info, put_back(command, files, changed));
     }
 
     /// Holds config option `id` at `value` for the session the welcome
@@ -1183,7 +1212,41 @@ impl Store {
             }
             match change {
                 Change::Forked { from, to } => self.open_fork(from, to),
-                Change::Undone { prompt, .. } => self.settle_rewind(prompt),
+                Change::Undone { prompt, .. } => self.settle_prompt(prompt),
+                Change::Prompts {
+                    session_id,
+                    prompts,
+                } => self.settle_prompts(session_id, prompts),
+                Change::Rewound {
+                    session_id,
+                    what,
+                    asks,
+                    files,
+                    changed,
+                    error,
+                    ..
+                } => {
+                    if *asks {
+                        if let Some(ask) = &mut self.rewind
+                            && ask.session == *session_id
+                        {
+                            ask.what = *what;
+                            ask.changed.clone_from(changed);
+                            self.rewind_asks = true;
+                            self.rewind_rev += 1;
+                        }
+                    } else if let Some(error) = error {
+                        self.note(
+                            NoticeTone::Error,
+                            format!(
+                                "The conversation went back, but its files did not: {error}. \
+                                 `/restore` puts them back one turn at a time."
+                            ),
+                        );
+                    } else if !files.is_empty() || !changed.is_empty() {
+                        self.note(NoticeTone::Info, put_back("Rewind", files, changed));
+                    }
+                }
                 Change::Ui => self.read_shortcuts(),
                 Change::Config { request, config } => {
                     self.shortcut_writes.remove(request);
@@ -1799,12 +1862,79 @@ impl Store {
         true
     }
 
+    /// Starts asking about a rewind of the active session to just before
+    /// the prompt at item `prompt`, and asks the host which files it can
+    /// put back.
+    pub fn ask_rewind(&mut self, prompt: usize) {
+        self.rewind = None;
+        self.rewind_asks = false;
+        let asked = self
+            .active_session()
+            .filter(|_| self.active_external_agent().is_none())
+            .and_then(|session| Some((session.id.clone(), session.prompt_ref(prompt)?)));
+        if let Some((session, before)) = asked {
+            self.client.session_prompts(&session);
+            self.rewind = Some(RewindAsk {
+                session,
+                before,
+                files: Vec::new(),
+                what: RewindWhat::Both,
+                changed: Vec::new(),
+            });
+        }
+    }
+
+    /// What the rewind dialog of the active session asks about.
+    #[must_use]
+    pub fn rewind_ask(&self) -> Option<&RewindAsk> {
+        self.rewind
+            .as_ref()
+            .filter(|ask| self.active.as_ref() == Some(&ask.session))
+    }
+
+    /// A number that changes when the host said something new about
+    /// [`Self::rewind_ask`].
+    #[must_use]
+    pub fn rewind_rev(&self) -> u64 {
+        self.rewind_rev
+    }
+
+    /// Whether files that changed since stopped a rewind, once per time.
+    pub fn take_rewind_asks(&mut self) -> bool {
+        std::mem::take(&mut self.rewind_asks) && self.rewind_ask().is_some()
+    }
+
+    /// Finds the files of the prompts the asked rewind drops.
+    fn settle_prompts(&mut self, session: &str, prompts: &[kage_client::wire::PastPrompt]) {
+        let Some(ask) = self.rewind.as_mut().filter(|ask| ask.session == session) else {
+            return;
+        };
+        let text = |prompt: &kage_client::wire::PastPrompt| {
+            let mut blocks = prompt.prompt.iter();
+            blocks.find_map(|block| block.as_text().map(str::to_owned))
+        };
+        let later = usize::try_from(ask.before.later.unwrap_or(0)).unwrap_or(usize::MAX);
+        let first = (0..prompts.len())
+            .rev()
+            .filter(|at| text(&prompts[*at]) == ask.before.text)
+            .nth(later);
+        let files: BTreeSet<&String> = first
+            .map_or(&[][..], |first| &prompts[first..])
+            .iter()
+            .flat_map(|prompt| &prompt.files)
+            .collect();
+        ask.files = files.into_iter().cloned().collect();
+        self.rewind_rev += 1;
+    }
+
     /// Rewinds the active session to just before the prompt at item
-    /// `prompt`: the prompt and what followed leave the conversation,
+    /// `prompt`. Of the conversation, the prompt and what followed leave,
     /// and the prompt text comes back to the composer once the engine
-    /// answers. Refused while a run is in flight. Reports whether a
-    /// request went out.
-    pub fn rewind(&mut self, prompt: usize) -> bool {
+    /// answers. Of the files, those the turns from the prompt on changed
+    /// go back, and `changed` says what happens to the ones that changed
+    /// since. Refused while a run is in flight. Reports whether a request
+    /// went out.
+    pub fn rewind(&mut self, prompt: usize, what: RewindWhat, changed: ChangedFiles) -> bool {
         if self.refuse_external() {
             return false;
         }
@@ -1818,7 +1948,12 @@ impl Store {
             return false;
         };
         let id = session.id.clone();
-        self.client.rewind_session(&id, Some(before), None);
+        let request = self
+            .client
+            .rewind_session(&id, Some(before), None, what, changed);
+        if what != RewindWhat::Conversation {
+            self.restores.insert(request);
+        }
         true
     }
 
@@ -1859,7 +1994,7 @@ impl Store {
     }
 
     /// Puts the prompt a rewind dropped back into the composer.
-    fn settle_rewind(&mut self, prompt: &[kage_client::wire::ContentBlock]) {
+    fn settle_prompt(&mut self, prompt: &[kage_client::wire::ContentBlock]) {
         let text: Vec<&str> = prompt
             .iter()
             .filter_map(|block| match block {
@@ -2934,7 +3069,7 @@ mod tests {
     use super::{Command, Store};
     use crate::prefs::{Prefs, PrefsChange};
     use crate::transport::State;
-    use kage_client::wire::NoticeTone;
+    use kage_client::wire::{ChangedFiles, NoticeTone, RewindWhat};
     use kage_client::{Frame, PromptOutcome, RequestId, SteerError, TranscriptItem};
 
     /// An initialize answer with the given version and capabilities.
@@ -3290,7 +3425,7 @@ mod tests {
         assert!(!store.fs_list("."));
         assert!(!store.fs_read("README.md"));
         assert!(!store.resume_swarm(&["member".to_owned()]));
-        assert!(!store.rewind(0));
+        assert!(!store.rewind(0, RewindWhat::Conversation, ChangedFiles::Ask));
         assert_eq!(store.steer("faster"), Err(SteerError::NotAdvertised));
         assert!(store.take_outgoing().is_empty());
         assert_eq!(store.take_notes().len(), 9);
@@ -4993,7 +5128,7 @@ mod tests {
             .rposition(|item| matches!(item, TranscriptItem::User { .. }))
             .unwrap();
 
-        assert!(store.rewind(last));
+        assert!(store.rewind(last, RewindWhat::Conversation, ChangedFiles::Ask));
         let (id, method, params) = requests(store.take_outgoing()).remove(0);
         assert_eq!(method, "_kage/session/rewind");
         assert_eq!(params["sessionId"], "s1");
@@ -5016,12 +5151,53 @@ mod tests {
     }
 
     #[test]
+    fn a_rewind_lists_the_files_from_its_prompt_on_and_asks_about_changed_ones() {
+        let mut store = three_prompts();
+        let last = store
+            .active_session()
+            .unwrap()
+            .items
+            .iter()
+            .rposition(|item| matches!(item, TranscriptItem::User { .. }))
+            .unwrap();
+        store.ask_rewind(last);
+        let (id, method, _) = requests(store.take_outgoing()).remove(0);
+        assert_eq!(method, "_kage/session/prompts");
+        let text = |text| serde_json::json!([{"type": "text", "text": text}]);
+        store.absorb(Frame::Success {
+            id,
+            result: serde_json::json!({"prompts": [
+                {"at": "1", "prompt": text("again"), "files": ["old.rs"]},
+                {"at": "2", "prompt": text("again"), "files": ["new.rs"]},
+            ]}),
+        });
+        assert_eq!(store.rewind_ask().unwrap().files, ["new.rs"]);
+
+        assert!(store.rewind(last, RewindWhat::Both, ChangedFiles::Ask));
+        let (id, _, params) = requests(store.take_outgoing()).remove(0);
+        assert_eq!(params["what"], "both");
+        store.absorb(Frame::Success {
+            id,
+            result: serde_json::json!({"changed": ["new.rs"]}),
+        });
+        assert!(store.take_rewind_asks());
+        assert_eq!(store.rewind_ask().unwrap().changed, ["new.rs"]);
+        assert!(
+            store.take_returned_prompt().is_none(),
+            "nothing was rewound"
+        );
+    }
+
+    #[test]
     fn compact_and_rewind_wait_for_the_run_and_close_keeps_the_listing() {
         let mut store = three_prompts();
         store.prompt("busy");
         let _ = store.take_outgoing();
         assert!(!store.compact(), "compact waits for the run");
-        assert!(!store.rewind(0), "a rewind waits for the run");
+        assert!(
+            !store.rewind(0, RewindWhat::Conversation, ChangedFiles::Ask),
+            "a rewind waits for the run"
+        );
 
         store.close_active();
         let methods: Vec<String> = requests(store.take_outgoing())

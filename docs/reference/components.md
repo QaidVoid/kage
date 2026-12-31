@@ -179,7 +179,7 @@ tool:mcp_resource = ToolToggle { enabled = true, description = none }
 | `command:new` | `Command` | start a fresh empty session, keeping the current model |  |  |
 | `command:compact` | `Command` | summarize older history into a single message |  |  |
 | `command:undo` | `Command` | drop the last exchange and put its prompt back in the editor | `host:persistence` |  |
-| `command:rewind` | `Command` | pick a past prompt to rewind to, dropping it and what followed | `host:persistence` |  |
+| `command:rewind` | `Command` | go back to before an earlier prompt: the conversation, the files, or both | `host:persistence` |  |
 | `command:restore` | `Command` | put back the files the last turn changed | `host:persistence` |  |
 | `command:redo` | `Command` | take back the last /restore | `host:persistence` |  |
 | `command:agents` | `Command` | list every agent of the session, live or finished |  |  |

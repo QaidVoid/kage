@@ -364,7 +364,7 @@ pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "rewind",
         aliases: &[],
-        description: "pick a past prompt to rewind to, dropping it and what followed",
+        description: "go back to before an earlier prompt: the conversation, the files, or both",
         category: CommandCategory::Both,
         args: &[],
         subcommands: &[],

@@ -20,7 +20,7 @@ use kage_acp_wire::{
     OptionSetRequest, OptionsResponse, PROTOCOL_VERSION, PermissionOptionKind, PermissionOutcome,
     PlanReview, PromptDelivery, PromptRef, PromptRequest, PromptResponse, QuestionMeta,
     RequestMeta, RequestPermissionRequest, RequestPermissionResult, RestoreFilesRequest,
-    RestoreFilesResponse, ResumeSessionRequest, SelectedOption, SessionExportResponse,
+    RestoreFilesResponse, ResumeSessionRequest, RewindWhat, SelectedOption, SessionExportResponse,
     SessionForkRequest, SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse,
     SessionNotification, SessionPromptsResponse, SessionRenameRequest, SessionRequest,
     SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
@@ -185,6 +185,9 @@ enum Pending {
     },
     Rewind {
         session_id: String,
+        at: Option<String>,
+        what: RewindWhat,
+        asked: ChangedFiles,
     },
     Delete {
         session_id: String,
@@ -294,7 +297,7 @@ fn pending_session(pending: &Pending) -> Option<&str> {
         | Pending::Prompts { session_id }
         | Pending::Usage { session_id }
         | Pending::History { session_id, .. }
-        | Pending::Rewind { session_id }
+        | Pending::Rewind { session_id, .. }
         | Pending::Delete { session_id }
         | Pending::Export { session_id }
         | Pending::Compact { session_id }
@@ -1439,25 +1442,33 @@ impl Client {
         (!asked).then(|| self.ask_history(session_id, Some(cursor), limit, true))
     }
 
-    /// Drops the prompt of `session_id` that `before` names, else the
-    /// one whose entry id starts with `at` (an `at` from
-    /// [`Change::Prompts`]), and everything after it. The dropped
-    /// prompt arrives as [`Change::Undone`].
+    /// Goes back to before the prompt that `before` names by its text or
+    /// `at` by its entry id. `what` says whether the conversation goes
+    /// back, the files or both, and `changed` what to do with files that
+    /// changed since. The dropped prompt arrives as [`Change::Undone`],
+    /// and what became of the files as [`Change::Rewound`].
     pub fn rewind_session(
         &mut self,
         session_id: &str,
         before: Option<PromptRef>,
         at: Option<String>,
+        what: RewindWhat,
+        changed: ChangedFiles,
     ) -> u64 {
         self.request(
             "_kage/session/rewind",
             params(&SessionRewindRequest {
                 session_id: session_id.to_owned(),
-                at,
+                at: at.clone(),
                 before,
+                what,
+                changed,
             }),
             Pending::Rewind {
                 session_id: session_id.to_owned(),
+                at,
+                what,
+                asked: changed,
             },
         )
     }
@@ -3169,6 +3180,37 @@ fn params<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("wire type serializes")
 }
 
+/// What the answer to a rewind changed: the conversation, unless files
+/// that changed since stopped it, and the files, unless it left them out.
+fn rewound(
+    session_id: String,
+    at: Option<String>,
+    what: RewindWhat,
+    asked: ChangedFiles,
+    answer: SessionUndoResponse,
+) -> Vec<Change> {
+    let asks = asked == ChangedFiles::Ask && !answer.changed.is_empty();
+    let mut changes = Vec::new();
+    if what != RewindWhat::Files && !asks {
+        changes.push(Change::Undone {
+            session_id: session_id.clone(),
+            prompt: answer.prompt,
+        });
+    }
+    if what != RewindWhat::Conversation {
+        changes.push(Change::Rewound {
+            session_id,
+            at,
+            what,
+            asks,
+            files: answer.files,
+            changed: answer.changed,
+            error: answer.files_error,
+        });
+    }
+    changes
+}
+
 /// Lands the answer to a session operation: the change it makes, or
 /// the failure of a malformed answer.
 fn session_op_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
@@ -3201,8 +3243,17 @@ fn session_op_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 }],
             }
         }
-        Pending::Undo { session_id } | Pending::Rewind { session_id } => {
-            match answer::<SessionUndoResponse>(id, result, "_kage/session/undo or rewind result") {
+        Pending::Rewind {
+            session_id,
+            at,
+            what,
+            asked,
+        } => match answer::<SessionUndoResponse>(id, result, "_kage/session/rewind result") {
+            Err(failed) => failed,
+            Ok(answer) => rewound(session_id, at, what, asked, answer),
+        },
+        Pending::Undo { session_id } => {
+            match answer::<SessionUndoResponse>(id, result, "_kage/session/undo result") {
                 Err(failed) => failed,
                 Ok(undone) => vec![Change::Undone {
                     session_id,

@@ -48,6 +48,8 @@ pub enum CandidateKind {
     Agent,
     /// A point in the session history.
     Rewind,
+    /// What a rewind takes back.
+    RewindChoice,
     /// A fact or a model of the usage band.
     Usage,
     /// An earlier prompt. The filter matches whole words of it, or parts
@@ -75,8 +77,9 @@ impl CandidateKind {
             Self::Jump => 9,
             Self::Agent => 10,
             Self::Rewind => 11,
-            Self::Usage => 12,
-            Self::History => 13,
+            Self::RewindChoice => 12,
+            Self::Usage => 13,
+            Self::History => 14,
         }
     }
 }
@@ -329,6 +332,7 @@ mod tests {
             CandidateKind::Jump,
             CandidateKind::Agent,
             CandidateKind::Rewind,
+            CandidateKind::RewindChoice,
             CandidateKind::Usage,
             CandidateKind::History,
         ]

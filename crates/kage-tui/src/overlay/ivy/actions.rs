@@ -70,6 +70,8 @@ pub enum Action {
     SetTheme = 29,
     /// Put the candidate prompt in the editor.
     UsePrompt = 30,
+    /// Rewind as the row says.
+    ChooseRewind = 31,
 }
 
 impl Action {
@@ -113,6 +115,7 @@ impl Action {
             28 => Self::StopAllAgents,
             29 => Self::SetTheme,
             30 => Self::UsePrompt,
+            31 => Self::ChooseRewind,
             _ => return None,
         })
     }
@@ -147,6 +150,7 @@ impl Action {
             Self::OpenAgent => "Open agent session",
             Self::StopAgent => "Stop agent",
             Self::RewindEntry => "Rewind before prompt",
+            Self::ChooseRewind => "Rewind",
             Self::ShowEntry => "Show entry preview",
             Self::StopAllAgents => "Stop every live agent",
             Self::SetTheme => "Use theme",
@@ -171,7 +175,7 @@ impl Action {
     pub fn is_destructive(self) -> bool {
         matches!(
             self,
-            Self::DeleteSession | Self::StopAgent | Self::StopAllAgents | Self::RewindEntry
+            Self::DeleteSession | Self::StopAgent | Self::StopAllAgents
         )
     }
 }
@@ -207,6 +211,7 @@ pub fn default_action(kind: CandidateKind) -> Action {
         CandidateKind::Command => Action::RunCommand,
         CandidateKind::Agent => Action::OpenAgent,
         CandidateKind::Rewind => Action::RewindEntry,
+        CandidateKind::RewindChoice => Action::ChooseRewind,
         CandidateKind::History => Action::UsePrompt,
     }
 }
@@ -244,7 +249,10 @@ pub fn actions_for(kind: CandidateKind) -> Vec<ActionSpec> {
             (Action::CopyAgentId, "Copy id"),
         ],
         CandidateKind::Rewind => &[(Action::ShowEntry, "Show entry preview")],
-        CandidateKind::Usage | CandidateKind::Theme | CandidateKind::History => &[],
+        CandidateKind::Usage
+        | CandidateKind::Theme
+        | CandidateKind::History
+        | CandidateKind::RewindChoice => &[],
     };
     actions.extend(secondary.iter().map(|(action, label)| {
         if kind == CandidateKind::Session && *action == Action::OpenAgent {
@@ -383,6 +391,7 @@ mod tests {
             CandidateKind::Command,
             CandidateKind::Agent,
             CandidateKind::Rewind,
+            CandidateKind::RewindChoice,
             CandidateKind::History,
         ];
         for kind in kinds {
@@ -424,6 +433,7 @@ mod tests {
             Action::ShowEntry,
             Action::StopAllAgents,
             Action::SetTheme,
+            Action::ChooseRewind,
         ];
         for action in actions {
             assert_eq!(Action::from_id(action.id().0), Some(action));
@@ -462,7 +472,6 @@ mod tests {
         assert!(Action::DeleteSession.is_destructive());
         assert!(Action::StopAgent.is_destructive());
         assert!(Action::StopAllAgents.is_destructive());
-        assert!(Action::RewindEntry.is_destructive());
         assert!(!Action::Accept.is_destructive());
         assert!(!Action::CopyPath.is_destructive());
     }

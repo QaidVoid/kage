@@ -1,5 +1,7 @@
 //! Pickers, the settings dialog, the session tree and closing overlays.
 
+use kage_core::protocol::HostEvent;
+
 use super::*;
 
 #[test]
@@ -603,6 +605,7 @@ fn past_prompt(at: &str, text: &str) -> kage_core::protocol::PastPrompt {
         prompt: vec![kage_core::Content::Text {
             text: text.to_owned(),
         }],
+        files: Vec::new(),
     }
 }
 
@@ -637,31 +640,62 @@ fn the_rewind_picker_lists_oldest_first_and_starts_on_the_newest() {
             .any(|r| r.contains("round 1") && !r.contains("more detail")),
         "{rows:?}"
     );
-    // Each row names what picking it drops.
-    assert!(
-        rows.iter()
-            .any(|r| r.contains("round 0") && r.ends_with("drops 2 prompts \u{2502}")),
-        "{rows:?}"
-    );
-    assert!(
-        rows.iter()
-            .any(|r| r.contains("round 1") && r.ends_with("drops 1 prompt \u{2502}")),
-        "{rows:?}"
-    );
     // The selection starts on the newest prompt, so enter drops it.
     app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(!app.ivy_open());
-    assert!(
-        app.plugin_overlay.is_some(),
-        "rewind asks before dropping turns"
-    );
-    app.dispatch_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(app.ivy_surface, Some(IvySurface::RewindChoice));
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
-        RunRequest::Rewind { at } => {
+        RunRequest::Rewind { at, what, .. } => {
             assert_eq!(at, "22222222222222222222222222");
+            assert_eq!(what, RewindWhat::Conversation, "no files changed");
         }
         other => panic!("expected Rewind, got {other:?}"),
     }
+}
+
+#[test]
+fn a_rewind_offers_the_files_and_asks_about_the_ones_changed_since() {
+    let (mut app, rx, events) = app_with_events();
+    let mut first = past_prompt("1", "fix the parser");
+    first.files = vec!["src/parser.rs".to_owned()];
+    let mut second = past_prompt("2", "add a test");
+    second.files = vec!["src/parser.rs".to_owned(), "src/tests.rs".to_owned()];
+    let list = HostEvent::PromptList {
+        prompts: vec![first, second],
+    };
+    feed(&mut app, &events, vec![list.into()]);
+    app.dispatch_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let rows = rendered(&mut app, 90, 30);
+    let row = |label: &str| rows.iter().find(|row| row.contains(label)).unwrap();
+    assert!(row("Conversation and Files").contains("drops 2 prompts, puts back 2 files"));
+    assert!(row("Conversation Only").contains("leaves the files"));
+    row("Files Only");
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let asked = RunRequest::Rewind {
+        at: "1".to_owned(),
+        what: RewindWhat::Both,
+        changed: ChangedFiles::Ask,
+    };
+    let sent = rx.recv_timeout(Duration::from_millis(100)).unwrap();
+    assert_eq!(sent, asked);
+
+    let asks = HostEvent::RewindAsks {
+        at: "1".to_owned(),
+        conversation: true,
+        changed: vec!["src/tests.rs".to_owned()],
+    };
+    feed(&mut app, &events, vec![asks.into()]);
+    let rows = rendered(&mut app, 90, 30);
+    assert!(rows.iter().any(|row| row.contains("tests.rs")), "{rows:?}");
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let kept = RunRequest::Rewind {
+        at: "1".to_owned(),
+        what: RewindWhat::Both,
+        changed: ChangedFiles::Keep,
+    };
+    let sent = rx.recv_timeout(Duration::from_millis(100)).unwrap();
+    assert_eq!(sent, kept);
 }
 
 #[test]
@@ -682,11 +716,11 @@ fn reopening_the_rewind_picker_starts_on_the_newest_prompt() {
     let confirm = rendered(&mut app, 100, 30);
     assert!(
         confirm.iter().any(|row| row.contains("round 3")),
-        "the confirmation names the target: {confirm:?}"
+        "the choice names the target: {confirm:?}"
     );
-    app.dispatch_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
-        RunRequest::Rewind { at } => assert_eq!(at, "3".repeat(26)),
+        RunRequest::Rewind { at, .. } => assert_eq!(at, "3".repeat(26)),
         other => panic!("expected Rewind, got {other:?}"),
     }
 }

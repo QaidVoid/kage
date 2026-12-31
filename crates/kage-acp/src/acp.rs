@@ -51,7 +51,7 @@ pub use kage_acp_wire::schema::{
     RegistryPackage, RegistrySearchRequest, RegistrySearchResult, RequestMeta,
     RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult, ResourceLink,
     RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest, ResumeSessionResponse,
-    RunPhase, RunUpdate, SelectedOption, SessionBackground, SessionCapabilities,
+    RewindWhat, RunPhase, RunUpdate, SelectedOption, SessionBackground, SessionCapabilities,
     SessionConfigCategory, SessionConfigKind, SessionConfigOption, SessionConfigSelectOption,
     SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
     SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate,

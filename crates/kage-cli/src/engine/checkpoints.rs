@@ -6,7 +6,7 @@
 //! index saves the first snapshot from hashing every file again, and its
 //! objects are borrowed instead of copied. A turn is kept as two trees,
 //! the files before it and the files after it, under refs named by the
-//! session. Files that git ignores, that may hold secrets, that a git
+//! session, with the id of the message that began it. Files that git ignores, that may hold secrets, that a git
 //! filter rewrites, or that are new and larger than [`MAX_NEW_FILE`] are
 //! left out.
 
@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kage_core::environment::Environment;
 use kage_core::sync::lock;
-use kage_core::{CancelFlag, SessionId};
+use kage_core::{CancelFlag, MessageId, SessionId};
 use sha2::Digest as _;
 
 use super::worktree::run_until;
@@ -32,6 +32,9 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The file with the line ending settings of the user's repository.
 const LINE_ENDINGS: &str = "line-endings";
+
+/// What the ref that names the message of a turn starts with.
+const BY: &str = "by-";
 
 /// The extension of the file that marks a turn as shared.
 const SHARED: &str = "shared";
@@ -63,6 +66,15 @@ pub(crate) struct Restored {
     pub(crate) changed: Vec<String>,
 }
 
+impl From<Checked> for Restored {
+    fn from(checked: Checked) -> Self {
+        Self {
+            files: checked.files.into_iter().collect(),
+            changed: checked.left.into_iter().collect(),
+        }
+    }
+}
+
 /// The two stacks of a session.
 #[derive(Clone, Copy)]
 enum Stack {
@@ -92,6 +104,22 @@ struct Step {
     want: String,
     have: String,
     shared: bool,
+    /// The messages whose turns it takes back.
+    messages: BTreeSet<String>,
+}
+
+/// What restoring some steps would do.
+struct Checked {
+    /// The files to write or remove.
+    files: BTreeSet<String>,
+    /// The files to leave alone, because they changed since.
+    left: BTreeSet<String>,
+}
+
+/// The files a turn changed, and the messages that began it.
+pub(crate) struct TurnFiles {
+    pub(crate) messages: BTreeSet<String>,
+    pub(crate) files: Vec<String>,
 }
 
 struct Store {
@@ -449,6 +477,7 @@ impl Store {
         want: &str,
         have: &str,
         shared: bool,
+        messages: &BTreeSet<String>,
     ) -> Result<(), String> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -458,12 +487,11 @@ impl Store {
             stack.name(),
             now.as_millis()
         );
-        let shared = if shared {
-            format!("create {at}/shared {have}\n")
-        } else {
-            String::new()
-        };
-        let lines = format!("create {at}/have {have}\ncreate {at}/want {want}\n{shared}");
+        let mut lines = format!("create {at}/have {have}\ncreate {at}/want {want}\n");
+        let by = messages.iter().map(|id| format!("{BY}{id}"));
+        for part in by.chain(shared.then(|| "shared".to_owned())) {
+            lines.extend(["create ", at.as_str(), "/", &part, " ", have, "\n"]);
+        }
         self.git(&["update-ref", "--stdin"], Some(&lines), None)?;
         Ok(())
     }
@@ -479,26 +507,150 @@ impl Store {
             .collect())
     }
 
-    /// The step on top of a stack of `session`.
-    fn top(&self, session: &str, stack: Stack) -> Result<Option<Step>, String> {
-        let refs = self.refs(&format!("refs/turns/{session}/{}", stack.name()))?;
-        let Some((at, _)) = refs.last().and_then(|(name, _)| name.rsplit_once('/')) else {
-            return Ok(None);
+    /// The steps of a stack of `session`, the top one last.
+    fn steps(&self, session: &str, stack: Stack) -> Result<Vec<Step>, String> {
+        let mut steps: Vec<Step> = Vec::new();
+        for (name, tree) in self.refs(&format!("refs/turns/{session}/{}", stack.name()))? {
+            let Some((at, part)) = name.rsplit_once('/') else {
+                continue;
+            };
+            if steps.last().is_none_or(|step| step.at != at) {
+                steps.push(Step {
+                    at: at.to_owned(),
+                    want: String::new(),
+                    have: String::new(),
+                    shared: false,
+                    messages: BTreeSet::new(),
+                });
+            }
+            let step = steps.last_mut().expect("a step was pushed");
+            match part {
+                "want" => step.want = tree,
+                "have" => step.have = tree,
+                "shared" => step.shared = true,
+                _ => step
+                    .messages
+                    .extend(part.strip_prefix(BY).map(str::to_owned)),
+            }
+        }
+        match steps
+            .iter()
+            .find(|step| step.want.is_empty() || step.have.is_empty())
+        {
+            Some(step) => Err(format!("{} is not complete", step.at)),
+            None => Ok(steps),
+        }
+    }
+
+    /// What going from the files `current` back to before the first of
+    /// `steps` would do. A file counts as changed since when it changed
+    /// after the last of them or between two of them.
+    fn check(&self, steps: &[Step], current: &str, changed: Changed) -> Result<Checked, String> {
+        let (Some(first), Some(last)) = (steps.first(), steps.last()) else {
+            return Err("there is nothing to restore".to_owned());
         };
-        let tree = |part: &str| {
-            refs.iter()
-                .find(|(name, _)| *name == format!("{at}/{part}"))
-                .map(|(_, tree)| tree.clone())
-        };
-        let (Some(want), Some(have)) = (tree("want"), tree("have")) else {
-            return Err(format!("{at} is not complete"));
-        };
-        Ok(Some(Step {
-            at: at.to_owned(),
-            want,
-            have,
-            shared: tree("shared").is_some(),
-        }))
+        let (mut ours, mut since) = (BTreeSet::new(), self.changes(&last.have, current)?);
+        for step in steps {
+            let files = self.changes(&step.want, &step.have)?;
+            if step.shared {
+                since.extend(files.iter().cloned());
+            }
+            ours.extend(files);
+        }
+        for pair in steps.windows(2) {
+            since.extend(self.changes(&pair[0].have, &pair[1].want)?);
+        }
+        let differ = self.changes(current, &first.want)?;
+        let mut files: BTreeSet<_> = ours.intersection(&differ).cloned().collect();
+        let blocked = self.blocked(&files, current, &first.want)?;
+        if changed == Changed::Overwrite {
+            if !blocked.is_empty() {
+                let blocked: Vec<_> = blocked.into_iter().collect();
+                return Err(format!(
+                    "kage has no copy of what is in the way of {}, so it does not replace it. \
+                     Move it away first",
+                    blocked.join(", ")
+                ));
+            }
+            return Ok(Checked {
+                files,
+                left: BTreeSet::new(),
+            });
+        }
+        let left: BTreeSet<_> = files
+            .iter()
+            .filter(|file| since.contains(*file) || blocked.contains(*file))
+            .cloned()
+            .collect();
+        if changed == Changed::Ask && !left.is_empty() {
+            files.clear();
+        }
+        files.retain(|file| !left.contains(file));
+        Ok(Checked { files, left })
+    }
+
+    /// Do what [`Self::check`] found for `steps`, and put it on the other
+    /// stack so it can be taken back.
+    fn write(
+        &self,
+        session: &str,
+        stack: Stack,
+        steps: &[Step],
+        current: &str,
+        checked: Checked,
+    ) -> Result<Restored, String> {
+        if let Some(first) = steps.first().filter(|_| !checked.files.is_empty()) {
+            let source = format!("--source={}", first.want);
+            let args = &[
+                "restore",
+                &source,
+                "--staged",
+                "--worktree",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ];
+            self.git(args, Some(&joined(&checked.files)), None)?;
+            let now = self.capture(None)?;
+            let messages = steps
+                .iter()
+                .flat_map(|step| step.messages.iter().cloned())
+                .collect();
+            self.push(session, stack.other(), current, &now, false, &messages)?;
+        }
+        for step in steps {
+            self.delete(&step.at, |_| true)?;
+        }
+        Ok(checked.into())
+    }
+
+    /// The files each of `steps` changed, in the same order.
+    fn files_of(&self, steps: &[Step]) -> Result<Vec<Vec<String>>, String> {
+        let pairs: Vec<_> = steps
+            .iter()
+            .map(|step| format!("{} {}\n", step.want, step.have))
+            .collect();
+        let args = &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--no-renames",
+            "--stdin",
+        ];
+        let listed = self.git(args, Some(&pairs.concat()), None)?;
+        let mut files = vec![Vec::new(); steps.len()];
+        let mut next = 0;
+        for mut name in listed.split('\0') {
+            while let Some(rest) = pairs.get(next).and_then(|pair| name.strip_prefix(pair)) {
+                (name, next) = (rest, next + 1);
+            }
+            if !name.is_empty()
+                && let Some(of) = next.checked_sub(1)
+            {
+                files[of].push(name.to_owned());
+            }
+        }
+        Ok(files)
     }
 
     /// Delete the refs whose names `gone` picks.
@@ -601,9 +753,10 @@ impl Drop for Running {
 }
 
 /// A turn being watched.
-pub(super) struct Turn {
+pub(crate) struct Turn {
     store: Arc<Store>,
     session: String,
+    message: MessageId,
     cancel: CancelFlag,
     before: Mutex<Before>,
 }
@@ -615,14 +768,16 @@ enum Before {
 }
 
 impl Turn {
-    /// Start watching a turn of `session` in `workdir`. The first
+    /// Start watching the turn of `session` in `workdir` that `message`
+    /// begins. The first
     /// snapshot is taken on a thread of its own, so the model can be
     /// asked meanwhile. `None` where no snapshots are taken.
-    pub(super) fn begin(
+    pub(crate) fn begin(
         dir: &Path,
         workdir: &Path,
         env: &Environment,
         session: SessionId,
+        message: MessageId,
         cancel: CancelFlag,
     ) -> Option<Self> {
         let store = Arc::new(Store::of(dir, workdir, env)?);
@@ -640,6 +795,7 @@ impl Turn {
         Some(Self {
             store,
             session,
+            message,
             cancel,
             before: Mutex::new(Before::Starting(before)),
         })
@@ -647,7 +803,7 @@ impl Turn {
 
     /// Wait until the files are safe to change. Returns why no snapshot
     /// could be taken, once.
-    pub(super) fn wait(&self) -> Option<String> {
+    pub(crate) fn wait(&self) -> Option<String> {
         let mut before = lock(&self.before);
         let thread = match std::mem::replace(&mut *before, Before::Missing) {
             Before::Starting(thread) => thread,
@@ -668,7 +824,7 @@ impl Turn {
     }
 
     /// Keep what the turn changed. Returns why it could not be kept.
-    pub(super) fn finish(&self) -> Option<String> {
+    pub(crate) fn finish(&self) -> Option<String> {
         let before = std::mem::replace(&mut *lock(&self.before), Before::Missing);
         let (running, before) = match before {
             Before::Taken(running, before) => (running, before),
@@ -685,8 +841,15 @@ impl Turn {
                 return Ok(());
             }
             let shared = running.shared();
-            self.store
-                .push(&self.session, Stack::Undo, &before, &after, shared)?;
+            let messages = BTreeSet::from([self.message.to_string()]);
+            self.store.push(
+                &self.session,
+                Stack::Undo,
+                &before,
+                &after,
+                shared,
+                &messages,
+            )?;
             self.store.expire()
         };
         keep().err().map(|error: String| self.fail(&error))
@@ -718,69 +881,141 @@ pub(crate) fn restore(
     } else {
         (Stack::Undo, "no turn of this session changed files")
     };
+    let (store, _held) = open(dir, workdir, env)?.ok_or(nothing)?;
+    let session = session.to_string();
+    let current = store.capture(None)?;
+    while let Some(step) = store.steps(&session, stack)?.pop() {
+        let steps = [step];
+        let checked = store.check(&steps, &current, changed)?;
+        let found = !checked.files.is_empty() || !checked.left.is_empty();
+        if changed == Changed::Ask && !checked.left.is_empty() {
+            return Ok(checked.into());
+        }
+        let restored = store.write(&session, stack, &steps, &current, checked)?;
+        if found {
+            return Ok(restored);
+        }
+    }
+    Err(nothing.to_owned())
+}
+
+/// Hold the store of the project `workdir` is in, for a restore. `None`
+/// when no snapshot was ever taken.
+fn open(dir: &Path, workdir: &Path, env: &Environment) -> Result<Option<(Store, File)>, String> {
     let store = Store::of(dir, workdir, env).ok_or("files are only kept inside a repository")?;
     if !store.git_dir.join("HEAD").exists() {
-        return Err(nothing.to_owned());
+        return Ok(None);
     }
-    let _held = store.hold()?;
+    let held = store.hold()?;
     if !store.running()?.is_empty() {
         return Err("a turn is running in this project".to_owned());
     }
     store.prepare()?;
-    let session = session.to_string();
-    let current = store.capture(None)?;
-    while let Some(step) = store.top(&session, stack)? {
-        let forget = || store.delete(&step.at, |_| true);
-        let ours = store.changes(&step.want, &step.have)?;
-        let differ = store.changes(&current, &step.want)?;
-        let mut files: BTreeSet<_> = ours.intersection(&differ).cloned().collect();
-        if files.is_empty() {
-            forget()?;
-            continue;
-        }
-        let since = store.changes(&step.have, &current)?;
-        let blocked = store.blocked(&files, &current, &step.want)?;
-        if changed == Changed::Overwrite && !blocked.is_empty() {
-            let blocked: Vec<_> = blocked.into_iter().collect();
-            return Err(format!(
-                "kage has no copy of what is in the way of {}, so it does not replace it. \
-                 Move it away first",
-                blocked.join(", ")
-            ));
-        }
-        let mut left = files.clone();
-        left.retain(|file| step.shared || since.contains(file) || blocked.contains(file));
-        match changed {
-            Changed::Ask if !left.is_empty() => {
-                return Ok(Restored {
-                    files: Vec::new(),
-                    changed: left.into_iter().collect(),
-                });
-            }
-            Changed::Keep => files.retain(|file| !left.contains(file)),
-            Changed::Ask | Changed::Overwrite => left.clear(),
-        }
-        if !files.is_empty() {
-            let source = format!("--source={}", step.want);
-            let args = &[
-                "restore",
-                &source,
-                "--staged",
-                "--worktree",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ];
-            store.git(args, Some(&joined(&files)), None)?;
-            let now = store.capture(None)?;
-            store.push(&session, stack.other(), &current, &now, false)?;
-        }
-        forget()?;
-        return Ok(Restored {
-            files: files.into_iter().collect(),
-            changed: left.into_iter().collect(),
-        });
+    Ok(Some((store, held)))
+}
+
+/// The files of several turns, checked and ready to be put back. It holds
+/// the store, so no turn starts before it is written or dropped.
+pub(crate) struct Rewind {
+    store: Store,
+    _held: File,
+    session: String,
+    steps: Vec<Step>,
+    current: String,
+    checked: Checked,
+    changed: Changed,
+}
+
+impl Rewind {
+    /// Check putting back the files as they were before the first turn of
+    /// `session` that one of `messages` began. `None` when no such turn
+    /// changed files.
+    ///
+    /// # Errors
+    ///
+    /// When a turn is running in the project or git fails.
+    pub(crate) fn check(
+        dir: &Path,
+        workdir: &Path,
+        env: &Environment,
+        session: SessionId,
+        messages: &BTreeSet<String>,
+        changed: Changed,
+    ) -> Result<Option<Self>, String> {
+        let Some((store, held)) = open(dir, workdir, env)? else {
+            return Ok(None);
+        };
+        let session = session.to_string();
+        let mut steps = store.steps(&session, Stack::Undo)?;
+        let first = |step: &Step| !step.messages.is_disjoint(messages);
+        let Some(first) = steps.iter().position(first) else {
+            return Ok(None);
+        };
+        steps.drain(..first);
+        let current = store.capture(None)?;
+        let checked = store.check(&steps, &current, changed)?;
+        Ok(Some(Self {
+            store,
+            _held: held,
+            session,
+            steps,
+            current,
+            checked,
+            changed,
+        }))
     }
-    Err(nothing.to_owned())
+
+    /// The files that changed since, when it was told to ask about them.
+    pub(crate) fn asks(&self) -> Option<Vec<String>> {
+        let left = &self.checked.left;
+        (self.changed == Changed::Ask && !left.is_empty()).then(|| left.iter().cloned().collect())
+    }
+
+    /// Write the files.
+    ///
+    /// # Errors
+    ///
+    /// When git fails.
+    pub(crate) fn write(self) -> Result<Restored, String> {
+        self.store.write(
+            &self.session,
+            Stack::Undo,
+            &self.steps,
+            &self.current,
+            self.checked,
+        )
+    }
+}
+
+/// The files each turn of `session` changed, oldest first, as far as they
+/// can still be put back.
+///
+/// # Errors
+///
+/// When git fails.
+pub(crate) fn turns(
+    dir: &Path,
+    workdir: &Path,
+    env: &Environment,
+    session: SessionId,
+) -> Result<Vec<TurnFiles>, String> {
+    let Some(store) = Store::of(dir, workdir, env) else {
+        return Ok(Vec::new());
+    };
+    if !store.git_dir.join("HEAD").exists() {
+        return Ok(Vec::new());
+    }
+    let _held = store.hold()?;
+    let steps = store.steps(&session.to_string(), Stack::Undo)?;
+    let files = store.files_of(&steps)?;
+    Ok(steps
+        .into_iter()
+        .zip(files)
+        .map(|(step, files)| TurnFiles {
+            messages: step.messages,
+            files,
+        })
+        .collect())
 }
 
 #[cfg(all(test, unix))]
@@ -837,8 +1072,13 @@ mod tests {
         }
 
         fn begin(&self, session: SessionId) -> Turn {
+            self.begin_with(session, MessageId::new())
+        }
+
+        fn begin_with(&self, session: SessionId, message: MessageId) -> Turn {
             let store = self.dir.path().join("store");
-            let turn = Turn::begin(&store, &self.work(), &self.env, session, CancelFlag::new());
+            let cancel = CancelFlag::new();
+            let turn = Turn::begin(&store, &self.work(), &self.env, session, message, cancel);
             let turn = turn.unwrap();
             assert_eq!(turn.wait(), None);
             turn
@@ -848,6 +1088,26 @@ mod tests {
             let turn = self.begin(session);
             self.sh(script);
             assert_eq!(turn.finish(), None);
+        }
+
+        /// Run a turn and return the message that began it.
+        fn sent(&self, session: SessionId, script: &str) -> String {
+            let message = MessageId::new();
+            let turn = self.begin_with(session, message);
+            self.sh(script);
+            assert_eq!(turn.finish(), None);
+            message.to_string()
+        }
+
+        fn rewind(
+            &self,
+            session: SessionId,
+            messages: &[&String],
+            changed: Changed,
+        ) -> Result<Option<Rewind>, String> {
+            let store = self.dir.path().join("store");
+            let messages = messages.iter().map(|id| (*id).clone()).collect();
+            Rewind::check(&store, &self.work(), &self.env, session, &messages, changed)
         }
 
         fn restore(
@@ -905,6 +1165,64 @@ mod tests {
             std::fs::read(repo.work().join(".git/index")).unwrap(),
             index
         );
+    }
+
+    #[test]
+    fn a_rewind_takes_back_every_turn_from_a_prompt_on_and_redoes_them_at_once() {
+        let repo = Repo::new();
+        let session = SessionId::new();
+        repo.sent(session, "echo two > kept.txt");
+        let second = repo.sent(session, "echo three > kept.txt; echo x > new.txt");
+        let third = repo.sent(session, "rm gone.txt; echo four > kept.txt");
+
+        let store = repo.dir.path().join("store");
+        let listed = turns(&store, &repo.work(), &repo.env, session).unwrap();
+        let files: Vec<_> = listed.iter().map(|turn| turn.files.clone()).collect();
+        assert_eq!(
+            files,
+            [
+                vec!["kept.txt"],
+                vec!["kept.txt", "new.txt"],
+                vec!["gone.txt", "kept.txt"]
+            ]
+        );
+        assert!(listed[2].messages.contains(&third));
+
+        let rewind = repo.rewind(session, &[&second, &third], Changed::Ask);
+        let restored = rewind.unwrap().unwrap().write().unwrap();
+        assert_eq!(restored.files, ["gone.txt", "kept.txt", "new.txt"]);
+        assert_eq!(repo.read("kept.txt").unwrap(), b"two\n");
+        assert_eq!(repo.read("new.txt"), None);
+
+        repo.restore(session, true, Changed::Ask).unwrap();
+        assert_eq!(repo.read("kept.txt").unwrap(), b"four\n");
+        assert_eq!(repo.read("gone.txt"), None);
+        let again = repo.rewind(session, &[&third], Changed::Ask).unwrap();
+        assert!(again.is_some(), "the turns can be rewound again");
+    }
+
+    #[test]
+    fn a_rewind_asks_about_edits_made_between_its_turns() {
+        let repo = Repo::new();
+        let session = SessionId::new();
+        let first = repo.sent(session, "echo two > kept.txt");
+        repo.write("gone.txt", b"mine\n");
+        let second = repo.sent(session, "echo three > gone.txt");
+        let unknown = MessageId::new().to_string();
+        let none = repo.rewind(session, &[&unknown], Changed::Ask).unwrap();
+        assert!(none.is_none());
+
+        let asks = repo.rewind(session, &[&first, &second], Changed::Ask);
+        assert_eq!(asks.unwrap().unwrap().asks().unwrap(), ["gone.txt"]);
+        assert_eq!(repo.read("kept.txt").unwrap(), b"two\n");
+
+        let keep = repo.rewind(session, &[&first, &second], Changed::Keep);
+        let kept = keep.unwrap().unwrap().write().unwrap();
+        assert_eq!(
+            (kept.files, kept.changed),
+            (vec!["kept.txt".to_owned()], vec!["gone.txt".to_owned()])
+        );
+        assert_eq!(repo.read("gone.txt").unwrap(), b"three\n");
     }
 
     #[test]
@@ -1022,7 +1340,8 @@ mod tests {
         let cancel = CancelFlag::new();
         cancel.cancel();
         let store = repo.dir.path().join("store");
-        let turn = Turn::begin(&store, &repo.work(), &repo.env, session, cancel).unwrap();
+        let message = MessageId::new();
+        let turn = Turn::begin(&store, &repo.work(), &repo.env, session, message, cancel).unwrap();
         assert_eq!(turn.wait(), None);
         assert_eq!(turn.finish(), None);
         repo.turn(session, "echo two > kept.txt");

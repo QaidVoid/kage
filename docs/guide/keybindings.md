@@ -131,11 +131,10 @@ it in the history that `up` walks.
 2. Idle with a search highlight active, `esc` clears it
    (the footer then reads `esc to clear the search`). A
    second `esc` within 0.6 seconds opens the
-   [rewind picker](/guide/commands#commands): one row per prompt of
-   the conversation, oldest first, opened on the newest. Picking one
-   drops that prompt and everything after it, and puts the prompt back
-   into the editor (`/rewind` does the same, and `/undo` drops the
-   newest prompt without asking which).
+   [rewind picker](/guide/commands#rewinding), which goes back to
+   before an earlier prompt: the conversation, the files, or both
+   (`/rewind` does the same, and `/undo` drops the newest prompt
+   without asking which).
    The first `esc` arms it, and
    the footer reads `esc again to rewind`. `ctrl+c` arms quit instead.
    The footer reads `ctrl+c again to quit`, and a second `ctrl+c`

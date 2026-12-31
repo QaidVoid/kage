@@ -25,6 +25,8 @@ impl App {
             ivy: None,
             ivy_surface: None,
             rewind_head: None,
+            rewind_prompts: Vec::new(),
+            rewind_choices: Vec::new(),
             session_scope_all: false,
             settings_overlay: None,
             keys_overlay: None,

@@ -284,6 +284,8 @@ pub struct AppState {
     pub rewind_dialog_open: RwSignal<bool>,
     /// The transcript item index the rewind confirmation asks about.
     pub rewind_index: RwSignal<usize>,
+    /// The [`Store::rewind_rev`] the rewind confirmation shows.
+    pub rewind_rev: RwSignal<u64>,
     /// The dialog of a package command that shows, if any.
     pub(super) package_dialog: RwSignal<Option<PackageDialog>>,
     /// What this client has that the host lacks, while the user is asked
@@ -477,6 +479,7 @@ impl AppState {
             swarm_dialog_open: RwSignal::new(false),
             rewind_dialog_open: RwSignal::new(false),
             rewind_index: RwSignal::new(0),
+            rewind_rev: RwSignal::new(0),
             package_dialog: RwSignal::new(None),
             share_offer: RwSignal::new(String::new()),
             gauge_open: RwSignal::new(false),
@@ -765,8 +768,22 @@ impl AppState {
     pub fn refresh_all(&self) {
         self.refresh_keys();
         self.refresh();
+        self.refresh_rewind();
         self.refresh_settings();
         self.poll_folder_browser();
+    }
+
+    /// Shows what the host said about the rewind the user is asked about,
+    /// and asks again when files that changed since stopped it.
+    fn refresh_rewind(&self) {
+        let mut store = self.store.borrow_mut();
+        let rev = store.rewind_rev();
+        if self.rewind_rev.get() != rev {
+            self.rewind_rev.set(rev);
+        }
+        if store.take_rewind_asks() {
+            self.rewind_dialog_open.set(true);
+        }
     }
 
     fn refresh_keys(&self) {

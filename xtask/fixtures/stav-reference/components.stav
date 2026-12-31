@@ -760,7 +760,7 @@ struct Components {
     }
     ## drop the last exchange and put its prompt back in the editor
     command_undo: Command as "command:undo" = Command { aliases = [], args = [], subcommands = [] }
-    ## pick a past prompt to rewind to, dropping it and what followed
+    ## go back to before an earlier prompt: the conversation, the files, or both
     command_rewind: Command as "command:rewind" = Command {
         aliases = []
         args = []

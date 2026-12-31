@@ -285,7 +285,15 @@ impl App {
             }
             IvyAction::RewindEntry => {
                 self.close_ivy();
-                let _ = self.send_request(RunRequest::Rewind { at: value });
+                self.choose_rewind(&value);
+            }
+            IvyAction::ChooseRewind => {
+                self.close_ivy();
+                let choices = std::mem::take(&mut self.rewind_choices);
+                let chosen = value.parse().ok().and_then(|row: usize| choices.get(row));
+                if let Some(request) = chosen {
+                    let _ = self.send_request(request.clone());
+                }
             }
             IvyAction::SwitchModel => {
                 self.close_ivy();

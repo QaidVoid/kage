@@ -7,8 +7,10 @@
 //! signal. The bodies and the labels are pure helpers, so a headless test can
 //! pin the words the dialogs say without a window.
 
+use std::path::Path;
 use std::rc::Rc;
 
+use kage_client::wire::{ChangedFiles, RewindWhat};
 use kage_client::{TranscriptItem, unquote_and_trim};
 use kage_core::permissions::PermissionMode;
 use smudge::core::geometry::Corners;
@@ -17,7 +19,9 @@ use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::text_area;
+use smudge::widgets::Toasts;
 
+use super::StoreCell;
 use super::bridge::AppState;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DONE, KAGE_DONE_SOFT, KAGE_FAINT, KAGE_FILL,
@@ -26,6 +30,7 @@ use super::kage_palette::{
 use super::pickers::choice_picker;
 use super::workbench::{ChangeEntry, change_entries};
 use crate::package_dialog::{DialogBody, PackageDialog};
+use crate::store::RewindAsk;
 
 /// The goal dialog's card width.
 pub const GOAL_W: f32 = 480.0;
@@ -50,6 +55,8 @@ pub const REWIND_TITLE: &str = "Rewind to this message?";
 pub const GOAL_PLACEHOLDER: &str = "e.g. all retry tests pass three runs in a row";
 /// The note under a rewind's file list.
 pub const FILES_NOTE: &str = "Files stay as they are";
+/// The note over the files a rewind can put back.
+pub const FILES_BACK: &str = "These files can go back to how they were before this message";
 /// The rewind warning under the quote.
 pub const REWIND_NOTE: &str = "This message and everything after it leave the conversation, and the message goes back in the composer.";
 
@@ -111,8 +118,8 @@ pub fn rewind_counts(items: &[TranscriptItem], prompt: usize) -> RewindCounts {
     rewind_plan(items, prompt, &std::collections::BTreeMap::new(), |_| None).0
 }
 
-/// Counts what a rewind to before `prompt` drops, and lists the files it
-/// leaves changed.
+/// Counts what a rewind to before `prompt` drops, and lists the files its
+/// calls changed.
 ///
 /// `agents` is the active session's subagent map and `child_items` reads a
 /// child session's transcript items by id, which the store keeps outside
@@ -500,27 +507,50 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
 }
 
 /// The rewind confirmation: an undo badge, the quoted prompt, the count
-/// chips and Cancel/Rewind.
+/// chips, the files and what can go back. It is built again when the host
+/// says which files it can put back.
 #[must_use]
-pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
+pub fn rewind_dialog(state: &AppState) -> impl IntoElement + use<> {
+    let rev = state.rewind_rev.clone();
     let open = state.rewind_dialog_open.clone();
-    let close = open.clone();
     let store = Rc::clone(&state.store);
     let index = state.rewind_index.clone();
     let toasts = state.toasts.clone();
+    for_each(
+        move || vec![rev.get()],
+        |rev| *rev,
+        move |_| {
+            rewind_modal(
+                open.clone(),
+                Rc::clone(&store),
+                index.clone(),
+                toasts.clone(),
+            )
+        },
+    )
+}
+
+fn rewind_modal(
+    open: RwSignal<bool>,
+    store: Rc<StoreCell>,
+    index: RwSignal<usize>,
+    toasts: Toasts,
+) -> impl IntoElement {
+    let close = open.clone();
 
     modal(open, move || {
         let close = close.clone();
         let store = Rc::clone(&store);
         let prompt = index.get();
         let data = store.borrow();
+        let ask = data.rewind_ask().cloned();
         let session = data.active_session();
         let quote = session
             .and_then(|session| session.prompt_ref(prompt))
             .and_then(|item| item.text.clone())
             .map(|text| rewind_quote(&text))
             .unwrap_or_default();
-        let (counts, files) = match session {
+        let (mut counts, mut files) = match session {
             Some(session) => {
                 let agents = &session.agents;
                 let read = Rc::clone(&store);
@@ -533,6 +563,18 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
             }
             None => (RewindCounts::default(), Vec::new()),
         };
+        for path in ask.iter().flat_map(|ask| &ask.files) {
+            if !files
+                .iter()
+                .any(|file| Path::new(&file.path).ends_with(path))
+            {
+                files.push(ChangeEntry {
+                    path: path.clone(),
+                    ..ChangeEntry::default()
+                });
+            }
+        }
+        counts.files = files.len();
         let chips = rewind_chips(counts.turns, counts.entries, counts.tools, counts.agents);
         let mut chip_row = row().wrap(true).gap(Size {
             width: 6.0,
@@ -593,13 +635,11 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
             width: 0.0,
             height: 4.0,
         });
-        box_col = box_col
-            .child(label(FILES_NOTE).font_size(12.0).text_color(KAGE_MUTED))
-            .child(
-                label("/restore puts back the files the last turn changed")
-                    .font_size(12.0)
-                    .text_color(KAGE_FAINT),
-            );
+        let (note, choices) = rewind_choices(ask.as_ref());
+        let files_only = choices
+            .iter()
+            .all(|(_, what, _)| *what == RewindWhat::Files);
+        box_col = box_col.child(label(note).font_size(12.0).text_color(KAGE_MUTED));
         for file in files {
             box_col = box_col.child(
                 row()
@@ -619,15 +659,14 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
                             .grow(1.0)
                             .min_width(px(0.0)),
                     )
-                    .child(
-                        label(format!("-{}", file.del))
-                            .font_size(11.0)
-                            .text_color(ColorToken::ERROR),
-                    )
-                    .child(
-                        label(format!("+{}", file.add))
-                            .font_size(11.0)
-                            .text_color(ColorToken::SUCCESS),
+                    .children(
+                        [
+                            (format!("-{}", file.del), ColorToken::ERROR),
+                            (format!("+{}", file.add), ColorToken::SUCCESS),
+                        ]
+                        .into_iter()
+                        .filter(|_| file.del + file.add > 0)
+                        .map(|(text, color)| label(text).font_size(11.0).text_color(color)),
                     ),
             );
         }
@@ -646,7 +685,37 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
                     .corner_radius(12.0)
                     .child(box_col)
             }))
-            .child(label(REWIND_NOTE).font_size(13.0).text_color(KAGE_MUTED));
+            .children(
+                (!files_only).then(|| label(REWIND_NOTE).font_size(13.0).text_color(KAGE_MUTED)),
+            );
+        let press = {
+            let close = close.clone();
+            let store = Rc::clone(&store);
+            let toasts = toasts.clone();
+            move |what: RewindWhat, changed: ChangedFiles| {
+                let running = {
+                    let data = store.borrow();
+                    data.active_session()
+                        .is_some_and(|session| session.running || session.in_turn)
+                };
+                if running {
+                    toasts.show_toast(
+                        smudge::widgets::Toast::new("Interrupt the running turn before rewinding")
+                            .kind(smudge::widgets::ToastKind::Warning),
+                    );
+                    return;
+                }
+                if store.borrow_mut().rewind(prompt, what, changed) {
+                    close.set(false);
+                }
+            }
+        };
+        let last = choices.len().saturating_sub(1);
+        let buttons = choices.into_iter().enumerate().map(|(at, choice)| {
+            let press = press.clone();
+            let (text, what, changed) = choice;
+            foot_button(text.to_owned(), at == last, move || press(what, changed)).into_any()
+        });
         card(
             REWIND_W,
             REWIND_TITLE,
@@ -656,6 +725,7 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
         .child(scroll(preview).min_height(px(0.0)))
         .child(
             row()
+                .wrap(true)
                 .shrink(0.0)
                 .justify_content(Justify::End)
                 .gap(Size {
@@ -672,32 +742,39 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
                     let close = close.clone();
                     move || close.set(false)
                 }))
-                .child({
-                    let close = close.clone();
-                    let store = Rc::clone(&store);
-                    let toasts = toasts.clone();
-                    foot_button("Rewind".to_owned(), true, move || {
-                        let running = {
-                            let data = store.borrow();
-                            data.active_session()
-                                .is_some_and(|session| session.running || session.in_turn)
-                        };
-                        if running {
-                            toasts.show_toast(
-                                smudge::widgets::Toast::new(
-                                    "Interrupt the running turn before rewinding",
-                                )
-                                .kind(smudge::widgets::ToastKind::Warning),
-                            );
-                            return;
-                        }
-                        if store.borrow_mut().rewind(prompt) {
-                            close.set(false);
-                        }
-                    })
-                }),
+                .children(buttons),
         )
     })
+}
+
+/// The note over a rewind's file list and the buttons under it, the
+/// suggested one last. Without files the host can put back there is one
+/// button, and files that changed since bring their own two.
+fn rewind_choices(
+    ask: Option<&RewindAsk>,
+) -> (String, Vec<(&'static str, RewindWhat, ChangedFiles)>) {
+    use {ChangedFiles as Changed, RewindWhat as What};
+    match ask {
+        Some(ask) if !ask.changed.is_empty() => (
+            format!("Changed since that message: {}", ask.changed.join(", ")),
+            vec![
+                ("Overwrite These Changes", ask.what, Changed::Overwrite),
+                ("Keep These Changes", ask.what, Changed::Keep),
+            ],
+        ),
+        Some(ask) if !ask.files.is_empty() => (
+            FILES_BACK.to_owned(),
+            vec![
+                ("Files Only", What::Files, Changed::Ask),
+                ("Conversation Only", What::Conversation, Changed::Ask),
+                ("Conversation and Files", What::Both, Changed::Ask),
+            ],
+        ),
+        _ => (
+            FILES_NOTE.to_owned(),
+            vec![("Rewind", What::Conversation, Changed::Ask)],
+        ),
+    }
 }
 
 /// The width of a package dialog's card.

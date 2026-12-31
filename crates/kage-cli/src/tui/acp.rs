@@ -41,8 +41,8 @@ use kage_client::wire::UiCompletion;
 use kage_client::wire::{
     BlobContent, ChangedFiles, ClientCapabilities, ClientMeta, ContentBlock,
     EnvironmentNotification, Implementation, KageClientCapabilities, NewSessionKage,
-    NewSessionMeta, PermissionOptionKind, PromptDelivery, SessionNotification, SessionOpt,
-    SessionUpdate, SubagentState, TextContent, ToolCallStatus,
+    NewSessionMeta, PermissionOptionKind, PromptDelivery, RewindWhat, SessionNotification,
+    SessionOpt, SessionUpdate, SubagentState, TextContent, ToolCallStatus,
 };
 use kage_client::{Change, DialogAsk, Frame, PermissionDecision, RequestId, RpcError};
 use kage_core::keymap::{Keymap, MappingData};
@@ -2340,6 +2340,7 @@ impl Pump {
                 ..
             } => self.restored(redo, asked, &files, &changed),
             change @ (Change::Undone { .. }
+            | Change::Rewound { .. }
             | Change::Prompts { .. }
             | Change::Forked { .. }
             | Change::Deleted { .. }) => self.session_op_answered(change),
@@ -3554,10 +3555,10 @@ impl Pump {
                 self.usage_request = Some(self.store.client().session_usage(&self.wire));
             }
             RunRequest::LoadHistory { session } => self.load_history(session),
-            RunRequest::Rewind { at } => {
+            RunRequest::Rewind { at, what, changed } => {
                 self.store
                     .client()
-                    .rewind_session(&self.wire, None, Some(at));
+                    .rewind_session(&self.wire, None, Some(at), what, changed);
             }
             RunRequest::Image { action, path, .. } => self.request_media(true, action, path),
             RunRequest::Media { action, path, .. } => self.request_media(false, action, path),
@@ -4357,16 +4358,7 @@ impl Pump {
             );
             return;
         }
-        let written = if files.is_empty() {
-            "nothing".to_owned()
-        } else {
-            listed(files)
-        };
-        let mut text = format!("{command} put back {written}");
-        if !changed.is_empty() {
-            text = format!("{text}, and left {} alone", listed(changed));
-        }
-        self.notice(NoticeLevel::Info, text);
+        self.notice(NoticeLevel::Info, put_back(command, files, changed));
     }
 
     /// Answers the App's undo, rewind, prompt list, fork and delete as
@@ -4391,6 +4383,33 @@ impl Pump {
                     );
                 }
             }
+            Change::Rewound {
+                session_id,
+                at,
+                what,
+                asks,
+                files,
+                changed,
+                error,
+            } => {
+                if asks {
+                    if let Some(at) = at.filter(|_| session_id == self.wire) {
+                        self.publish(HostEvent::RewindAsks {
+                            at,
+                            conversation: what == RewindWhat::Both,
+                            changed,
+                        });
+                    }
+                } else if let Some(error) = error {
+                    let text = format!(
+                        "the conversation went back, but its files did not: {error}. \
+                         `/restore` puts them back one turn at a time"
+                    );
+                    self.notice(NoticeLevel::Error, text);
+                } else if !files.is_empty() || !changed.is_empty() {
+                    self.notice(NoticeLevel::Info, put_back("rewind", &files, &changed));
+                }
+            }
             Change::Prompts {
                 session_id,
                 prompts,
@@ -4400,6 +4419,7 @@ impl Pump {
                     .map(|prompt| kage_core::protocol::PastPrompt {
                         at: prompt.at,
                         prompt: content_of(&prompt.prompt),
+                        files: prompt.files,
                     })
                     .collect();
                 self.publish(HostEvent::PromptList { prompts });
@@ -5049,6 +5069,21 @@ pub(crate) fn run(
         recorded: !no_record,
     }
     .run(|| {})
+}
+
+/// What `command` did: the `files` it wrote and the `changed` ones it
+/// left.
+fn put_back(command: &str, files: &[String], changed: &[String]) -> String {
+    let written = if files.is_empty() {
+        "nothing".to_owned()
+    } else {
+        listed(files)
+    };
+    let mut text = format!("{command} put back {written}");
+    if !changed.is_empty() {
+        text = format!("{text}, and left {} alone", listed(changed));
+    }
+    text
 }
 
 /// The first few of `files`, and how many more there are.
@@ -10137,11 +10172,15 @@ mod tests {
 
         pump.handle(RunRequest::Rewind {
             at: "01ab".to_owned(),
+            what: RewindWhat::Conversation,
+            changed: ChangedFiles::Ask,
         });
         let frames = pump.store.take_outgoing();
         assert_eq!(
             request_params(&frames, "_kage/session/rewind"),
-            serde_json::json!({"sessionId": "s1", "at": "01ab"})
+            serde_json::json!({
+                "sessionId": "s1", "at": "01ab", "what": "conversation", "changed": "ask"
+            })
         );
         pump.absorb(Frame::Success {
             id: request_id(&frames, "_kage/session/rewind"),
@@ -10319,6 +10358,8 @@ mod tests {
             RunRequest::ListPrompts,
             RunRequest::Rewind {
                 at: "01ab".to_owned(),
+                what: RewindWhat::Conversation,
+                changed: ChangedFiles::Ask,
             },
             RunRequest::ForkSession { at: String::new() },
             RunRequest::RestartMcp("fs".to_owned()),

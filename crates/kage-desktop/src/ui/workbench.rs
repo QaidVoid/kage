@@ -76,7 +76,7 @@ pub fn change_path(call: &ToolCallItem) -> String {
 }
 
 /// What a file change row reports, collected from one tool call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChangeEntry {
     /// The tool call the entry came from, so the pane can fold its diff.
     pub call_id: String,

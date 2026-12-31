@@ -45,7 +45,7 @@ mod question_tool;
 mod recorder;
 mod runner;
 pub(crate) mod session_effects;
-mod sessions;
+pub(crate) mod sessions;
 mod shell;
 mod speech_tool;
 mod swarm_tool;
@@ -1682,12 +1682,7 @@ impl Dispatcher {
         let tools = run_tools(session, id, &self.tx, question);
         let limits = run_limits(session, root);
         let worktree = session.link.as_ref().and_then(|l| l.worktree.clone());
-        let checkpoint = session
-            .checkpoints
-            .as_deref()
-            .filter(|_| session.path.is_some() && matches!(work, Work::Prompt(_)))
-            .and_then(|dir| Turn::begin(dir, &cx.workdir, &cx.env, id, session.cancel.clone()))
-            .map(Arc::new);
+        let checkpoint = checkpoint(id, session, &work, &cx);
         let run = Run {
             session: id,
             work,
@@ -2374,6 +2369,23 @@ fn per_run_tools(
         )));
     }
     tools
+}
+
+/// Starts keeping the files of a recorded session's turn, so that the
+/// turn can be taken back.
+fn checkpoint(
+    id: SessionId,
+    session: &Session,
+    work: &Work,
+    cx: &AgentContext,
+) -> Option<Arc<Turn>> {
+    let Work::Prompt(prompt) = work else {
+        return None;
+    };
+    let dir = session.checkpoints.as_deref()?;
+    session.path.as_ref()?;
+    let cancel = session.cancel.clone();
+    Turn::begin(dir, &cx.workdir, &cx.env, id, prompt.id, cancel).map(Arc::new)
 }
 
 /// The bounds of an agent run of `session`, under the main session

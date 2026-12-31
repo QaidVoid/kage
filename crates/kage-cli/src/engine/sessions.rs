@@ -1,6 +1,7 @@
 //! Session file operations: fork, clone, export, and the engine commands
 //! that branch, copy, or drop a session.
 
+use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -70,6 +71,29 @@ fn conversation_prompts(tree: &SessionTree) -> Vec<PromptEntry> {
     }
     found.reverse();
     found
+}
+
+/// Every prompt of the conversation recorded at `path`, oldest first,
+/// with the ids of its message and of the messages the engine added until
+/// the next prompt. One of those began each turn of the prompt.
+pub(crate) fn prompt_messages(path: &Path) -> Result<Vec<(String, BTreeSet<String>)>, String> {
+    let tree = SessionTree::read(path).map_err(|error| error.to_string())?;
+    let mut prompts: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for entry in tree.ancestry(tree.head()) {
+        let kage_session::SessionEntry::Message(entry) = entry else {
+            continue;
+        };
+        if entry.message.role != Role::User {
+            continue;
+        }
+        if crate::title::typed_prompt(&entry.message) {
+            prompts.push((entry.id.to_string(), BTreeSet::new()));
+        }
+        if let Some((_, messages)) = prompts.last_mut() {
+            messages.insert(entry.message.id.to_string());
+        }
+    }
+    Ok(prompts)
 }
 
 /// Copy `src` up through entry `at` (an id prefix, or the latest entry)
@@ -988,6 +1012,7 @@ impl super::Dispatcher {
                     .map(|prompt| PastPrompt {
                         at: prompt.at.to_string(),
                         prompt: prompt.content,
+                        files: Vec::new(),
                     })
                     .collect();
                 self.bus.publish(id, HostEvent::PromptList { prompts });

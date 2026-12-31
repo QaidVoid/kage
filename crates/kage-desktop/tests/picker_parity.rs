@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use kage_client::Frame;
 use kage_desktop::store::Store;
+use kage_desktop::transport::Event;
 use kage_desktop::ui::bridge::AppState;
 use kage_desktop::ui::dialogs::{goal_dialog, rewind_dialog, swarm_dialog};
 use kage_desktop::ui::palette::palette;
@@ -522,6 +523,60 @@ fn the_swarm_and_rewind_dialogs_keep_the_reference_widths() {
     let cancel = bounds(&app, "Cancel");
     click(&mut app, cancel);
     assert!(!state.rewind_dialog_open.get());
+}
+
+#[test]
+fn the_rewind_dialog_offers_the_files_the_host_can_put_back() {
+    let mut store = configured_store();
+    store.absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "test", "update": {
+            "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Run the script"},
+        }}),
+    });
+    store.take_outgoing();
+    store.ask_rewind(0);
+    let asked = store.take_outgoing();
+    let Some(Frame::Request { id, .. }) = asked.first() else {
+        panic!("the host is asked for the files: {asked:?}");
+    };
+    let answer = |id: &kage_client::RequestId, result| {
+        Event::Frame(Frame::Success {
+            id: id.clone(),
+            result,
+        })
+    };
+    let listed = answer(
+        id,
+        json!({"prompts": [{
+            "at": "1", "prompt": [{"type": "text", "text": "Run the script"}], "files": ["out/report.csv"],
+        }]}),
+    );
+    let state = AppState::new(store);
+    state.rewind_dialog_open.set(true);
+    let (mut app, state) = mount(state, 900.0, 700.0, |state| rewind_dialog(state).into_any());
+    state.apply_event(&listed);
+    settle(&mut app);
+    bounds(&app, "out/report.csv");
+    bounds(&app, "Conversation Only");
+    bounds(&app, "Files Only");
+    let both = bounds(&app, "Conversation and Files");
+    click(&mut app, both);
+    assert!(!state.rewind_dialog_open.get());
+
+    let sent = state.store.borrow_mut().take_outgoing();
+    let Some(Frame::Request { id, params, .. }) = sent.first() else {
+        panic!("the rewind is asked for: {sent:?}");
+    };
+    assert_eq!(params["what"], "both");
+    state.apply_event(&answer(id, json!({"changed": ["out/report.csv"]})));
+    settle(&mut app);
+    assert!(
+        state.rewind_dialog_open.get(),
+        "it asks about the changed file"
+    );
+    bounds(&app, "Overwrite These Changes");
+    bounds(&app, "Keep These Changes");
 }
 
 #[test]

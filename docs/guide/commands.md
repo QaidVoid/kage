@@ -66,7 +66,7 @@ The table lists every built-in command.
 | `/tree`                   | Browse the session fork forest (resume, fork, delete). Agent sessions sit under their parent with an `agent: ` label. |
 | `/clone`                  | Duplicate the session to a new id and continue in the clone |
 | `/undo` | Drop the last exchange: the conversation continues from just before its last prompt, and the removed prompt goes back into the editor to edit and resend. Refused while a run is in flight |
-| `/rewind` | Open the rewind picker: one row per prompt of the conversation, oldest first, each naming how many prompts picking it drops, opened on the newest. Picking one drops that prompt and everything after it, and puts the prompt back into the editor. A dropped turn is gone from the conversation, its cost and later rewinds. Same rules as `/undo` |
+| `/rewind` | Go back to before an earlier prompt: the conversation, the files, or both. See [rewinding](#rewinding) |
 | `/restore [keep\|overwrite]` | Put back the files the last turn changed. See [restoring files](#restoring-files) |
 | `/redo [keep\|overwrite]` | Take back the last `/restore` |
 | `/keybindings` / `/keys`  | Show every key and change it by pressing the new one (see [changing keys](/guide/keybindings#changing-keys)) |
@@ -154,10 +154,30 @@ The dialog does not pick models or edit key bindings. Use `ctrl+p` or
 does not write `default_model` either. Set that under `provider` in
 `kage.config.stav`.
 
+## rewinding
+
+`/rewind`, or `esc` `esc` on an empty prompt, lists the prompts of the
+conversation, oldest first, with the files each one changed. The newest
+is selected. Pick the prompt to go back to before, then what goes back:
+
+- **Conversation and Files** does both of the below.
+- **Conversation Only** drops the prompt and everything after it, and puts
+  the prompt back into the editor. A dropped turn is gone from the
+  conversation, its cost and later rewinds.
+- **Files Only** puts back the files that were changed from that prompt
+  on, and keeps the conversation.
+
+Without files to put back, only the conversation is offered. When some of
+the files changed again since, kage names them and asks whether to keep
+or overwrite these changes before it does anything. `/redo` takes back
+what a rewind did to the files. It does not bring the conversation back.
+Nothing is rewound while a run is in flight.
+
+Which files can be put back is described below.
+
 ## restoring files
 
-`/undo` and `/rewind` change the conversation and leave your files
-alone. `/restore` puts back the files the last turn of the session
+`/undo` changes the conversation and leaves your files alone. `/restore` puts back the files the last turn of the session
 changed, whether a file tool or a shell command changed them. Each
 further `/restore` goes back one more turn, and `/redo` takes the last
 restore back, also after later turns.

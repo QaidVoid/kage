@@ -2,14 +2,17 @@
 //! and deleting a recorded session: the session operations the engine
 //! answers with an event.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use kage_acp::acp::{
     ChangedFiles, ContentBlock, PastPrompt, PromptDelivery, PromptWithdrawn, RestoreFilesRequest,
-    RestoreFilesResponse, SessionPromptsResponse, SessionRewindRequest, SessionUndoResponse,
-    WithdrawRequest,
+    RestoreFilesResponse, RewindWhat, SessionPromptsResponse, SessionRewindRequest,
+    SessionUndoResponse, WithdrawRequest,
 };
+use kage_core::environment::Environment;
 use kage_core::protocol::{Command, CommandKind, Delivery, Event, HostEvent, NoticeLevel};
 use kage_core::sync::lock;
 use kage_core::{Content, SessionId};
@@ -17,7 +20,8 @@ use kage_jsonrpc::RpcError;
 
 use super::CliAcpAgent;
 use super::content::source_block;
-use crate::engine::checkpoints::{Changed, restore};
+use crate::engine::checkpoints::{self, Changed};
+use crate::engine::sessions::prompt_messages;
 
 // How long a request waits for the engine to answer its command.
 const ENGINE_ANSWER: Duration = Duration::from_secs(30);
@@ -33,11 +37,14 @@ impl CliAcpAgent {
         })?;
         Ok(SessionUndoResponse {
             prompt: blocks(&prompt),
+            ..SessionUndoResponse::default()
         })
     }
 
-    /// Drops the prompt `req.before` or `req.at` names and what followed
-    /// it, answering with the dropped prompt.
+    /// Goes back to before the prompt `req.before` or `req.at` names: the
+    /// conversation, the files its turns changed, or both. The files are
+    /// checked first, so one that changed since stops all of it. They are
+    /// written last, so a crash in between leaves them for a restore.
     pub(super) fn rewind(
         &self,
         req: SessionRewindRequest,
@@ -53,13 +60,80 @@ impl CliAcpAgent {
                 return Err(RpcError::new(-32602, "name a prompt with `at` or `before`"));
             }
         };
-        let prompt = self.ask_engine(id, CommandKind::Rewind { at }, |event| match event {
-            HostEvent::Undone { prompt } => Some(prompt.clone().unwrap_or_default()),
-            _ => None,
-        })?;
-        Ok(SessionUndoResponse {
+        let files = match req.what {
+            RewindWhat::Conversation => None,
+            RewindWhat::Files | RewindWhat::Both => {
+                self.check_files(id, &at, changed(req.changed))?
+            }
+        };
+        if let Some(changed) = files.as_ref().and_then(checkpoints::Rewind::asks) {
+            return Ok(SessionUndoResponse {
+                changed,
+                ..SessionUndoResponse::default()
+            });
+        }
+        let prompt = if req.what == RewindWhat::Files {
+            if files.is_none() {
+                return Err(RpcError::new(
+                    -32602,
+                    "no turn from that prompt on changed files kage can put back",
+                ));
+            }
+            Vec::new()
+        } else {
+            self.ask_engine(id, CommandKind::Rewind { at }, |event| match event {
+                HostEvent::Undone { prompt } => Some(prompt.clone().unwrap_or_default()),
+                _ => None,
+            })?
+        };
+        let mut response = SessionUndoResponse {
             prompt: blocks(&prompt),
-        })
+            ..SessionUndoResponse::default()
+        };
+        match files.map(checkpoints::Rewind::write).transpose() {
+            Ok(restored) => {
+                let restored = restored.unwrap_or_default();
+                (response.files, response.changed) = (restored.files, restored.changed);
+            }
+            Err(error) if req.what == RewindWhat::Files => {
+                return Err(RpcError::internal(error));
+            }
+            Err(error) => response.files_error = Some(error),
+        }
+        Ok(response)
+    }
+
+    /// Checks putting back what the turns from the prompt `at` on
+    /// changed.
+    fn check_files(
+        &self,
+        id: SessionId,
+        at: &str,
+        changed: Changed,
+    ) -> Result<Option<checkpoints::Rewind>, RpcError> {
+        let refused = |error: String| RpcError::new(-32602, error);
+        let path = self.recorded_path(&id.to_string())?;
+        let prompts = prompt_messages(&path).map_err(RpcError::internal)?;
+        let first = prompts
+            .iter()
+            .position(|(entry, _)| entry.starts_with(at))
+            .ok_or_else(|| refused(format!("no user prompt matches `{at}`")))?;
+        let messages = prompts[first..]
+            .iter()
+            .flat_map(|(_, messages)| messages.iter().cloned())
+            .collect();
+        let (dir, workdir, env) = self.checkpoints_of(id)?;
+        checkpoints::Rewind::check(&dir, &workdir, &env, id, &messages, changed).map_err(refused)
+    }
+
+    /// Where the file snapshots are, and the project of session `id`.
+    fn checkpoints_of(&self, id: SessionId) -> Result<(PathBuf, PathBuf, Environment), RpcError> {
+        let workdir = self
+            .host
+            .workdir(id)
+            .ok_or_else(|| RpcError::new(-32602, format!("unknown session {id}")))?;
+        let dir = crate::state_root().map_err(RpcError::internal)?;
+        Ok((dir.join("checkpoints"), workdir, lock(&self.env).clone()))
     }
 
     /// Puts back the files the session's last turn changed, or takes
@@ -69,42 +143,61 @@ impl CliAcpAgent {
         req: &RestoreFilesRequest,
     ) -> Result<RestoreFilesResponse, RpcError> {
         let id = self.engine_id(&req.session_id)?;
-        let workdir = self
-            .host
-            .workdir(id)
-            .ok_or_else(|| RpcError::new(-32602, format!("unknown session {id}")))?;
-        let dir = crate::state_root().map_err(RpcError::internal)?;
-        let changed = match req.changed {
-            ChangedFiles::Ask => Changed::Ask,
-            ChangedFiles::Keep => Changed::Keep,
-            ChangedFiles::Overwrite => Changed::Overwrite,
-        };
-        let env = lock(&self.env).clone();
-        let dir = dir.join("checkpoints");
-        let restored = restore(&dir, &workdir, &env, id, req.redo, changed)
-            .map_err(|error| RpcError::new(-32602, error))?;
+        let (dir, workdir, env) = self.checkpoints_of(id)?;
+        let restored =
+            checkpoints::restore(&dir, &workdir, &env, id, req.redo, changed(req.changed))
+                .map_err(|error| RpcError::new(-32602, error))?;
         Ok(RestoreFilesResponse {
             files: restored.files,
             changed: restored.changed,
         })
     }
 
-    /// Every prompt of the conversation, oldest first.
+    /// Every prompt of the conversation, oldest first, with the files its
+    /// turns changed.
     pub(super) fn prompts(&self, client_id: &str) -> Result<SessionPromptsResponse, RpcError> {
         let id = self.engine_id(client_id)?;
         let prompts = self.ask_engine(id, CommandKind::ListPrompts, |event| match event {
             HostEvent::PromptList { prompts } => Some(prompts.clone()),
             _ => None,
         })?;
+        let mut files = self.files_by_prompt(id).unwrap_or_default();
         Ok(SessionPromptsResponse {
             prompts: prompts
                 .into_iter()
                 .map(|prompt| PastPrompt {
+                    files: files
+                        .remove(&prompt.at)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect(),
                     at: prompt.at,
                     prompt: blocks(&prompt.prompt),
                 })
                 .collect(),
         })
+    }
+
+    /// The files the turns of each prompt changed, by the prompt's entry
+    /// id.
+    fn files_by_prompt(
+        &self,
+        id: SessionId,
+    ) -> Result<BTreeMap<String, BTreeSet<String>>, RpcError> {
+        let path = self.recorded_path(&id.to_string())?;
+        let prompts = prompt_messages(&path).map_err(RpcError::internal)?;
+        let (dir, workdir, env) = self.checkpoints_of(id)?;
+        let turns = checkpoints::turns(&dir, &workdir, &env, id).map_err(RpcError::internal)?;
+        let mut files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for turn in turns {
+            let owner = prompts
+                .iter()
+                .find(|(_, messages)| !messages.is_disjoint(&turn.messages));
+            if let Some((at, _)) = owner {
+                files.entry(at.clone()).or_default().extend(turn.files);
+            }
+        }
+        Ok(files)
     }
 
     /// Takes back the session's newest pending prompt of `req.delivery`.
@@ -203,6 +296,14 @@ impl CliAcpAgent {
             Ok(Err(refused)) => Err(RpcError::new(-32603, refused)),
             Err(_) => Err(RpcError::internal("the engine did not answer")),
         }
+    }
+}
+
+fn changed(files: ChangedFiles) -> Changed {
+    match files {
+        ChangedFiles::Ask => Changed::Ask,
+        ChangedFiles::Keep => Changed::Keep,
+        ChangedFiles::Overwrite => Changed::Overwrite,
     }
 }
 

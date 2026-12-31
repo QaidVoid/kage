@@ -355,6 +355,16 @@ pub enum HostEvent {
         /// The prompts, oldest first.
         prompts: Vec<PastPrompt>,
     },
+    /// A rewind of files did nothing yet, because some changed since. The
+    /// client asks what to do with them. Never recorded. Live.
+    RewindAsks {
+        /// Entry id of the prompt to go back to.
+        at: String,
+        /// Whether the conversation goes back too.
+        conversation: bool,
+        /// The files that changed since.
+        changed: Vec<String>,
+    },
     /// What the session spent and did, as its record holds it. Never
     /// recorded. Live.
     UsageReport(Box<UsageReport>),
@@ -416,6 +426,9 @@ pub struct PastPrompt {
     pub at: String,
     /// The prompt, as it should go back into the editor.
     pub prompt: Vec<Content>,
+    /// The files its turn changed that can be put back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// One member of a [`HostEvent::AgentSpawned`] swarm batch: what its

@@ -9235,6 +9235,76 @@ fn prompts_list_the_conversation_and_rewind_drops_one() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_rewind_stopped_by_a_changed_file_leaves_the_conversation_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    let source = two_turns(project);
+    let sh = |script: &str| {
+        let status = std::process::Command::new("sh")
+            .args(["-c", script])
+            .current_dir(project)
+            .status();
+        assert!(status.unwrap().success());
+    };
+    sh("git init -q && echo one > a.txt && echo one > b.txt && git add a.txt b.txt");
+    let h = serve(Vec::new(), project, project);
+    let load = serde_json::json!({"sessionId": source, "cwd": project, "mcpServers": []});
+    h.client.request("session/load", load).unwrap();
+
+    let path = project.join(format!("{source}.jsonl"));
+    let recorded = crate::engine::sessions::prompt_messages(&path).unwrap();
+    let message = recorded[1].1.first().unwrap();
+    let turn = crate::engine::checkpoints::Turn::begin(
+        &crate::state_root().unwrap().join("checkpoints"),
+        project,
+        &Environment::inherit(),
+        serde_json::from_value(serde_json::json!(source)).unwrap(),
+        serde_json::from_value(serde_json::json!(message)).unwrap(),
+        kage_core::CancelFlag::new(),
+    )
+    .unwrap();
+    turn.wait();
+    sh("echo two > a.txt; echo two > b.txt");
+    assert_eq!(turn.finish(), None);
+    sh("echo mine > b.txt");
+
+    let prompts = || {
+        let params = serde_json::json!({"sessionId": source});
+        h.client.request("_kage/session/prompts", params).unwrap()["prompts"].clone()
+    };
+    let listed = prompts();
+    assert_eq!(listed[1]["files"], serde_json::json!(["a.txt", "b.txt"]));
+    let rewind = |changed: &str| {
+        let params = serde_json::json!({
+            "sessionId": source, "at": listed[1]["at"], "what": "both", "changed": changed
+        });
+        h.client.request("_kage/session/rewind", params).unwrap()
+    };
+    let read = |name: &str| std::fs::read_to_string(project.join(name)).unwrap();
+
+    assert_eq!(
+        rewind("ask"),
+        serde_json::json!({"changed": ["b.txt"]}),
+        "it only asks"
+    );
+    assert_eq!(prompts().as_array().unwrap().len(), 2);
+    assert_eq!(
+        (read("a.txt"), read("b.txt")),
+        ("two\n".to_owned(), "mine\n".to_owned())
+    );
+
+    let kept = rewind("keep");
+    assert_eq!(kept["prompt"][0]["text"], "second");
+    assert_eq!(kept["files"], serde_json::json!(["a.txt"]));
+    assert_eq!(prompts().as_array().unwrap().len(), 1);
+    assert_eq!(
+        (read("a.txt"), read("b.txt")),
+        ("one\n".to_owned(), "mine\n".to_owned())
+    );
+}
+
 #[test]
 fn usage_reports_models_tools_and_the_lines_successful_edits_changed() {
     let dir = tempfile::tempdir().unwrap();

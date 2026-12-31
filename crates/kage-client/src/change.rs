@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use crate::frame::{RequestId, RpcError};
 use kage_acp_wire::{
-    ChangedFiles, ContentBlock, FsResult, ModelProvider, OptionEntry, PastPrompt, SessionUpdate,
-    SessionUsageResponse,
+    ChangedFiles, ContentBlock, FsResult, ModelProvider, OptionEntry, PastPrompt, RewindWhat,
+    SessionUpdate, SessionUsageResponse,
 };
 
 /// The scopes and one-shot answers a handled frame produced.
@@ -141,6 +141,25 @@ pub enum Change {
         session_id: String,
         /// The dropped prompt, for the editor.
         prompt: Vec<ContentBlock>,
+    },
+    /// A `_kage/session/rewind` that takes files back was answered.
+    Rewound {
+        /// The session that was rewound.
+        session_id: String,
+        /// The entry id the request named the prompt by, if it did.
+        at: Option<String>,
+        /// What the request said to take back.
+        what: RewindWhat,
+        /// Whether nothing was rewound yet, because the files in
+        /// `changed` changed since and the request said to ask.
+        asks: bool,
+        /// The files written or removed.
+        files: Vec<String>,
+        /// The files left alone because they changed since.
+        changed: Vec<String>,
+        /// Why the files stayed as they were, when the conversation went
+        /// back without them.
+        error: Option<String>,
     },
     /// A `_kage/session/restore` answer arrived.
     Restored {
@@ -343,6 +362,7 @@ impl Change {
             | Self::PromptWithdrawn { session_id, .. }
             | Self::Undone { session_id, .. }
             | Self::Restored { session_id, .. }
+            | Self::Rewound { session_id, .. }
             | Self::Prompts { session_id, .. }
             | Self::Usage { session_id, .. }
             | Self::HistoryPage { session_id, .. }

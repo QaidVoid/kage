@@ -1026,6 +1026,7 @@ fn user_action_strip(
     let edit_text = text.to_owned();
     let edit_composer = actions.composer.clone();
     let fork_store = Rc::clone(&actions.store);
+    let rewind_store = Rc::clone(&actions.store);
     let rewind_set_index = actions.rewind_index.clone();
     let rewind_set_open = actions.rewind_open.clone();
 
@@ -1058,7 +1059,9 @@ fn user_action_strip(
                 });
                 let rewind_set_index = rewind_set_index.clone();
                 let rewind_set_open = rewind_set_open.clone();
+                let rewind_store = Rc::clone(&rewind_store);
                 let rewind = action_button("undo-2", "Rewind to here", move || {
+                    rewind_store.borrow_mut().ask_rewind(index);
                     rewind_set_index.set(index);
                     rewind_set_open.set(true);
                 });

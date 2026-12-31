@@ -24,6 +24,7 @@ impl App {
             IvySurface::Command => CandidateKind::Command,
             IvySurface::Mcp => CandidateKind::Mcp,
             IvySurface::Rewind => CandidateKind::Rewind,
+            IvySurface::RewindChoice => CandidateKind::RewindChoice,
             IvySurface::Mode => CandidateKind::Mode,
             IvySurface::Permission => CandidateKind::Permission,
             IvySurface::Theme => CandidateKind::Theme,

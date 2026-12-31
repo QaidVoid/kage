@@ -1,6 +1,7 @@
 //! Theme, clipboard/paste, and overlay (picker/settings/tree) handling.
 
 use super::*;
+use kage_client::wire::{ChangedFiles, RewindWhat};
 use kage_core::keymap::{ACTIONS, Entry, find_action};
 use kage_core::options::{OptionDef, option_from_json, save_options};
 use kage_core::permissions::PermissionMode;
@@ -780,29 +781,27 @@ impl App {
     }
 
     /// Paint the rewind picker on the engine's prompt list: the
-    /// conversation's prompts oldest first, each naming how many prompts
-    /// picking it drops, opened on the newest. Reopening on the same
-    /// conversation restores the row the user left. Picking one drops
-    /// that prompt and everything after it, and puts the prompt back
-    /// into the editor.
+    /// conversation's prompts oldest first, each with the files its turn
+    /// changed, opened on the newest. Reopening on the same conversation
+    /// restores the row the user left. Picking one asks what goes back.
     pub(crate) fn show_rewind_picker(&mut self, prompts: Vec<kage_core::protocol::PastPrompt>) {
         if prompts.is_empty() {
             self.notify("nothing to rewind");
             return;
         }
-        let count = prompts.len();
         let newest = prompts.last().map(|prompt| prompt.at.clone());
         let items: Vec<PickItem> = prompts
-            .into_iter()
-            .enumerate()
-            .map(|(index, prompt)| {
-                let dropped = count - index;
-                let noun = if dropped == 1 { "prompt" } else { "prompts" };
-                crate::picker::PickItem::simple(prompt.at)
-                    .with_label(rewind_label(&prompt.prompt, REWIND_LABEL_WIDTH))
-                    .with_right(format!("drops {dropped} {noun}"))
+            .iter()
+            .map(|prompt| {
+                let mut item = PickItem::simple(prompt.at.clone())
+                    .with_label(rewind_label(&prompt.prompt, REWIND_LABEL_WIDTH));
+                if !prompt.files.is_empty() {
+                    item = item.with_right(file_names(&prompt.files));
+                }
+                item
             })
             .collect();
+        self.rewind_prompts = prompts;
         let previous = self
             .ivy
             .as_ref()
@@ -815,13 +814,107 @@ impl App {
         self.rewind_head.clone_from(&newest);
         let reused = self.open_ivy_surface(
             IvySurface::Rewind,
-            "Rewind \u{b7} enter drops the prompt and what follows, and puts it back in the editor",
+            "Rewind to Before a Prompt",
             from_pick_items(CandidateKind::Rewind, items),
         );
         let target = if reused { previous } else { newest };
         if let (Some(target), Some(panel)) = (target, self.ivy.as_mut()) {
             panel.select_matching(|candidate| candidate_value(candidate) == target);
         }
+    }
+
+    /// Ask what goes back to before the prompt with entry id `at`: the
+    /// conversation, the files its turns changed, or both.
+    pub(crate) fn choose_rewind(&mut self, at: &str) {
+        let Some(first) = self.rewind_prompts.iter().position(|p| p.at == at) else {
+            return;
+        };
+        let dropped = &self.rewind_prompts[first..];
+        let files: std::collections::BTreeSet<&String> =
+            dropped.iter().flat_map(|prompt| &prompt.files).collect();
+        let plural = |n: usize, noun: &str| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+        let prompts = format!("drops {}", plural(dropped.len(), "prompt"));
+        let restored = format!("puts back {}", plural(files.len(), "file"));
+        let mut rows = vec![(
+            "Conversation Only",
+            format!("{prompts}, leaves the files"),
+            RewindWhat::Conversation,
+        )];
+        if !files.is_empty() {
+            let both = format!("{prompts}, {restored}");
+            rows.insert(0, ("Conversation and Files", both, RewindWhat::Both));
+            let only = format!("{restored}, keeps the prompts");
+            rows.push(("Files Only", only, RewindWhat::Files));
+        }
+        let title = format!(
+            "Rewind to Before \u{201c}{}\u{201d}",
+            rewind_label(&dropped[0].prompt, 40)
+        );
+        let rows = rows
+            .into_iter()
+            .map(|(label, what_it_does, what)| {
+                let request = RunRequest::Rewind {
+                    at: at.to_owned(),
+                    what,
+                    changed: ChangedFiles::Ask,
+                };
+                (label, what_it_does, request)
+            })
+            .collect();
+        self.show_rewind_choice(&title, rows);
+    }
+
+    /// Ask what a rewind does with the files that `changed` since.
+    pub(crate) fn ask_about_changed_files(
+        &mut self,
+        at: &str,
+        conversation: bool,
+        changed: &[String],
+    ) {
+        let what = if conversation {
+            RewindWhat::Both
+        } else {
+            RewindWhat::Files
+        };
+        let request = |changed| RunRequest::Rewind {
+            at: at.to_owned(),
+            what,
+            changed,
+        };
+        let title = format!("Changed Since That Prompt: {}", file_names(changed));
+        self.show_rewind_choice(
+            &title,
+            vec![
+                (
+                    "Keep These Changes",
+                    "puts back the other files".to_owned(),
+                    request(ChangedFiles::Keep),
+                ),
+                (
+                    "Overwrite These Changes",
+                    "/redo brings them back".to_owned(),
+                    request(ChangedFiles::Overwrite),
+                ),
+            ],
+        );
+    }
+
+    fn show_rewind_choice(&mut self, title: &str, rows: Vec<(&str, String, RunRequest)>) {
+        let mut items = Vec::new();
+        self.rewind_choices.clear();
+        for (label, what_it_does, request) in rows {
+            items.push(
+                PickItem::simple(self.rewind_choices.len().to_string())
+                    .with_label(label.to_owned())
+                    .with_right(what_it_does),
+            );
+            self.rewind_choices.push(request);
+        }
+        self.open_ivy_surface(
+            IvySurface::RewindChoice,
+            title,
+            from_pick_items(CandidateKind::RewindChoice, items),
+        );
     }
 
     /// Drive the settings dialog. Each edit applies live, `Esc`
@@ -1305,6 +1398,20 @@ fn mcp_offer(server: &kage_core::protocol::McpServerInfo) -> String {
         parts.push(count(server.templates.len(), "template"));
     }
     parts.join(" \u{b7} ")
+}
+
+/// The last parts of `files`, the first two of them and how many more.
+fn file_names(files: &[String]) -> String {
+    let names: Vec<&str> = files
+        .iter()
+        .take(2)
+        .map(|file| file.rsplit('/').next().unwrap_or(file))
+        .collect();
+    let names = names.join(", ");
+    match files.len().saturating_sub(2) {
+        0 => names,
+        more => format!("{names} and {more} more"),
+    }
 }
 
 /// How wide a rewind picker row's label may grow before it is cut.

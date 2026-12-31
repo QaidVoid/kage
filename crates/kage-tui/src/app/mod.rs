@@ -216,12 +216,17 @@ pub enum RunRequest {
     /// [`kage_core::protocol::HostEvent::UsageReport`]. A host that
     /// cannot answer leaves it unanswered.
     SessionUsage,
-    /// Drop a picked prompt and everything after it: the conversation
-    /// continues from just before it, and the prompt comes back in
-    /// [`kage_core::protocol::HostEvent::Undone`] for the editor.
+    /// Go back to before a picked prompt: the conversation, whose prompt
+    /// comes back in [`kage_core::protocol::HostEvent::Undone`] for the
+    /// editor, the files its turns changed, or both.
     Rewind {
         /// Entry id of the picked prompt.
         at: String,
+        /// What goes back.
+        what: RewindWhat,
+        /// What to do with files that changed since. Asking is answered
+        /// by [`kage_core::protocol::HostEvent::RewindAsks`].
+        changed: ChangedFiles,
     },
     /// Duplicate the active session to a fresh id and reseat the
     /// runtime onto the copy. Unlike [`RunRequest::ForkSession`], the
@@ -391,6 +396,9 @@ pub(crate) enum IvySurface {
     Mcp,
     /// Rewind: the payload is the entry id of the picked prompt.
     Rewind,
+    /// What the rewind takes back: the payload is an index into
+    /// [`App::rewind_choices`].
+    RewindChoice,
     /// `/permission` on a session whose agent names its own modes:
     /// the payload is the agent's mode id.
     Mode,
@@ -474,6 +482,7 @@ pub(crate) type LoginRunner = std::sync::Arc<dyn Fn(Option<&str>) -> bool + Send
 pub(crate) type McpLoginRunner = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 use kage_client::paste::Paste;
+use kage_client::wire::{ChangedFiles, RewindWhat};
 use kage_core::permissions::PermissionMode;
 pub use kage_core::protocol::{NoticeLevel, PermissionDecision};
 
@@ -749,6 +758,10 @@ pub struct App {
     /// changed one starts on its newest prompt, so Enter never drops a
     /// row picked for an older conversation.
     rewind_head: Option<String>,
+    /// The prompts the rewind picker lists, oldest first.
+    rewind_prompts: Vec<kage_core::protocol::PastPrompt>,
+    /// What each row of the open rewind choice asks for.
+    rewind_choices: Vec<RunRequest>,
     /// Scope of the open session picker: `false` (default) shows only
     /// this directory's sessions; `true` shows all. Toggled in-picker
     /// with `Ctrl+A`.

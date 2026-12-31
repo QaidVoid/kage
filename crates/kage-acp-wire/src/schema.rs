@@ -1061,6 +1061,26 @@ pub struct SessionRewindRequest {
     /// no entry ids.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<PromptRef>,
+    /// What goes back to before the prompt.
+    #[serde(default)]
+    pub what: RewindWhat,
+    /// What to do with files that changed since.
+    #[serde(default)]
+    pub changed: ChangedFiles,
+}
+
+/// What a rewind takes back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RewindWhat {
+    /// The prompt and what followed it. The files stay as they are.
+    #[default]
+    Conversation,
+    /// The files the turns from the prompt on changed. The conversation
+    /// stays as it is.
+    Files,
+    /// Both.
+    Both,
 }
 
 /// `_kage/session/undo` and `_kage/session/rewind` result.
@@ -1071,6 +1091,18 @@ pub struct SessionUndoResponse {
     /// back into its editor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompt: Vec<ContentBlock>,
+    /// The files the rewind wrote or removed, relative to the project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// The files left alone because they changed since. With
+    /// [`ChangedFiles::Ask`] nothing at all was rewound when there are
+    /// any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+    /// Why the files stayed as they were, when the conversation went back
+    /// without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_error: Option<String>,
 }
 
 /// `_kage/session/restore` request params.
@@ -1226,6 +1258,10 @@ pub struct PastPrompt {
     pub at: String,
     /// The prompt as it was sent.
     pub prompt: Vec<ContentBlock>,
+    /// The files its turn changed that can be put back, relative to the
+    /// project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// The `_kage/session_replaced` update: the session's conversation was

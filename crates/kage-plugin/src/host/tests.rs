@@ -1101,3 +1101,102 @@ fn an_mcp_server_needs_a_grant_for_its_program_and_agents_need_context() {
     let error = check(roles).unwrap_err();
     assert!(error.contains("context"), "{error}");
 }
+
+/// The code block of the plugin guide that holds `marker`.
+fn guide(marker: &str) -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/plugins/index.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    text.split("```stav\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("\n```").next())
+        .find(|block| block.contains(marker))
+        .unwrap_or_else(|| panic!("the guide has no `{marker}`"))
+        .to_owned()
+}
+
+#[test]
+fn the_packages_of_the_plugin_guide_load() {
+    let named = |make: fn(String) -> Capability, name: &str| make(name.to_owned());
+    let (run, net, env) = (Capability::Run, Capability::Net, Capability::Env);
+    let descriptor = |marker: &str| format!("descriptor_version = 1\napi = 1\n{}", guide(marker));
+    let packages = [
+        (
+            vec![
+                Capability::DraftInsert,
+                Capability::SessionStatus,
+                Capability::HookEvents,
+            ],
+            guide("aliases = [\"hi\"]"),
+            ("main", guide("fn hello(")),
+            guide("command hello"),
+        ),
+        (
+            vec![Capability::Tools],
+            descriptor("count_words = {"),
+            ("count", guide("struct Input")),
+            guide("tool count_words"),
+        ),
+        (
+            vec![named(net, "api.acme.example"), named(env, "ACME_API_KEY")],
+            descriptor("acme = {"),
+            ("m", String::new()),
+            String::new(),
+        ),
+        (
+            vec![Capability::Context],
+            descriptor("skills = [\"skills\"]"),
+            ("m", String::new()),
+            String::new(),
+        ),
+        (
+            vec![named(run, "notes-mcp"), named(env, "NOTES_TOKEN")],
+            descriptor("mcp_servers = {"),
+            ("m", String::new()),
+            String::new(),
+        ),
+        (
+            vec![named(run, "some-agent")],
+            descriptor("acp_agents = {"),
+            ("m", String::new()),
+            String::new(),
+        ),
+    ];
+    let mut project = Project::new()
+        .package(
+            "deploys",
+            &[named(net, "api.example.com")],
+            "commands = { deploys = {} }",
+            &guide("fn deploys("),
+            "command deploys { run = m.deploys }",
+        )
+        .package(
+            "rename",
+            &[],
+            "commands = { rename = {} }",
+            &guide("fn rename("),
+            "command rename { run = m.rename }",
+        )
+        .package(
+            "issues",
+            &[Capability::Context],
+            "",
+            &guide("fn issues("),
+            "completion issues { run = m.issues }",
+        )
+        .package(
+            "bar",
+            &[Capability::SessionStatus, Capability::HookEvents],
+            "hooks = { bar = { event = \"agent_end\" } }",
+            &guide("fn bar("),
+            "hook bar { run = m.bar }",
+        );
+    for (index, (grants, descriptor, (module, code), entry)) in packages.into_iter().enumerate() {
+        let name = format!("guide{index}");
+        project = project.package(&name, &grants, "", "", "");
+        let dir = project.dir.path().join(&name);
+        std::fs::write(dir.join("kage.plugin.stav"), descriptor).unwrap();
+        std::fs::write(dir.join("modules").join(format!("{module}.stav")), code).unwrap();
+        std::fs::write(dir.join("init.stav"), entry).unwrap();
+    }
+    assert_eq!(project.load().clean().host.packages().len(), 10);
+}

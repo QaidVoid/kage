@@ -109,13 +109,20 @@ impl App {
         }
         match envelope.event {
             Event::Loop(event) => {
+                let mut prompt = false;
                 if let LoopEvent::MessageAppended { message } = &event
                     && message.role == Role::User
-                    && crate::events::typed_by_the_user(message)
                 {
-                    self.pending_delivered(None);
+                    prompt = true;
+                    if crate::events::typed_by_the_user(message) {
+                        self.pending_delivered(None);
+                    }
                 }
-                crate::events::apply_loop_event(&mut lock(&self.root_buffer), &event);
+                // A connection writes the prompt itself, in order with
+                // the reply it streams into the same buffer.
+                if !prompt || self.acp_feed.is_none() {
+                    crate::events::apply_loop_event(&mut lock(&self.root_buffer), &event);
+                }
                 match &event {
                     LoopEvent::CompactionStarted { summarized, kept } => {
                         self.compacting = Some((*summarized, *kept));
@@ -342,14 +349,10 @@ impl App {
             } => self.question_asked(request_id, tool_call_id, &questions),
             HostEvent::RunStarted => self.run_started = Some(Instant::now()),
             HostEvent::RunEnded { outcome } => {
-                let started = self.run_started.take();
+                self.run_started = None;
                 self.compacting = None;
                 self.pending_compaction_before = None;
                 self.end_run(self.active_session.unwrap_or_default(), &outcome);
-                if let Some(at) = started {
-                    let took = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    lock(&self.root_buffer).close_turn(took);
-                }
                 self.end_swarm_oneshot();
             }
             HostEvent::McpServers { servers } => self.set_mcp_servers(servers),

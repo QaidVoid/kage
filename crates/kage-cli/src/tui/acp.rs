@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kage_client::wire::UiCompletion;
 use kage_client::wire::{
@@ -1214,6 +1214,9 @@ struct Pump {
     /// Whether the wire session's run is in flight, for the
     /// run-started and run-ended edges.
     running: bool,
+    /// When the run in flight was prompted from here. `None` for a run
+    /// this client joined, whose start it did not see.
+    prompted_at: Option<Instant>,
     /// The buffer the App was last handed for the wire session. A
     /// reset on the store side (a replaced session) swaps the object,
     /// which is when the App must be handed the new one.
@@ -2101,6 +2104,7 @@ impl Pump {
         let steers = self.running;
         if !self.running {
             self.running = true;
+            self.prompted_at = Some(Instant::now());
             self.publish(HostEvent::RunStarted);
         }
         self.publish(HostEvent::StateChanged {
@@ -2119,6 +2123,10 @@ impl Pump {
     /// the real one now.
     fn end_run(&mut self) {
         self.running = false;
+        if let Some(at) = self.prompted_at.take() {
+            let took = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            lock(&self.store.shared_buffer(&self.wire)).close_turn(took);
+        }
         let outcome = self.run_outcome();
         let _ = self.recorder.send((self.model.clone(), outcome.clone()));
         self.publish(HostEvent::RunEnded { outcome });
@@ -2169,9 +2177,12 @@ impl Pump {
     /// the bubble is this side's own copy.
     fn show_prompt(&mut self, blocks: &[ContentBlock]) {
         let message = Message::new(Role::User, content_of(blocks), None);
-        self.publish(LoopEvent::MessageAppended {
+        let event = LoopEvent::MessageAppended {
             message: Arc::new(message),
-        });
+        };
+        let buffer = self.store.shared_buffer(&self.wire);
+        kage_tui::events::apply_loop_event(&mut lock(&buffer), &event);
+        self.publish(event);
     }
 
     /// Shows the held prompts, oldest first, once a turn start says
@@ -2893,6 +2904,7 @@ impl Pump {
         if self.running {
             self.store.client().cancel(&self.wire);
             self.running = false;
+            self.prompted_at = None;
             let outcome = RunOutcome::Cancelled;
             let _ = self.recorder.send((self.model.clone(), outcome.clone()));
             self.publish(HostEvent::RunEnded { outcome });
@@ -4227,6 +4239,7 @@ impl Pump {
         }
         if self.running {
             self.running = false;
+            self.prompted_at = None;
             let outcome = RunOutcome::Cancelled;
             let _ = self.recorder.send((self.model.clone(), outcome.clone()));
             self.publish(HostEvent::RunEnded { outcome });
@@ -4937,6 +4950,7 @@ pub(crate) fn run(
         system_prompt: system.to_owned(),
         seq: 0,
         running: false,
+        prompted_at: None,
         handed: None,
         pending_model: None,
         rebuild_models,
@@ -5610,6 +5624,7 @@ mod tests {
             system_prompt: String::new(),
             seq: 0,
             running: false,
+            prompted_at: None,
             handed: None,
             pending_model: None,
             rebuild_models: Box::new(|| None),
@@ -9267,6 +9282,44 @@ mod tests {
             "a session that never went to plan sends nothing"
         );
         assert_eq!(pump.pre_plan_mode, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The App drains its events a moment after the reply streams in, so
+    /// a prompt that waited for the App would land under the first words
+    /// of a quick answer.
+    #[test]
+    fn a_prompt_is_in_the_conversation_before_its_answer() {
+        let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
+        let _ = pump.store.take_outgoing();
+        pump.handle(RunRequest::Submit {
+            text: "hello".to_owned(),
+            images: Vec::new(),
+            queue: false,
+            session: None,
+        });
+        for frame in &pump.store.take_outgoing() {
+            pump.observe_outgoing(frame);
+        }
+        pump.absorb(Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({"sessionId": "s1", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Hi"}
+            }}),
+        });
+        let buffer = pump.store.shared_buffer("s1");
+        let blocks = lock(&buffer).blocks().to_vec();
+        assert!(
+            matches!(
+                blocks.iter().map(AsRef::as_ref).collect::<Vec<_>>()[..],
+                [
+                    kage_tui::Block::User { .. },
+                    kage_tui::Block::Assistant { .. }
+                ]
+            ),
+            "{blocks:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

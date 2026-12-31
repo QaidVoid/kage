@@ -532,6 +532,18 @@ fn tools(items: &[TranscriptItem]) -> impl Iterator<Item = &ToolCallItem> {
     })
 }
 
+/// The exit code a `shell` call reported, which only a command that ran
+/// has.
+pub(super) fn exit_code(call: &ToolCallItem) -> Option<i64> {
+    let told = call.raw_output.as_ref().and_then(|value| {
+        value
+            .get("exitCode")
+            .or_else(|| value.get("exit_code"))
+            .and_then(serde_json::Value::as_i64)
+    });
+    told.or_else(|| shell_text(&super::tool_output::shell_run(call).output).1)
+}
+
 fn terminal_line(call: &ToolCallItem) -> TerminalLine {
     let run = super::tool_output::shell_run(call);
     let command = match run.command.trim() {
@@ -539,18 +551,9 @@ fn terminal_line(call: &ToolCallItem) -> TerminalLine {
         command => command.to_owned(),
     };
     let text = run.output;
-    let (body, framed_exit) = shell_text(&text);
+    let (body, _) = shell_text(&text);
     let (output, hidden) = tail(&super::tool_output::strip_ansi(body));
-    let exit = call
-        .raw_output
-        .as_ref()
-        .and_then(|value| {
-            value
-                .get("exitCode")
-                .or_else(|| value.get("exit_code"))
-                .and_then(serde_json::Value::as_i64)
-        })
-        .or(framed_exit);
+    let exit = exit_code(call);
     let phase = match call.status {
         ToolCallStatus::Pending | ToolCallStatus::InProgress => "Running",
         ToolCallStatus::Failed => "Failed",

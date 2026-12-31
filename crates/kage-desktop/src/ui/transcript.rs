@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kage_client::explore::{self, is_exploring};
+use kage_client::tool_label::{self, ToolPhase};
 use kage_client::wire::{ContentBlock, NoticeTone, ToolCallContent, ToolCallStatus, TurnReason};
 use kage_client::{Session, ToolCallItem, TranscriptItem};
 use serde_json::Value;
@@ -1270,6 +1271,17 @@ pub fn tool_card_title(call: &ToolCallItem) -> String {
     }
 }
 
+/// How far `call` got. One that waits for its turn or for an approval has
+/// not run yet.
+fn phase_of(call: &ToolCallItem) -> ToolPhase {
+    match call.status {
+        ToolCallStatus::Pending => ToolPhase::Queued,
+        ToolCallStatus::InProgress => ToolPhase::Running,
+        ToolCallStatus::Failed => ToolPhase::Failed,
+        ToolCallStatus::Completed | ToolCallStatus::Unknown => ToolPhase::Done,
+    }
+}
+
 /// The verb and target of a tool row, so the verb can use the paragraph's
 /// regular weight and the target a muted color, as the egui shell does.
 #[must_use]
@@ -1277,14 +1289,11 @@ pub fn tool_title_parts(call: &ToolCallItem) -> (String, String) {
     let title = call.title.trim();
     let target = tool_target(call);
     let verb = match title {
-        "read" => "Read",
-        "edit" => "Edited",
-        "write" => "Wrote",
-        "shell" => "Ran",
-        "grep" | "find" => "Searched",
-        "ls" => "Listed",
+        "read" | "edit" | "write" | "shell" | "grep" | "find" | "ls" | "web_fetch" => {
+            tool_label::describe(title, call.input.as_ref().unwrap_or(&Value::Null))
+                .verb_for(phase_of(call), super::workbench::exit_code(call).is_some())
+        }
         "web_search" => return ("Searched the web".to_owned(), String::new()),
-        "web_fetch" => "Fetched",
         "todo_list" => return ("Updated todos".to_owned(), String::new()),
         "ask_user_question" => return ("Asked a question".to_owned(), String::new()),
         "" => return ("Tool call".to_owned(), String::new()),
@@ -1452,7 +1461,12 @@ fn tool_card(
         lead: if is_running(call) {
             brand::working_mark(14.0).into_any()
         } else {
-            tool_icon(tool_icon_name(&call.title), ColorToken::TEXT_MUTED).into_any()
+            let tint = if call.status == ToolCallStatus::Failed {
+                super::kage_palette::KAGE_DANGER
+            } else {
+                ColorToken::TEXT_MUTED
+            };
+            tool_icon(tool_icon_name(&call.title), tint).into_any()
         },
         verb,
         target: (!target.is_empty()).then_some(target),

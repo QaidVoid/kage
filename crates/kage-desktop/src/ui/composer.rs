@@ -1360,7 +1360,12 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     )
                     .row(),
                 )
-                .child(label(mode_text).font_size(13.0).text_color(mode_tint))
+                .child(
+                    label(mode_text)
+                        .font_size(13.0)
+                        .text_color(mode_tint)
+                        .max_lines(Some(1)),
+                )
                 .child(icon("chevron-down", KAGE_MUTED, 12.0))
                 .cursor(Cursor::Pointer)
                 .on_press(mode_toggle.clone())
@@ -1427,7 +1432,12 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         height: 0.0,
                     })
                     .align_items(Align::Center)
-                    .child(label(model_text).font_size(13.0).text_color(KAGE_MUTED))
+                    .child(
+                        label(model_text)
+                            .font_size(13.0)
+                            .text_color(KAGE_MUTED)
+                            .max_lines(Some(1)),
+                    )
                     .child(icon("chevron-down", KAGE_MUTED, 12.0)),
                 "Model",
             )

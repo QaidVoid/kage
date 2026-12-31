@@ -99,6 +99,17 @@ fn tool_card_titles_name_the_verb_and_target() {
         None,
     );
     assert_eq!(tool_card_title(&shell), "Ran cargo test");
+    for (status, title) in [
+        (ToolCallStatus::Pending, "Run cargo test"),
+        (ToolCallStatus::InProgress, "Running cargo test"),
+        (ToolCallStatus::Failed, "Run cargo test"),
+    ] {
+        let shell = ToolCallItem {
+            status,
+            ..shell.clone()
+        };
+        assert_eq!(tool_card_title(&shell), title, "it has not run");
+    }
 
     let custom = call("custom", None, Vec::new(), None);
     assert_eq!(tool_card_title(&custom), "Custom");

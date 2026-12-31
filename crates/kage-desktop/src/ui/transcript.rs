@@ -539,9 +539,11 @@ fn row_builder(
             let index_now = {
                 let rows = rows_signal.clone();
                 let prepended = Rc::clone(&prepended);
+                let store = Rc::clone(&store);
                 move || {
                     rows.with(|_| ());
-                    item_index(place, prepended.get())
+                    let index = item_index(place, prepended.get());
+                    (index, detail::has_row(&store.borrow(), index))
                 }
             };
             let build = {
@@ -554,7 +556,7 @@ fn row_builder(
                 let actions = actions.clone();
                 let jumps = jumps.clone();
                 let item = item.clone();
-                move |index: usize| {
+                move |(index, _): (usize, bool)| {
                     item_row(
                         index,
                         &item,
@@ -582,7 +584,7 @@ fn row_builder(
                                 left: indent,
                             })
                             .child(
-                                for_each(move || vec![index_now()], |index| *index, build)
+                                for_each(move || vec![index_now()], |place| *place, build)
                                     .column()
                                     .width(pct(100.0)),
                             ),
@@ -787,11 +789,13 @@ fn working_row(store: &Rc<StoreCell>, tick: RwSignal<u64>) -> impl IntoElement +
 /// on the user, or the newest item already shows the run moving: text or
 /// a thought streams in, or a call runs.
 fn working_label(session: &Session) -> Option<&'static str> {
-    if !(session.running || session.compacting) || !session.permissions.is_empty() {
+    if !(session.in_flight() || session.compacting) || !session.permissions.is_empty() {
         return None;
     }
     let moving = match session.items.last() {
-        Some(TranscriptItem::Assistant { .. } | TranscriptItem::Thinking { .. }) => session.running,
+        Some(TranscriptItem::Assistant { .. } | TranscriptItem::Thinking { .. }) => {
+            session.in_flight()
+        }
         Some(TranscriptItem::ToolCall(call)) => is_running(call),
         _ => false,
     };
@@ -1637,7 +1641,7 @@ impl ThinkingStatus {
         took_ms: Option<u64>,
         times: Option<&SessionTimes>,
     ) -> Self {
-        if session.running && index + 1 == session.items.len() {
+        if session.in_flight() && index + 1 == session.items.len() {
             Self::Live
         } else {
             Self::Done(thinking_duration(took_ms, times, index))
@@ -2006,7 +2010,7 @@ pub fn pinned_agent_view(
 ) -> AnyElement {
     let shown = shown.clone();
     let fold = RwSignal::new(detail::FoldState::default());
-    let mut list = column().width(pct(100.0)).gap(Size {
+    let mut list = column().width(pct(100.0)).padding(px(12.0)).gap(Size {
         width: 0.0,
         height: 6.0,
     });
@@ -2021,7 +2025,7 @@ pub fn pinned_agent_view(
     for (index, item) in session.items.iter().enumerate() {
         let row = match item {
             TranscriptItem::Assistant { text } => {
-                let live = session.running && index + 1 == session.items.len();
+                let live = session.in_flight() && index + 1 == session.items.len();
                 TranscriptRow::Markdown(Reply::new(text, live))
             }
             TranscriptItem::Plan { .. } => TranscriptRow::Plain(String::new()),

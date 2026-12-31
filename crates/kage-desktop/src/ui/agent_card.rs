@@ -1,5 +1,6 @@
-//! The card an `agent` or `swarm` call renders as once the engine started
-//! its children: a head with the live tally, the swarm's progress as a
+//! What an `agent` or `swarm` call renders as once the engine started its
+//! children. One agent is one line of the transcript, with what it does
+//! now under it while it works. Several are a card: a head with the live tally, the swarm's progress as a
 //! segmented bar or a constellation of stars, and while open the member
 //! rows, the prompt template and a retry for the failed members. A member
 //! row or star opens that agent's transcript in the workbench.
@@ -21,6 +22,7 @@ use smudge::widgets::canvas;
 
 use super::StoreCell;
 use super::brand;
+use super::bridge::TranscriptRow;
 use super::detail::{AgentPhase, DetailState};
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_DANGER, KAGE_DANGER_SOFT, KAGE_DONE, KAGE_DONE_SOFT,
@@ -45,16 +47,82 @@ struct Member {
     number: u32,
     item: String,
     phase: AgentPhase,
-    meta: String,
-    latest: Option<String>,
 }
 
-/// The card of the call at transcript row `index`, or none before the
-/// engine announced any child.
+/// Reads what the members do now, so their rows follow it in place.
+#[derive(Clone)]
+struct Live {
+    store: Rc<StoreCell>,
+    rows: RwSignal<Vec<TranscriptRow>>,
+    /// Moves once a second while a member works, for the times.
+    beat: Option<RwSignal<u32>>,
+    session: String,
+}
+
+impl Live {
+    fn follow(&self) {
+        self.rows.with(|_| ());
+        if let Some(beat) = &self.beat {
+            beat.get();
+        }
+    }
+
+    /// The time and tokens of member `id`, or its phase without either.
+    fn meta(&self, id: &str) -> String {
+        self.follow();
+        let data = self.store.borrow();
+        data.state()
+            .session(&self.session)
+            .and_then(|session| Some(member_meta(&data, session, id, session.agents.get(id)?)))
+            .unwrap_or_default()
+    }
+
+    /// The line member `id` last wrote, or why it failed.
+    fn latest(&self, id: &str) -> Option<String> {
+        self.follow();
+        let data = self.store.borrow();
+        let agent = data.state().session(&self.session)?.agents.get(id)?;
+        let failed = (AgentPhase::of(agent) == AgentPhase::Failed)
+            .then(|| agent.reason.clone())
+            .flatten();
+        failed
+            .or_else(|| latest_line(&data, id))
+            .map(|line| truncate_chars(&line, PREVIEW_CHARS))
+    }
+
+    /// The line under a member's name, while it has one.
+    fn latest_view(&self, id: &str) -> impl IntoElement + use<> {
+        let (any, any_id) = (self.clone(), id.to_owned());
+        let (live, id) = (self.clone(), id.to_owned());
+        show(
+            move || any.latest(&any_id).is_some(),
+            move || {
+                let (live, id) = (live.clone(), id.clone());
+                label(move || live.latest(&id).unwrap_or_default())
+                    .font_size(12.0)
+                    .text_color(KAGE_MUTED)
+                    .max_lines(Some(1))
+            },
+        )
+    }
+
+    fn meta_view(&self, id: &str) -> impl IntoElement + use<> {
+        let (live, id) = (self.clone(), id.to_owned());
+        label(move || live.meta(&id))
+            .font_size(11.0)
+            .font_family(FontFamily::Monospace)
+            .text_color(KAGE_FAINT)
+            .shrink(0.0)
+    }
+}
+
+/// The row or card of the call at transcript row `index`, or none before
+/// the engine announced any child.
 pub(super) fn agent_card(
     data: &Store,
     session: &Session,
     store: &Rc<StoreCell>,
+    rows: &RwSignal<Vec<TranscriptRow>>,
     view: &DetailState,
     index: usize,
     call: &ToolCallItem,
@@ -70,7 +138,7 @@ pub(super) fn agent_card(
     children.sort_by_key(|(_, agent)| agent.swarm.as_ref().map(|swarm| swarm.index));
     let members: Vec<Member> = children
         .iter()
-        .map(|(id, agent)| member(data, session, id, agent))
+        .map(|(id, agent)| member(id, agent))
         .collect();
     let count = |phase: AgentPhase| members.iter().filter(|m| m.phase == phase).count();
     let tally = Tally {
@@ -89,6 +157,15 @@ pub(super) fn agent_card(
         .filter(|text| !text.is_empty())
         .map_or_else(|| super::transcript::tool_card_title(call), str::to_owned);
     let took = call.took_ms.map(Duration::from_millis);
+    let live = Live {
+        store: Rc::clone(store),
+        rows: rows.clone(),
+        beat: members
+            .iter()
+            .any(|member| matches!(member.phase, AgentPhase::Running | AgentPhase::Paused))
+            .then(super::every_second),
+        session: session.id.clone(),
+    };
 
     let fold = view.fold.clone();
     let toggle = view.fold.clone();
@@ -103,6 +180,10 @@ pub(super) fn agent_card(
             jump.open.set(true);
         })
     };
+
+    if let ([one], "agent") = (members.as_slice(), call.title.as_str()) {
+        return Some(agent_row(one, title, &live, opener).into_any());
+    }
 
     let mut card = panel()
         .column()
@@ -137,7 +218,7 @@ pub(super) fn agent_card(
             let mut body = column().width(pct(100.0)).child(hairline());
             let mut list = column().width(pct(100.0));
             for member in &members {
-                list = list.child(member_row(member, Rc::clone(&opener)));
+                list = list.child(member_row(member, &live, Rc::clone(&opener)));
             }
             body = body.child(
                 scroll(list)
@@ -336,12 +417,55 @@ fn segments(members: &[Member]) -> Element<Panel> {
         .child(bar)
 }
 
-/// One member: its state glyph, number, item and latest line, and its
-/// phase, time and tokens. Pressing it opens the agent.
-fn member_row(member: &Member, opener: Rc<dyn Fn(&str)>) -> Element<Panel> {
+/// The line of a call that started one agent. Pressing it opens the agent.
+fn agent_row(
+    member: &Member,
+    title: String,
+    live: &Live,
+    opener: Rc<dyn Fn(&str)>,
+) -> Element<Panel> {
     let (name, tint) = phase_glyph(member.phase);
     let id = member.id.clone();
-    let mut text = column()
+    let mut text = column().grow(1.0).min_width(px(0.0)).child(
+        label(title.clone())
+            .font_size(13.0)
+            .text_color(KAGE_INK)
+            .max_lines(Some(1)),
+    );
+    if !matches!(member.phase, AgentPhase::Done | AgentPhase::Cancelled) {
+        text = text.child(live.latest_view(&member.id));
+    }
+    row()
+        .width(pct(100.0))
+        .min_height(px(super::transcript::HEAD_H))
+        .padding_xy(Size {
+            width: 0.0,
+            height: 2.0,
+        })
+        .gap(Size {
+            width: 8.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .corner_radius(6.0)
+        .hover(|patch| patch.background(KAGE_HOVER))
+        .role(Role::Button)
+        .activate_on_keys()
+        .accessible_label(format!("Open agent {title}, {}", member.phase.label()))
+        .cursor(Cursor::Pointer)
+        .on_press(move || opener(&id))
+        .child(glyph(name, tint, 14.0))
+        .child(text)
+        .child(live.meta_view(&member.id))
+        .child(glyph("chevron-right", KAGE_FAINT, 12.0))
+}
+
+/// One member: its state glyph, number, item and latest line, and its
+/// phase, time and tokens. Pressing it opens the agent.
+fn member_row(member: &Member, live: &Live, opener: Rc<dyn Fn(&str)>) -> Element<Panel> {
+    let (name, tint) = phase_glyph(member.phase);
+    let id = member.id.clone();
+    let text = column()
         .grow(1.0)
         .min_width(px(0.0))
         .gap(Size {
@@ -353,15 +477,8 @@ fn member_row(member: &Member, opener: Rc<dyn Fn(&str)>) -> Element<Panel> {
                 .font_size(13.0)
                 .text_color(KAGE_INK)
                 .max_lines(Some(1)),
-        );
-    if let Some(latest) = &member.latest {
-        text = text.child(
-            label(latest.clone())
-                .font_size(12.0)
-                .text_color(KAGE_MUTED)
-                .max_lines(Some(1)),
-        );
-    }
+        )
+        .child(live.latest_view(&member.id));
     row()
         .width(pct(100.0))
         .min_height(px(40.0))
@@ -391,13 +508,7 @@ fn member_row(member: &Member, opener: Rc<dyn Fn(&str)>) -> Element<Panel> {
                 .shrink(0.0),
         )
         .child(text)
-        .child(
-            label(member.meta.clone())
-                .font_size(11.0)
-                .font_family(FontFamily::Monospace)
-                .text_color(KAGE_FAINT)
-                .shrink(0.0),
-        )
+        .child(live.meta_view(&member.id))
 }
 
 /// The prompt every member was sent, with the item filled in.
@@ -734,15 +845,25 @@ fn seed(text: &str) -> u32 {
     x.unsigned_abs()
 }
 
-/// One member's row facts: its item, phase, latest line, time and tokens.
-fn member(data: &Store, session: &Session, id: &str, agent: &Subagent) -> Member {
+/// One member's fixed facts and its phase.
+fn member(id: &str, agent: &Subagent) -> Member {
     let item = agent
         .swarm
         .as_ref()
         .map(|swarm| swarm.item.clone())
         .or_else(|| agent.name.clone())
         .unwrap_or_else(|| "agent".to_owned());
-    let phase = AgentPhase::of(agent);
+    Member {
+        id: id.to_owned(),
+        number: agent.swarm.as_ref().map_or(0, |swarm| swarm.index + 1),
+        item,
+        phase: AgentPhase::of(agent),
+    }
+}
+
+/// How long member `id` ran and the tokens it used, or its phase while
+/// neither is known.
+fn member_meta(data: &Store, session: &Session, id: &str, agent: &Subagent) -> String {
     let elapsed = data
         .timings(&session.id)
         .and_then(|times| times.agent(id))
@@ -766,22 +887,10 @@ fn member(data: &Store, session: &Session, id: &str, agent: &Subagent) -> Member
     if let Some(tokens) = tokens {
         meta.push(format!("{} tok", short_tokens(tokens)));
     }
-    let latest = if phase == AgentPhase::Failed {
-        agent.reason.clone().or_else(|| latest_line(data, id))
+    if meta.is_empty() {
+        AgentPhase::of(agent).label().to_owned()
     } else {
-        latest_line(data, id)
-    };
-    Member {
-        id: id.to_owned(),
-        number: agent.swarm.as_ref().map_or(0, |swarm| swarm.index + 1),
-        item,
-        phase,
-        meta: if meta.is_empty() {
-            phase.label().to_owned()
-        } else {
-            meta.join(" \u{b7} ")
-        },
-        latest: latest.map(|line| truncate_chars(&line, PREVIEW_CHARS)),
+        meta.join(" \u{b7} ")
     }
 }
 

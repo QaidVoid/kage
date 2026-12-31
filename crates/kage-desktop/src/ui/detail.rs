@@ -702,6 +702,15 @@ pub fn row_for_item(
     )
 }
 
+/// Whether the item at `index` of the active session has a detail row now.
+/// An `agent` call gets one only once the engine announced its child.
+pub(super) fn has_row(store: &Store, index: usize) -> bool {
+    store.active_session().is_some_and(|session| {
+        let item = session.items.get(index);
+        item.is_some_and(|item| has_detail(session, item))
+    })
+}
+
 /// Whether an item has a detail row of its own.
 fn has_detail(session: &Session, item: &TranscriptItem) -> bool {
     match item {
@@ -726,7 +735,13 @@ fn detail_signature(session: &Session, index: usize, item: &TranscriptItem) -> u
     format!("{item:?}").hash(&mut hasher);
     if let TranscriptItem::ToolCall(call) = item {
         match call.title.as_str() {
-            "agent" | "swarm" => format!("{:?}", session.agents).hash(&mut hasher),
+            "agent" | "swarm" => {
+                for (id, agent) in &session.agents {
+                    if agent.tool_call_id.as_deref() == Some(call.tool_call_id.as_str()) {
+                        (id, format!("{:?}{:?}", agent.state, agent.reason)).hash(&mut hasher);
+                    }
+                }
+            }
             EXIT_PLAN_TOOL => {
                 format!("{:?}", plan_review(session)).hash(&mut hasher);
                 format!("{:?}", plan_decision(session, index)).hash(&mut hasher);
@@ -828,7 +843,9 @@ fn tool_detail(
             data, session, store, rows, lines, view, index, call,
         )),
         "todo_list" => todos_of_call(call).map(|todos| todo_row(view, index, &todos)),
-        "agent" | "swarm" => super::agent_card::agent_card(data, session, store, view, index, call),
+        "agent" | "swarm" => {
+            super::agent_card::agent_card(data, session, store, rows, view, index, call)
+        }
         _ => None,
     }
 }

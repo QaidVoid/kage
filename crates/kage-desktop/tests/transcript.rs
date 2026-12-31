@@ -136,6 +136,26 @@ fn streaming_text_updates_without_replacing_completed_markdown_blocks() {
 }
 
 #[test]
+fn an_agent_announced_after_its_call_opens_from_one_line() {
+    let (mut app, state) = mount();
+    update(
+        &mut app,
+        &state,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call", "title": "agent",
+            "status": "in_progress", "rawInput": {"description": "Count the tests"}}),
+    );
+    text(&mut app, &state, "Following text");
+    update(
+        &mut app,
+        &state,
+        json!({"sessionUpdate": "subagent_update", "subagentSessionId": "child",
+            "toolCallId": "call", "name": "explore", "state": "running"}),
+    );
+    let row = node(&app, "Open agent Count the tests, Running");
+    assert!(row.bounds.height() < 50.0, "{:?}", row.bounds);
+}
+
+#[test]
 fn a_late_tool_update_redraws_the_earlier_row() {
     let (mut app, state) = mount();
     update(

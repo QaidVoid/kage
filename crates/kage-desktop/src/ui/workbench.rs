@@ -1,6 +1,7 @@
 //! The five workbench panes and their projections from the active session.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use kage_client::wire::{
@@ -1096,12 +1097,16 @@ fn agents_body(
     if session.agents.is_empty() {
         return list.child(empty(EmptyKind::NoAgents, "users")).into_any();
     }
-    for (id, agent) in session
-        .agents
-        .iter()
+    for (id, agent) in in_launch_order(session)
+        .into_iter()
         .filter(|(_, agent)| current.keeps(agent))
     {
-        let name = agent.name.clone().unwrap_or_else(|| "agent".to_owned());
+        let kind = agent.name.clone().unwrap_or_else(|| "agent".to_owned());
+        let task = agent.task.clone().filter(|task| !task.trim().is_empty());
+        let (name, kind) = match task {
+            Some(task) => (task, kind),
+            None => (kind, String::new()),
+        };
         let phase = AgentPhase::of(agent);
         let open = id.clone();
         let store = Rc::clone(&state.store);
@@ -1147,7 +1152,7 @@ fn agents_body(
                             .max_lines(Some(1)),
                     )
                     .child(
-                        label(agent.task.clone().unwrap_or_default())
+                        label(kind)
                             .font_size(12.0)
                             .text_color(KAGE_MUTED)
                             .max_lines(Some(1)),
@@ -1172,6 +1177,29 @@ fn agents_body(
         list = list.child(band);
     }
     scroll(list).grow(1.0).min_height(px(0.0)).into_any()
+}
+
+/// The agents of `session` in the order its calls started them, those of
+/// one swarm by their place in it.
+fn in_launch_order(session: &Session) -> Vec<(&String, &Subagent)> {
+    let calls: HashMap<&str, usize> = session
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            TranscriptItem::ToolCall(call) => Some((call.tool_call_id.as_str(), index)),
+            _ => None,
+        })
+        .collect();
+    let mut agents: Vec<_> = session.agents.iter().collect();
+    agents.sort_by_key(|(_, agent)| {
+        let call = agent.tool_call_id.as_deref();
+        (
+            call.and_then(|call| calls.get(call)).copied(),
+            agent.swarm.as_ref().map(|swarm| swarm.index),
+        )
+    });
+    agents
 }
 
 /// The glyph an agent row leads with: the working cat while it runs, and

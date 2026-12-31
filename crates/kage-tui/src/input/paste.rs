@@ -8,7 +8,9 @@ impl InputState {
     /// Insert `text` at the cursor in any mode, as one undo step.
     pub fn insert_text(&mut self, text: &str) {
         self.reset_history_navigation();
-        self.snapshot_for_undo();
+        if !self.cut_selection() {
+            self.snapshot_for_undo();
+        }
         self.content.text.insert_str(self.content.cursor, text);
         self.content.cursor += text.len();
         self.content.undo_dirty = false;
@@ -32,7 +34,9 @@ impl InputState {
             self.insert_text(&text);
             return None;
         }
-        self.snapshot_for_undo();
+        if !self.cut_selection() {
+            self.snapshot_for_undo();
+        }
         let token = self.hold_paste(text);
         self.content.text.insert_str(self.content.cursor, &token);
         self.content.cursor += token.len();
@@ -151,17 +155,8 @@ impl InputState {
     /// referring to that id remains, and park the cursor where it
     /// stood.
     pub(crate) fn remove_chip(&mut self, chip: (usize, usize, u32)) {
-        let (open, end, id) = chip;
-        self.snapshot_for_undo();
-        self.content.text.drain(open..end);
-        if !image_marker_spans(&self.content.text)
-            .iter()
-            .any(|&(_, _, found)| found == id)
-        {
-            self.content.attached.retain(|(i, _)| *i != id);
-        }
-        self.content.cursor = open;
-        self.content.undo_dirty = true;
+        let (open, end, _) = chip;
+        self.cut(open, end);
     }
 
     /// One Backspace deletes a whole image chip (and drops image `N`
@@ -186,7 +181,7 @@ impl InputState {
 
     /// Byte spans of the collapsed-paste placeholders still present in
     /// the draft, as `(start, end, id)` with `end` just past the token.
-    fn paste_placeholder_spans(&self) -> Vec<(usize, usize, u32)> {
+    pub(super) fn paste_placeholder_spans(&self) -> Vec<(usize, usize, u32)> {
         let mut spans = Vec::new();
         for blob in &self.content.pastes {
             let token = blob.placeholder();
@@ -197,51 +192,33 @@ impl InputState {
         spans
     }
 
-    /// Remove one collapsed paste placeholder, snapshotting first so
-    /// undo brings the text and its backing body back. The body is
-    /// dropped only with the last placeholder that refers to it, so
-    /// a copied chip keeps resolving while another copy remains.
-    fn remove_paste_chip(&mut self, open: usize, end: usize, id: u32) {
-        self.snapshot_for_undo();
-        self.content.text.drain(open..end);
-        if !self
-            .paste_placeholder_spans()
-            .iter()
-            .any(|&(_, _, found)| found == id)
-        {
-            self.content.pastes.retain(|blob| blob.id != id);
-        }
-        self.content.cursor = open;
-        self.content.undo_dirty = true;
-    }
-
     /// One Backspace deletes a collapsed paste chip whole, with its
     /// stored body when no other copy refers to it, matching the
     /// image chip. Returns whether it handled the keystroke.
     pub(crate) fn backspace_paste_chip(&mut self) -> bool {
         let cur = self.content.cursor;
-        let Some((open, end, id)) = self
+        let Some((open, end, _)) = self
             .paste_placeholder_spans()
             .into_iter()
             .find(|&(open, end, _)| open < cur && cur <= end)
         else {
             return false;
         };
-        self.remove_paste_chip(open, end, id);
+        self.cut(open, end);
         true
     }
 
     /// Forward Delete counterpart of [`Self::backspace_paste_chip`].
     pub(crate) fn forward_delete_paste_chip(&mut self) -> bool {
         let cur = self.content.cursor;
-        let Some((open, end, id)) = self
+        let Some((open, end, _)) = self
             .paste_placeholder_spans()
             .into_iter()
             .find(|&(open, end, _)| open <= cur && cur < end)
         else {
             return false;
         };
-        self.remove_paste_chip(open, end, id);
+        self.cut(open, end);
         true
     }
 

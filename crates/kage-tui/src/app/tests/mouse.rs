@@ -529,3 +529,111 @@ fn clicking_the_new_output_mark_snaps_back_to_the_bottom() {
     app.render_into(&mut terminal).unwrap();
     assert!(mark(&buffer).is_none(), "following again, mark gone");
 }
+
+fn prompt_fixture(text: &str) -> (App, Terminal<TestBackend>, ratatui::layout::Rect) {
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(shared_buffer(), tx);
+    app.input.paste(text);
+    let mut terminal = Terminal::new(TestBackend::new(40, 14)).unwrap();
+    app.render_into(&mut terminal).unwrap();
+    let body = crate::view::input_body_area(app.input_area);
+    (app, terminal, body)
+}
+
+#[test]
+fn a_drag_in_the_prompt_selects_text_that_typing_replaces() {
+    let (mut app, mut terminal, body) = prompt_fixture("fix the bug now");
+    app.mouse_down(body.y, body.x + 4);
+    assert_eq!(app.input.cursor(), 4, "a click puts the cursor there");
+    app.mouse_drag(body.y, body.x + 6);
+    app.render_into(&mut terminal).unwrap();
+    let selection = crate::theme::current().selection_color;
+    let painted = |x: u16| terminal.backend().buffer()[(body.x + x, body.y)].bg == selection;
+    assert!(!painted(3) && painted(4) && painted(6) && !painted(7));
+    app.mouse_up(body.y);
+    assert_eq!(app.input.selected_text().as_deref(), Some("the"));
+
+    app.dispatch_key(code(KeyCode::Char('a')));
+    assert_eq!(app.input.text(), "fix a bug now");
+    app.input.undo();
+    assert_eq!(app.input.text(), "fix the bug now");
+
+    app.mouse_down(body.y, body.x + 14);
+    app.mouse_drag(body.y, body.x + 11);
+    app.mouse_up(body.y);
+    app.dispatch_key(code(KeyCode::Esc));
+    assert_eq!(app.input.selected_range(), None);
+    assert!(app.escalation.is_none(), "esc only ended the selection");
+    app.mouse_down(body.y, body.x + 14);
+    app.mouse_drag(body.y, body.x + 11);
+    app.mouse_up(body.y);
+    app.dispatch_key(code(KeyCode::Backspace));
+    assert_eq!(app.input.text(), "fix the bug");
+}
+
+#[test]
+fn a_drag_past_the_prompt_scrolls_only_past_its_edge() {
+    let text = (0..30).map(|i| format!("l{i:02}")).collect::<Vec<_>>();
+    let (mut app, mut terminal, body) = prompt_fixture("");
+    app.input.insert_text(&text.join("\n"));
+    app.render_into(&mut terminal).unwrap();
+    let body = crate::view::input_body_area(app.input_area).union(body);
+    let first = 30 - usize::from(body.height);
+    app.mouse_down(body.y + 1, body.x);
+    app.render_into(&mut terminal).unwrap();
+    assert_eq!(usize::from(app.input.top()), first, "a click moves nothing");
+    app.mouse_drag(body.y - 1, body.x);
+    app.render_into(&mut terminal).unwrap();
+    assert_eq!(usize::from(app.input.top()), first - 1);
+    let selected = app.input.selected_text().unwrap();
+    assert!(selected.starts_with(&text[first - 1]), "{selected}");
+}
+
+#[test]
+fn a_drag_over_wide_and_wrapped_text_takes_what_it_covers() {
+    let wide = "\u{65e5}\u{672c}\u{8a9e} ab";
+    let (mut app, _terminal, body) = prompt_fixture(wide);
+    app.mouse_down(body.y, body.x + 3);
+    app.mouse_drag(body.y, body.x + 4);
+    assert_eq!(
+        app.input.selected_text().as_deref(),
+        Some("\u{672c}\u{8a9e}")
+    );
+
+    let width = usize::from(body.width);
+    let long: String = ('a'..='z').cycle().take(width + 10).collect();
+    let (mut app, _terminal, body) = prompt_fixture(&long);
+    app.mouse_down(body.y, body.x + body.width - 1);
+    app.mouse_drag(body.y + 1, body.x + 1);
+    assert_eq!(
+        app.input.selected_text().as_deref(),
+        Some(&long[width - 1..width + 2])
+    );
+}
+
+#[test]
+fn a_drag_over_a_collapsed_paste_takes_all_of_it() {
+    let (mut app, _terminal, body) = prompt_fixture("see ");
+    let pasted = "line\n".repeat(40);
+    app.input.paste(&pasted);
+    app.mouse_down(body.y, body.x);
+    app.mouse_drag(body.y, body.x + 6);
+    app.mouse_up(body.y);
+    assert_eq!(app.input.selected_text(), Some(format!("see {pasted}")));
+    app.dispatch_key(code(KeyCode::Delete));
+    assert_eq!(app.input.text(), "");
+    assert_eq!(app.input.collapsed_paste_count(), 0);
+}
+
+#[test]
+fn a_drag_in_vim_normal_mode_selects_for_its_operators() {
+    let (mut app, _terminal, body) = prompt_fixture("one two");
+    app.input.force_normal();
+    app.mouse_down(body.y, body.x + 4);
+    app.mouse_drag(body.y, body.x + 20);
+    app.mouse_up(body.y);
+    assert_eq!(app.input.mode(), Mode::Visual);
+    app.dispatch_key(code(KeyCode::Char('d')));
+    assert_eq!(app.input.text(), "one ");
+    assert_eq!(app.input.mode(), Mode::Normal);
+}

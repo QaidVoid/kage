@@ -101,8 +101,13 @@ impl App {
         })
     }
 
-    /// What the keys do while a message is selected.
+    /// What the keys do while a message, or text of the prompt outside
+    /// Visual mode, is selected.
     fn selection_hint(&self) -> Option<String> {
+        if self.input.mode() != Mode::Visual && self.input.selected_range().is_some() {
+            let parts = ["type to replace", "backspace to delete", "esc to go back"];
+            return Some(parts.join(HINT_SEP));
+        }
         let buffer = lock(&self.buffer);
         buffer.focus()?;
         let mut parts = vec!["up/down to move"];

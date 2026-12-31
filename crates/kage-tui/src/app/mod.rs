@@ -939,6 +939,11 @@ pub struct App {
     /// while a dragged release copies the highlighted selection
     /// straight to the clipboard (same path as `y`).
     mouse_drag_anchor: Option<(Option<usize>, bool)>,
+    /// Where the input box was painted, empty while it is hidden.
+    input_area: ratatui::layout::Rect,
+    /// The character of the prompt a held left button went down on, and
+    /// whether the pointer moved since.
+    input_press: Option<((usize, usize), bool)>,
     /// Active screen selection in `(virtual_row, col)` coordinates,
     /// where `virtual_row` is the index of the row across the whole
     /// rendered buffer (independent of scroll position). Painted as

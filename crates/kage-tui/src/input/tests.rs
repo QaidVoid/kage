@@ -1851,6 +1851,33 @@ fn deleting_one_of_two_copied_paste_chips_keeps_the_other_body() {
 }
 
 #[test]
+fn deleting_a_chip_keeps_the_pastes_a_yank_brings_back() {
+    let killed = "K\n".repeat(11);
+    let mut state = InputState::new();
+    state.paste(&killed);
+    state.handle_key(ctrl('u'));
+    state.paste(&"L\n".repeat(11));
+    state.handle_key(key(KeyCode::Backspace));
+    state.handle_key(ctrl('y'));
+    match state.handle_key(key(KeyCode::Enter)).as_slice() {
+        [InputAction::Submit(t)] => assert_eq!(t, &killed),
+        other => panic!("expected Submit, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_image_replaces_the_visual_selection_and_ends_it() {
+    let mut state = InputState::new();
+    state.insert_text("abc");
+    state.force_normal();
+    state.select((2, 3), (0, 1));
+    state.attach_image(img("a.png"));
+    assert_eq!(state.selected_range(), None);
+    assert_eq!(state.mode(), Mode::Normal);
+    assert_eq!(state.attached().len(), 1);
+}
+
+#[test]
 fn deleting_one_of_two_copied_image_chips_keeps_the_image() {
     let mut state = InputState::new();
     state.attach_image(img("a.png"));

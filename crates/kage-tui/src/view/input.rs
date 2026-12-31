@@ -166,6 +166,48 @@ fn list_height(count: usize, max: usize) -> u16 {
     u16::try_from(rows).unwrap_or(u16::MAX)
 }
 
+/// The text of the input box `area`: what its rules, the glyph and the
+/// right edge leave.
+pub(crate) fn input_body_area(area: Rect) -> Rect {
+    Rect::new(
+        area.x.saturating_add(INPUT_GLYPH_WIDTH.min(area.width)),
+        area.y + 1,
+        input_body_width(area.width),
+        area.height
+            .saturating_sub(crate::layout::INPUT_CHROME_LINES),
+    )
+}
+
+/// Byte range of the character of the prompt under the screen cell at
+/// `row` and `col`, empty past the end of a row. A cell above or below
+/// `body_area` stands for the row that scrolls in next.
+pub(crate) fn input_cell(
+    input: &InputState,
+    body_area: Rect,
+    row: u16,
+    col: u16,
+) -> (usize, usize) {
+    let text = input.text();
+    let rows = wrap_input_rows(text, body_area.width);
+    let top = usize::from(super::input_scroll_offset(input, body_area));
+    let at = if row < body_area.y {
+        top.saturating_sub(1)
+    } else {
+        top + usize::from((row - body_area.y).min(body_area.height))
+    };
+    let Some(&(start, end)) = rows.get(at.min(rows.len().saturating_sub(1))) else {
+        return (0, 0);
+    };
+    let mut right = usize::from(body_area.x);
+    for (offset, grapheme) in text[start..end].grapheme_indices(true) {
+        right += grapheme.width();
+        if usize::from(col) < right {
+            return (start + offset, start + offset + grapheme.len());
+        }
+    }
+    (end, end)
+}
+
 pub(super) fn render_input(
     frame: &mut Frame,
     regions: Regions,
@@ -191,12 +233,7 @@ pub(super) fn render_input(
     let mode = input.mode();
     let shell = input.shell_armed();
     let pane_focused = input.focused_pane() == Pane::Input;
-    let body_area = Rect::new(
-        area.x.saturating_add(INPUT_GLYPH_WIDTH.min(area.width)),
-        area.y + 1,
-        input_body_width(area.width),
-        area.height - crate::layout::INPUT_CHROME_LINES,
-    );
+    let body_area = input_body_area(area);
     let scroll_off = input_scroll_offset(input, body_area);
     paint_box(frame, area, body_area, scroll_off, input, sources);
 
@@ -236,15 +273,12 @@ pub(super) fn render_input(
             frame.render_widget(placeholder, body_area);
         }
     } else if body_area.width > 0 {
-        // Visual mode paints the selection; otherwise, when the
+        // Selected text paints first; otherwise, when the
         // cursor is parked at the tail of an `[image #N ...]` chip,
         // paint that whole chip so the user sees the block one
         // Backspace will delete as a unit.
-        let (range, highlight) = if mode == Mode::Visual {
-            (
-                input.input_visual_range(),
-                Style::default().bg(theme.selection_color),
-            )
+        let (range, highlight) = if let Some(range) = input.selected_range() {
+            (Some(range), Style::default().bg(theme.selection_color))
         } else if let Some(r) = input.armed_image_range() {
             (
                 Some(r),

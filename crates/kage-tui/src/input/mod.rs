@@ -367,6 +367,13 @@ pub struct InputState {
     /// across the input text. It tells "v in input pane" (inline
     /// selection) from "v in buffer pane" (the cell-overlay selection).
     visual_anchor: Option<usize>,
+    /// The selection made with the mouse outside vim Normal mode, as its
+    /// fixed end and the cursor at its other end. It ends as soon as the
+    /// cursor is elsewhere. See [`Self::selected_range`].
+    selection: Option<(usize, usize)>,
+    /// First row of the wrapped text on screen, as the last frame showed
+    /// it.
+    top: u16,
     /// When true the editor is non-modal (`ui.editor = "modeless"`):
     /// it never leaves an insert-like state, `Esc` interrupts the turn
     /// (idle, a second `esc` opens the rewind picker), and `PageUp` /
@@ -391,6 +398,8 @@ impl Default for InputState {
             pending_op_count: None,
             pending_replace: None,
             visual_anchor: None,
+            selection: None,
+            top: 0,
             modeless: false,
         }
     }
@@ -400,6 +409,7 @@ mod edit;
 mod keys;
 mod motion;
 mod paste;
+mod selection;
 mod state;
 mod visual;
 

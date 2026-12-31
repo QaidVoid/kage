@@ -197,15 +197,20 @@ pub(crate) fn input_visual_cursor(text: &str, cursor: usize, body_width: u16) ->
 }
 
 /// How many rows to scroll the input Paragraph so the cursor's
-/// visual row stays inside `body_area`. Wrap-aware: a long single
-/// logical line that wraps to many visual rows scrolls correctly.
+/// visual row stays inside `body_area`. It stays where the last frame
+/// had it while it can. Wrap-aware: a long single logical line that
+/// wraps to many visual rows scrolls correctly.
 pub(crate) fn input_scroll_offset(input: &InputState, body_area: ratatui::layout::Rect) -> u16 {
     if body_area.height == 0 || body_area.width == 0 {
         return 0;
     }
     let (cursor_row, _) = input_visual_cursor(input.text(), input.cursor(), body_area.width);
-    let max_visible_row = body_area.height.saturating_sub(1);
-    cursor_row.saturating_sub(max_visible_row)
+    let below = body_area.height - 1;
+    let last = input_visual_row_count(input.text(), body_area.width).saturating_sub(1);
+    input
+        .top()
+        .min(last.saturating_sub(below))
+        .clamp(cursor_row.saturating_sub(below), cursor_row)
 }
 
 /// Compute the screen position of the prompt cursor inside the input

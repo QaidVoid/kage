@@ -744,9 +744,14 @@ impl App {
             self.clear_selection();
             return;
         }
-        let n = Self::copy_to_clipboard(&text);
+        self.copy_and_tell(&text);
         self.clear_selection();
-        self.notify(format!("copied {n} characters"));
+    }
+
+    /// Copy `text` to the clipboard and say how much it was.
+    pub(crate) fn copy_and_tell(&mut self, text: &str) {
+        let n = Self::copy_to_clipboard(text);
+        self.notify(format!("Copied {n} characters"));
     }
 
     pub(crate) fn clear_selection(&mut self) {

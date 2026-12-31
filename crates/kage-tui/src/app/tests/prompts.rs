@@ -497,6 +497,21 @@ fn pending_rows_fold_past_three_and_clear_on_session_change() {
 }
 
 #[test]
+fn a_returned_prompt_with_an_image_keeps_the_selected_draft() {
+    let (mut app, _rx, _buffer) = app_with_config(&[]);
+    app.input.insert_text("draft");
+    app.input.select((0, 1), (4, 5));
+    let image = kage_core::Content::Image {
+        source: kage_core::MediaSource::Base64 {
+            data: "AAAA".into(),
+        },
+        mime: "image/png".into(),
+    };
+    app.restore_prompt_into_draft(app.focus, vec![image]);
+    assert!(app.input.text().starts_with("draft"));
+}
+
+#[test]
 fn recall_pulls_the_newest_pending_prompt_back_into_the_editor() {
     let (mut app, rx, events) = app_with_events();
     lock(app.session_usage.as_ref().unwrap()).working = true;

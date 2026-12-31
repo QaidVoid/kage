@@ -232,6 +232,7 @@ impl App {
     /// Put a prompt's text and images back into the editor, above any
     /// draft: the recall and undo paths share this.
     fn restore_prompt_into_editor(&mut self, content: Vec<Content>) {
+        self.input.drop_input_visual();
         let mut text = String::new();
         let mut pastes = Vec::new();
         for item in content {

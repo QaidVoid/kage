@@ -5,6 +5,9 @@ use super::*;
 impl InputState {
     /// Drive the state machine forward by one key.
     pub fn handle_key(&mut self, key: KeyEvent) -> Vec<InputAction> {
+        if let Some(actions) = self.handle_selected(key) {
+            return actions;
+        }
         if self.modeless {
             return self.handle_modeless(key);
         }

@@ -539,7 +539,7 @@ use input::{render_input, render_todo_box};
 // Helpers shared across the split submodules, re-routed through the
 // parent so each submodule's `use super::*` keeps resolving them.
 pub(crate) use cmdline::highlight_matches_in_lines;
-pub(crate) use input::{flash_fits, wrap_input_rows};
+pub(crate) use input::{flash_fits, input_body_area, input_cell, wrap_input_rows};
 pub(crate) use modeline::{
     input_cursor_position, input_scroll_offset, mode_border_color, mode_pill_style,
 };

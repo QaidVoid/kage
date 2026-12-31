@@ -380,7 +380,7 @@ impl App {
     /// it is mouse-driven and stays live). The inline band owns only
     /// its own rect: a click there selects a candidate, and any other
     /// mouse event inside it is consumed, except the rest of a
-    /// selection drag that started in the transcript. Otherwise scroll moves the
+    /// selection drag that started elsewhere. Otherwise scroll moves the
     /// buffer (and closes any context menu so it cannot hang in
     /// mid-air); a right press opens the context menu; a left press
     /// either feeds the open menu or starts the normal selection
@@ -389,12 +389,14 @@ impl App {
         use ratatui::crossterm::event::MouseButton;
         if self.modal_open() {
             self.mouse_drag_anchor = None;
+            self.input_press = None;
         }
         if self.context_menu.is_none() && self.modal_open() {
             return;
         }
         if self.context_menu.is_none()
             && self.mouse_drag_anchor.is_none()
+            && self.input_press.is_none()
             && self.ivy_open()
             && self.ivy_area.width > 0
             && self
@@ -439,7 +441,8 @@ impl App {
     /// the click position. Any prior selection (and its captured
     /// text) is dropped. Focus snaps to whichever block sits under
     /// the click so subsequent keyboard gestures act on it. A press on a
-    /// pinned agent row focuses that agent instead.
+    /// pinned agent row focuses that agent instead, and one on the input
+    /// box puts the cursor there.
     pub(crate) fn mouse_down(&mut self, row: u16, col: u16) {
         if let Some(&(_, session)) = self.pinned_hits.iter().find(|(r, _)| *r == row) {
             self.focus_agent(session);
@@ -447,6 +450,9 @@ impl App {
         }
         if self.pinned_summary_hit == Some(row) {
             self.open_agents();
+            return;
+        }
+        if self.press_input(row, col) {
             return;
         }
         // A press on the `new output below` mark snaps back to the
@@ -495,7 +501,15 @@ impl App {
     /// below the buffer area scrolls one line toward it and extends
     /// the selection to the row that scrolled in. At either end of the
     /// conversation it clamps to the closest visible row instead.
+    ///
+    /// A drag that started in the input box selects its text instead.
     pub(crate) fn mouse_drag(&mut self, row: u16, col: u16) {
+        if let Some((from, _)) = self.input_press {
+            let to = self.input_cell(row, col);
+            self.input.select(from, to);
+            self.input_press = Some((from, true));
+            return;
+        }
         let Some((anchor, _)) = self.screen_selection else {
             return;
         };
@@ -528,7 +542,17 @@ impl App {
     /// selection straight to the clipboard without waiting for `y`.
     /// The toggle pins the viewport, so the header stays under the
     /// pointer instead of the bottom-anchored view pushing it up.
+    ///
+    /// Text selected in the input box is copied too and stays selected,
+    /// so the next key can replace or delete it.
     pub(crate) fn mouse_up(&mut self, row: u16) {
+        if let Some((_, dragged)) = self.input_press.take() {
+            if let Some(text) = self.input.selected_text().filter(|_| dragged) {
+                self.copy_and_tell(&text);
+            }
+            self.refresh_input_completion();
+            return;
+        }
         let Some((block, dragged)) = self.mouse_drag_anchor.take() else {
             return;
         };
@@ -553,6 +577,34 @@ impl App {
             }
             buf.toggle_fold(anchor_idx);
         }
+    }
+
+    /// Take a press at `row` and `col` when it is on the input box: focus
+    /// it and put the cursor there. Returns whether it was.
+    fn press_input(&mut self, row: u16, col: u16) -> bool {
+        let on_box = self
+            .input_area
+            .contains(ratatui::layout::Position::new(col, row));
+        if !on_box || self.keyboard_modal_open() {
+            return false;
+        }
+        self.clear_selection();
+        self.mouse_drag_anchor = None;
+        self.input.set_focused_pane(Pane::Input);
+        let cell = self.input_cell(row, col);
+        self.input.click(cell.0);
+        if self.input.mode() == Mode::Insert {
+            lock(&self.buffer).set_focus(None);
+        }
+        self.input_press = Some((cell, false));
+        true
+    }
+
+    /// The character of the prompt under a screen cell. See
+    /// [`view::input_cell`].
+    fn input_cell(&self, row: u16, col: u16) -> (usize, usize) {
+        let body = view::input_body_area(self.input_area);
+        view::input_cell(&self.input, body, row, col)
     }
 
     pub(crate) fn scroll_by(&mut self, delta: i32) {

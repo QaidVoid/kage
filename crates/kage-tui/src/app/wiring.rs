@@ -76,6 +76,8 @@ impl App {
             search_match_version: 0,
             search_match_pattern: String::new(),
             mouse_drag_anchor: None,
+            input_area: ratatui::layout::Rect::default(),
+            input_press: None,
             context_menu: None,
             pending_mouse_capture: None,
             screen_selection: None,

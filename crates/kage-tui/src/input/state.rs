@@ -117,6 +117,7 @@ impl InputState {
         let id = self.content.next_image_id;
         self.content.next_image_id = self.content.next_image_id.wrapping_add(1);
         let marker = format!("[{IMAGE_MARK_SENTINEL}image #{id} {}] ", image.summary());
+        self.cut_selection();
         self.content.text.insert_str(self.content.cursor, &marker);
         self.content.cursor += marker.len();
         self.content.attached.push((id, image));
@@ -249,8 +250,9 @@ impl InputState {
     /// operator key act on the unsent draft while the conversation
     /// pane holds focus, deleting draft text the user never saw
     /// selected.
-    fn drop_input_visual(&mut self) {
+    pub(crate) fn drop_input_visual(&mut self) {
         self.visual_anchor = None;
+        self.selection = None;
         if self.mode == Mode::Visual {
             self.mode = Mode::Normal;
         }

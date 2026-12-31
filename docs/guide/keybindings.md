@@ -312,6 +312,13 @@ copies the selection to the clipboard and shows
 `Copied N characters`. A right-click opens a menu for the block under
 the pointer. `/mouse off` hands selection back to the terminal.
 
+In the input box, a click puts the cursor where you point and a drag
+selects text. Releasing the button copies it, and it stays selected:
+typing or pasting replaces it, `backspace` or `delete` removes it, and
+`esc` or moving the cursor ends the selection. A collapsed paste or an
+image is always selected as a whole. In vim Normal mode a drag starts
+Visual mode, so `d`, `c` and `y` act on the selection.
+
 ## command pathways
 
 A draft starting with `/` is a command. While you type it, a popup

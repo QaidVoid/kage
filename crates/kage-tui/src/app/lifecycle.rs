@@ -554,6 +554,7 @@ impl App {
         let color_depth = self.color_depth;
         let mut pinned_area = ratatui::layout::Rect::default();
         let mut ivy_area = ratatui::layout::Rect::default();
+        let mut input_area = ratatui::layout::Rect::default();
         terminal
             .draw(|frame| {
                 let area = frame.area();
@@ -597,6 +598,7 @@ impl App {
                         view::split_input(regions.input, pinned_rows, status.pending.len());
                     pinned_area = agents;
                     box_regions.input = input_box;
+                    input_area = input_box;
                 }
                 view::render(
                     frame,
@@ -665,6 +667,12 @@ impl App {
         self.park_draw_snapshot(buffer, buffer_version);
         self.captured_rows = captured_rows;
         self.ivy_area = ivy_area;
+        self.input_area = input_area;
+        if input_area.width > 0 {
+            let body = view::input_body_area(input_area);
+            let top = view::input_scroll_offset(&self.input, body);
+            self.input.set_top(top);
+        }
         self.pinned_hits = (pinned_area.y..pinned_area.bottom())
             .zip(view::pinned_shown_agents(&agent_rows))
             .map(|(row, agent)| (row, agent.session))
@@ -722,7 +730,7 @@ fn wait(
         let open = select_biased! {
             recv(input) -> event => {
                 return Some(event.unwrap_or_else(|_| {
-                    Err(io::Error::other("terminal input reader stopped"))
+                    Err(io::Error::other("kage stopped reading the keyboard."))
                 }));
             }
             recv(engine_arm) -> wake => wake.is_ok(),

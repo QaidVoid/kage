@@ -1,6 +1,7 @@
 //! Buffer read-side: scroll, focus, cache geometry, search, folding queries.
 
 use super::*;
+use crate::view::custom::TURN_KIND;
 
 impl Buffer {
     /// Construct an empty buffer.
@@ -86,21 +87,25 @@ impl Buffer {
         self.prepend_anchor.take()
     }
 
-    /// Currently focused foldable block index, if the user has
-    /// explicitly selected one. Renderers that highlight a focused
-    /// block should fall back to [`Self::effective_focus`] for
-    /// "no selection but show something".
+    /// The block the user selected, if any.
     #[must_use]
     pub fn focus(&self) -> Option<usize> {
         self.focus
     }
 
-    /// Effective focus: the explicit user selection if any, otherwise
-    /// the index of the last selectable block in the buffer. `None`
-    /// when there are no selectable blocks at all.
+    /// The block a gesture on one message acts on: the selected one,
+    /// else the last one on screen, else the last one there is.
     #[must_use]
     pub fn effective_focus(&self) -> Option<usize> {
-        self.focus.or_else(|| self.last_selectable_index())
+        self.focus
+            .or_else(|| self.last_on_screen(|i| self.is_selectable(i)))
+            .or_else(|| self.last_selectable_index())
+    }
+
+    /// The last block of the most recent frame that `wanted` takes.
+    fn last_on_screen(&self, wanted: impl Fn(usize) -> bool) -> Option<usize> {
+        let drawn = self.last_block_screen_rows.iter().rev();
+        drawn.map(|(idx, ..)| *idx).find(|idx| wanted(*idx))
     }
 
     /// What focus value the renderer painted last frame. The renderer
@@ -759,12 +764,18 @@ impl Buffer {
             .find(|i| self.is_selectable(*i) && self.block_contains(*i, needle))
     }
 
-    /// Replace the explicit focus. `None` clears it (renderer falls
-    /// back to the last selectable block). Out-of-range indices are
-    /// silently dropped.
+    /// Select block `idx`, or nothing with `None` or an index out of
+    /// range. A selection stops the view from following new output, so
+    /// the selected block stays where it is.
     pub fn set_focus(&mut self, idx: Option<usize>) {
         let new = idx.filter(|i| self.blocks.get(*i).is_some());
         if self.focus != new {
+            if self.focus.is_none() {
+                self.focus_followed = self.is_following();
+                if self.focus_followed {
+                    self.set_scroll(self.last_virtual_top);
+                }
+            }
             self.focus = new;
             self.bump_version();
         }
@@ -778,92 +789,105 @@ impl Buffer {
         self.last_user_focus = self.focus;
     }
 
-    /// The block a fold gesture acts on: the explicit focus, else the
-    /// last foldable block, so the first fold works while the reply
-    /// that ends the conversation (which cannot fold) is last.
+    /// End the selection and go back to the newest row if the view was
+    /// there when it began. Returns whether there was a selection.
+    pub fn leave_focus(&mut self) -> bool {
+        if self.focus.is_none() {
+            return false;
+        }
+        self.set_focus(None);
+        if self.focus_followed {
+            self.follow();
+        }
+        true
+    }
+
+    /// Scroll as [`Self::set_scroll`] does, and end the selection when
+    /// that takes the selected block off the screen.
+    pub(crate) fn scroll_to(&mut self, top: usize) {
+        self.set_scroll(top);
+        let bottom = top.saturating_add(usize::from(self.last_area_height));
+        if let Some((start, end)) = self.focus_rows()
+            && (end <= top || start >= bottom)
+        {
+            self.set_focus(None);
+        }
+    }
+
+    /// The virtual rows the selected block took in the last frame.
+    fn focus_rows(&mut self) -> Option<(usize, usize)> {
+        let focus = self.focus?;
+        let shown = self.tool_topology().display_idx(focus);
+        self.block_virtual_rows(shown)
+    }
+
+    /// The block a fold gesture acts on: the selected one, else the last
+    /// one on screen that opens, else the last one there is.
     #[must_use]
     pub fn fold_target(&self) -> Option<usize> {
-        self.focus.or_else(|| {
-            (0..self.blocks.len())
-                .rev()
-                .find(|&i| self.is_selectable(i) && self.blocks[i].is_foldable())
-        })
+        self.focus
+            .or_else(|| self.last_on_screen(|i| self.is_openable(i)))
+            .or_else(|| self.openable_before(self.blocks.len()))
     }
 
-    /// Move focus to the previous (older) foldable block, skipping
-    /// non-foldable kinds (User/Assistant). Returns `true` if focus
-    /// changed.
+    /// Whether the selected block is folded, or `None` when nothing is
+    /// selected or it does not open.
+    #[must_use]
+    pub fn focus_folded(&self) -> Option<bool> {
+        match self.blocks.get(self.focus?)?.as_ref() {
+            Block::Thinking { folded, .. }
+            | Block::ToolCall { folded, .. }
+            | Block::ToolResult { folded, .. }
+            | Block::Custom { folded, .. } => Some(*folded),
+            Block::User { .. } | Block::Assistant { .. } => None,
+        }
+    }
+
+    /// Select the older block that opens, or begin with the one
+    /// [`Self::fold_target`] names. Returns whether the selection moved.
     pub fn focus_prev(&mut self) -> bool {
-        let current = self.effective_focus();
-        let Some(idx) = current else { return false };
-        match self.foldable_index_before(idx) {
-            Some(n) if Some(n) != current => {
-                self.focus = Some(n);
-                self.bump_version();
-                true
-            }
-            _ => false,
+        let next = match self.focus {
+            Some(idx) => self.openable_before(idx),
+            None => self.fold_target(),
+        };
+        if next.is_some() {
+            self.set_focus(next);
         }
+        next.is_some()
     }
 
-    /// Move focus to the next (newer) foldable block. Returns
-    /// `true` if focus changed.
+    /// Select the newer block that opens, or begin with the one
+    /// [`Self::fold_target`] names. Past the newest the selection ends.
+    /// Returns whether anything changed.
     pub fn focus_next(&mut self) -> bool {
-        let current = self.effective_focus();
-        let Some(idx) = current else { return false };
-        match self.foldable_index_after(idx) {
-            Some(n) if Some(n) != current => {
-                self.focus = Some(n);
-                self.bump_version();
-                true
-            }
-            _ => false,
+        let next = match self.focus {
+            Some(idx) => self.openable_after(idx),
+            None => self.fold_target(),
+        };
+        if next.is_none() {
+            return self.leave_focus();
         }
+        self.set_focus(next);
+        true
     }
 
-    /// Move focus to the previous selectable block, walking *every*
-    /// kind (used by visual-mode head extension). Returns `true` if
-    /// focus changed.
-    pub fn focus_prev_any(&mut self) -> bool {
-        let current = self.effective_focus();
-        let Some(idx) = current else { return false };
-        match self.selectable_index_before(idx) {
-            Some(n) if Some(n) != current => {
-                self.focus = Some(n);
-                self.bump_version();
-                true
-            }
-            _ => false,
-        }
+    /// Whether the selection keys stop on block `idx`. The line that
+    /// closes a turn opens with a click only.
+    fn is_openable(&self, idx: usize) -> bool {
+        self.is_selectable(idx)
+            && self.blocks[idx].is_foldable()
+            && !matches!(self.blocks[idx].as_ref(), Block::Custom { kind, .. } if kind == TURN_KIND)
     }
 
-    /// Move focus to the next selectable block, walking *every*
-    /// kind. Returns `true` if focus changed.
-    pub fn focus_next_any(&mut self) -> bool {
-        let current = self.effective_focus();
-        let Some(idx) = current else { return false };
-        match self.selectable_index_after(idx) {
-            Some(n) if Some(n) != current => {
-                self.focus = Some(n);
-                self.bump_version();
-                true
-            }
-            _ => false,
-        }
+    fn openable_before(&self, idx: usize) -> Option<usize> {
+        (0..idx).rev().find(|i| self.is_openable(*i))
     }
 
-    pub(crate) fn foldable_index_before(&self, idx: usize) -> Option<usize> {
-        (0..idx)
-            .rev()
-            .find(|i| self.is_selectable(*i) && self.blocks[*i].is_foldable())
+    fn openable_after(&self, idx: usize) -> Option<usize> {
+        (idx + 1..self.blocks.len()).find(|i| self.is_openable(*i))
     }
 
-    pub(crate) fn foldable_index_after(&self, idx: usize) -> Option<usize> {
-        (idx + 1..self.blocks.len())
-            .find(|i| self.is_selectable(*i) && self.blocks[*i].is_foldable())
-    }
-
-    /// Whether `idx` is something `[` / `]` should land on. Every
+    /// Whether `idx` can be selected. Every
     /// block kind is selectable except a `ToolResult` merged into its
     /// call (the renderer paints the pair as one composite, so
     /// landing on the result would look like a no-op visual) and a
@@ -908,13 +932,5 @@ impl Buffer {
         (0..self.blocks.len())
             .rev()
             .find(|i| self.is_selectable(*i))
-    }
-
-    pub(crate) fn selectable_index_before(&self, idx: usize) -> Option<usize> {
-        (0..idx).rev().find(|i| self.is_selectable(*i))
-    }
-
-    pub(crate) fn selectable_index_after(&self, idx: usize) -> Option<usize> {
-        (idx + 1..self.blocks.len()).find(|i| self.is_selectable(*i))
     }
 }

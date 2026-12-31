@@ -255,41 +255,30 @@ fn thinking_streams_separately_from_assistant() {
 }
 
 #[test]
-fn focus_prev_next_walks_only_foldable_blocks() {
+fn selecting_walks_the_blocks_that_open_and_ends_past_the_newest() {
     let mut buf = Buffer::new();
-    buf.push_user("hi"); // 0: not foldable
-    buf.push_tool_call("c1", "read", json!({"path": "a.rs"})); // 1
-    buf.push_tool_result("c1", "out", false); // 2: paired with 1, skipped
-    buf.append_assistant_delta("ok"); // 3: not foldable
+    buf.push_user("hi");
+    buf.push_tool_call("c1", "read", json!({"path": "a.rs"}));
+    buf.push_tool_result("c1", "out", false);
+    buf.append_assistant_delta("ok");
     buf.finish_streaming();
-    buf.push_tool_call("c2", "read", json!({"path": "b.rs"})); // 4
-    assert_eq!(buf.effective_focus(), Some(4));
-    // Foldable-only walk: 4 -> 1 -> stop.
+    buf.push_tool_call("c2", "read", json!({"path": "b.rs"}));
+    buf.append_assistant_delta("done");
+    buf.finish_streaming();
+    let files = "Worked for 6s \u{b7} 1 file\na.rs";
+    buf.push_custom(crate::view::custom::TURN_KIND, files, true);
+
+    assert!(buf.focus_prev());
+    assert_eq!(buf.focus(), Some(4), "it begins with the newest");
     assert!(buf.focus_prev());
     assert_eq!(buf.focus(), Some(1));
     assert!(!buf.focus_prev());
     assert!(buf.focus_next());
     assert_eq!(buf.focus(), Some(4));
-}
-
-#[test]
-fn focus_any_walks_every_block_skipping_merged_results() {
-    let mut buf = Buffer::new();
-    buf.push_user("hi"); // 0
-    buf.push_tool_call("c1", "read", json!({"path": "a.rs"})); // 1
-    buf.push_tool_result("c1", "out", false); // 2: skipped
-    buf.append_assistant_delta("ok"); // 3
-    buf.finish_streaming();
-    buf.push_tool_call("c2", "read", json!({"path": "b.rs"})); // 4
-    assert_eq!(buf.effective_focus(), Some(4));
-    // 4 -> 3 -> 1 -> 0 (2 always skipped because merged with 1).
-    assert!(buf.focus_prev_any());
-    assert_eq!(buf.focus(), Some(3));
-    assert!(buf.focus_prev_any());
-    assert_eq!(buf.focus(), Some(1));
-    assert!(buf.focus_prev_any());
-    assert_eq!(buf.focus(), Some(0));
-    assert!(!buf.focus_prev_any());
+    assert!(!buf.is_following(), "new output leaves the selection alone");
+    assert!(buf.focus_next());
+    assert_eq!(buf.focus(), None);
+    assert!(buf.is_following());
 }
 
 #[test]
@@ -1390,12 +1379,11 @@ fn focus_moves_bump_the_version() {
     buf.append_assistant_delta("a");
     buf.finish_streaming();
 
-    let moves: [fn(&mut Buffer) -> bool; 5] = [
-        Buffer::focus_prev_any,
-        Buffer::focus_next_any,
+    let moves = [
         Buffer::focus_prev,
         Buffer::focus_prev,
         Buffer::focus_next,
+        Buffer::leave_focus,
     ];
     for step in moves {
         let v = buf.version();

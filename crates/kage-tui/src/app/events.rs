@@ -259,12 +259,10 @@ impl App {
             InputAction::OpenModelPicker => self.open_model_picker(),
             InputAction::OpenIvyPicker => self.open_ivy_file_picker(),
             InputAction::FocusPrev => {
-                let mut buf = lock(&self.buffer);
-                buf.focus_prev_any();
+                lock(&self.buffer).focus_prev();
             }
             InputAction::FocusNext => {
-                let mut buf = lock(&self.buffer);
-                buf.focus_next_any();
+                lock(&self.buffer).focus_next();
             }
             InputAction::OpenSessionPicker => {
                 // Always this directory's sessions first. A directory
@@ -479,12 +477,14 @@ impl App {
         if !self.input.is_modeless() {
             self.input.set_focused_pane(Pane::Buffer);
         }
+        let on_buffer = !self.input.is_modeless() && self.input.mode() == Mode::Normal;
         let vrow = buf
             .last_virtual_top()
             .saturating_add(usize::from(row - area_y));
         self.screen_selection = Some(((vrow, col), (vrow, col)));
         let block = buf.block_at_screen_row(row);
-        if let Some(idx) = block {
+        let selects = buf.focus().is_some() || on_buffer;
+        if let Some(idx) = block.filter(|_| selects) {
             buf.focus_in_place(idx);
         }
         self.mouse_drag_anchor = Some((block, false));
@@ -567,7 +567,7 @@ impl App {
         let current = i64::try_from(anchor).unwrap_or(i64::MAX);
         let target = (current + i64::from(delta)).max(0);
         let clamped = usize::try_from(target).unwrap_or(0);
-        buf.set_scroll(clamped);
+        buf.scroll_to(clamped);
         drop(buf);
         if clamped == 0 && delta < 0 {
             self.request_older_history();
@@ -575,9 +575,7 @@ impl App {
     }
 
     pub(crate) fn set_scroll(&mut self, scroll: usize) {
-        let mut buf = lock(&self.buffer);
-        buf.set_scroll(scroll);
-        drop(buf);
+        lock(&self.buffer).scroll_to(scroll);
         if scroll == 0 {
             self.request_older_history();
         }
@@ -598,20 +596,27 @@ impl App {
 
     pub(crate) fn follow(&mut self) {
         let mut buf = lock(&self.buffer);
+        buf.set_focus(None);
         buf.follow();
     }
 
-    /// Fold or unfold the focused block. The view stays where it is, so a
-    /// block on screen opens downward from its header.
+    /// Fold or unfold the selected block, else the last one on screen
+    /// that opens. A block opens downward from its header and closes to
+    /// it. One that is off the screen is selected too, which shows it.
     pub(crate) fn toggle_last_fold(&mut self) {
         let mut buf = lock(&self.buffer);
-        if let Some(idx) = buf.fold_target() {
-            if buf.is_following() && buf.screen_top_of(idx).is_some() {
-                let top = buf.last_virtual_top();
-                buf.set_scroll(top);
+        let Some(idx) = buf.fold_target() else {
+            return;
+        };
+        if let Some((top, _)) = buf.block_virtual_rows(idx) {
+            let view = buf.last_virtual_top();
+            if buf.is_following() || top < view {
+                buf.set_scroll(top.min(view));
             }
-            buf.toggle_fold(idx);
+        } else {
+            buf.set_focus(Some(idx));
         }
+        buf.toggle_fold(idx);
     }
 
     fn turn_diff_page(&mut self, delta: isize) {

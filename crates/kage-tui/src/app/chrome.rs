@@ -101,6 +101,22 @@ impl App {
         })
     }
 
+    /// What the keys do while a message is selected.
+    fn selection_hint(&self) -> Option<String> {
+        let buffer = lock(&self.buffer);
+        buffer.focus()?;
+        let mut parts = vec!["up/down to move"];
+        parts.extend(buffer.focus_folded().map(|folded| {
+            if folded {
+                "enter to open"
+            } else {
+                "enter to close"
+            }
+        }));
+        parts.push("esc to go back");
+        Some(parts.join(HINT_SEP))
+    }
+
     /// The footer hint: the pending keys of a mapping sequence, else
     /// the keys of the open panel or overlay, else what the next keys
     /// do in the current state. Kept short so it fits at 80 columns
@@ -116,6 +132,9 @@ impl App {
             return hint;
         }
         if let Some(hint) = self.escalation_hint() {
+            return hint;
+        }
+        if let Some(hint) = self.selection_hint() {
             return hint;
         }
         let live = self.live_agents_under_main();

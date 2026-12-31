@@ -184,8 +184,9 @@ last approval. See [permissions](/guide/permissions#approving-in-the-tui).
 - `pageup` / `pagedown` scroll ten lines
 - `ctrl+up` / `ctrl+down` scroll one line
 - `ctrl+p` opens the model picker, `ctrl+s` the session picker
-- `alt+p` / `alt+n` focus the previous / next block
-- `ctrl+o` folds or unfolds the focused block
+- `ctrl+o` opens or closes the last thought or tool call on screen
+- `alt+p` selects one, `up` and `down` move, `enter` opens it and `esc`
+  goes back
 - `f3` opens the message jump picker
 - `f4` opens the file picker
 - `ctrl+f` searches the conversation

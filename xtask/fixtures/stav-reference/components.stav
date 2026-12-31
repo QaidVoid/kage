@@ -1011,7 +1011,7 @@ struct Components {
     action_ScrollToTop: Action as "action:ScrollToTop" = Action { takes_integer = false }
     ## Scroll the conversation to the bottom.
     action_ScrollToBottom: Action as "action:ScrollToBottom" = Action { takes_integer = false }
-    ## Toggle the fold of the focused block.
+    ## Open or close the selected message, else the last one on screen.
     action_ToggleFold: Action as "action:ToggleFold" = Action { takes_integer = false }
     ## Open every foldable block.
     action_UnfoldAll: Action as "action:UnfoldAll" = Action { takes_integer = false }
@@ -1051,9 +1051,9 @@ struct Components {
     }
     ## Toggle focus between the input and the conversation.
     action_CyclePane: Action as "action:CyclePane" = Action { takes_integer = false }
-    ## Focus the previous foldable block.
+    ## Select the previous message that opens.
     action_FocusPrev: Action as "action:FocusPrev" = Action { takes_integer = false }
-    ## Focus the next foldable block.
+    ## Select the next message that opens.
     action_FocusNext: Action as "action:FocusNext" = Action { takes_integer = false }
     ## Scroll the conversation by a line count (negative scrolls up).
     action_Scroll: Action as "action:Scroll" = Action { takes_integer = true }

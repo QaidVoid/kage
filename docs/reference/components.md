@@ -401,7 +401,7 @@ command:quit = Command { aliases = ["q"], args = [], subcommands = [] }
 | `action:BeginSearch` | `Action` | Open the `/` search line. |  |  |
 | `action:ScrollToTop` | `Action` | Scroll the conversation to the top. |  |  |
 | `action:ScrollToBottom` | `Action` | Scroll the conversation to the bottom. |  |  |
-| `action:ToggleFold` | `Action` | Toggle the fold of the focused block. |  |  |
+| `action:ToggleFold` | `Action` | Open or close the selected message, else the last one on screen. |  |  |
 | `action:UnfoldAll` | `Action` | Open every foldable block. |  |  |
 | `action:FoldAll` | `Action` | Close every foldable block. |  |  |
 | `action:NextDiffPage` | `Action` | Show the next page of a large diff. |  |  |
@@ -418,8 +418,8 @@ command:quit = Command { aliases = ["q"], args = [], subcommands = [] }
 | `action:TogglePlanMode` | `Action` | Turn plan mode on or off. | `mode:plan` |  |
 | `action:CyclePermissionMode` | `Action` | Move to the next permission mode. | `host:approval` |  |
 | `action:CyclePane` | `Action` | Toggle focus between the input and the conversation. |  |  |
-| `action:FocusPrev` | `Action` | Focus the previous foldable block. |  |  |
-| `action:FocusNext` | `Action` | Focus the next foldable block. |  |  |
+| `action:FocusPrev` | `Action` | Select the previous message that opens. |  |  |
+| `action:FocusNext` | `Action` | Select the next message that opens. |  |  |
 | `action:Scroll` | `Action` | Scroll the conversation by a line count (negative scrolls up). |  |  |
 | `action:OpenHelp` | `Action` | Open the keyboard reference. |  |  |
 | `action:OpenJumpPicker` | `Action` | Open the jump-to-message picker. |  |  |

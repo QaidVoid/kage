@@ -213,6 +213,7 @@ impl App {
         if self.focused_read_only() {
             return;
         }
+        lock(&self.buffer).set_focus(None);
         if let Some(path) = crate::image::path_if_image(text) {
             match crate::image::load_path(&path) {
                 Ok(att) => self.attach(att),

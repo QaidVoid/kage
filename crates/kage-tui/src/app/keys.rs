@@ -276,6 +276,9 @@ impl App {
             self.sequencer.clear();
             return None;
         }
+        if self.dispatch_selection_key(&key) {
+            return None;
+        }
         let read_only = self.focused_read_only();
         if self.focus.is_some()
             && key.code == KeyCode::Esc
@@ -293,8 +296,63 @@ impl App {
             return None;
         }
 
+        let selecting = lock(&self.buffer).focus().is_some();
+        let draft = selecting.then(|| self.input.text().to_owned());
         let routed = self.route_editor_key(key, Instant::now());
-        self.apply_routed(routed)
+        let exit = self.apply_routed(routed);
+        if draft.is_some_and(|draft| draft != self.input.text()) {
+            lock(&self.buffer).set_focus(None);
+        }
+        exit
+    }
+
+    /// The keys that act on the selected message: up and down move the
+    /// selection, enter, left and right open and close it, and esc ends
+    /// it. Returns whether `key` was one of them. Every other key goes on
+    /// to the editor, and one that changes the draft ends the selection.
+    fn dispatch_selection_key(&mut self, key: &ratatui::crossterm::event::KeyEvent) -> bool {
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+        let (selected, folded) = {
+            let buf = lock(&self.buffer);
+            (buf.focus().is_some(), buf.focus_folded())
+        };
+        if !selected
+            || self.edit_state() == EditState::Visual
+            || self.input.is_pending()
+            || self.sequence_waits()
+            || self.user_mapped(key)
+        {
+            return false;
+        }
+        match (key.code, key.modifiers) {
+            (KeyCode::Up, KeyModifiers::NONE) => {
+                lock(&self.buffer).focus_prev();
+            }
+            (KeyCode::Down, KeyModifiers::NONE) => {
+                lock(&self.buffer).focus_next();
+            }
+            (KeyCode::Esc, _) => {
+                self.search_pattern = None;
+                lock(&self.buffer).leave_focus();
+            }
+            (KeyCode::Enter, KeyModifiers::NONE) | (KeyCode::Char('o'), KeyModifiers::CONTROL)
+                if folded.is_some() =>
+            {
+                self.toggle_last_fold();
+            }
+            (KeyCode::Left, KeyModifiers::NONE) if folded.is_some() => {
+                if folded == Some(false) {
+                    self.toggle_last_fold();
+                }
+            }
+            (KeyCode::Right, KeyModifiers::NONE) if folded.is_some() => {
+                if folded == Some(true) {
+                    self.toggle_last_fold();
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// One step of the Esc and Ctrl+C escalation: interrupt the run in

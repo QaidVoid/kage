@@ -293,7 +293,7 @@ const TIPS: [&str; 8] = [
     "Press up to pull a sent prompt back out of the queue and edit it.",
     "Press ctrl+f to search the conversation, then up and down to walk the matches.",
     "Press shift+enter for a newline, or ctrl+g to edit the prompt in $EDITOR.",
-    "Press ctrl+o to fold the focused block, and alt+p or alt+n to move the focus.",
+    "Press ctrl+o to open the last tool call, or alt+p to select an earlier one.",
     "Start a prompt with ! to run a shell command. Type @ to complete a file path.",
     "Press ctrl+v to attach an image from the clipboard.",
     "/settings changes the theme, the editor style and more.",

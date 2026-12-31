@@ -484,7 +484,10 @@ pub const ACTIONS: &[ActionDef] = &[
     action("BeginSearch", "Open the `/` search line."),
     action("ScrollToTop", "Scroll the conversation to the top."),
     action("ScrollToBottom", "Scroll the conversation to the bottom."),
-    action("ToggleFold", "Toggle the fold of the focused block."),
+    action(
+        "ToggleFold",
+        "Open or close the selected message, else the last one on screen.",
+    ),
     action("UnfoldAll", "Open every foldable block."),
     action("FoldAll", "Close every foldable block."),
     action("NextDiffPage", "Show the next page of a large diff."),
@@ -504,8 +507,8 @@ pub const ACTIONS: &[ActionDef] = &[
         "CyclePane",
         "Toggle focus between the input and the conversation.",
     ),
-    action("FocusPrev", "Focus the previous foldable block."),
-    action("FocusNext", "Focus the next foldable block."),
+    action("FocusPrev", "Select the previous message that opens."),
+    action("FocusNext", "Select the next message that opens."),
     ActionDef {
         name: "Scroll",
         arg: true,

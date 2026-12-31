@@ -48,10 +48,7 @@ const MODELESS_BUILTIN: &[(&str, &str)] = &[
     ("ctrl+w / alt+backspace", "kill previous word"),
     ("ctrl+y", "yank last kill"),
     ("ctrl+/", "undo last edit"),
-    (
-        "ctrl+o",
-        "expand a collapsed paste, or fold the focused block",
-    ),
+    ("ctrl+o", "expand a collapsed paste, or open a message"),
     ("ctrl+g", "edit the prompt in $VISUAL or $EDITOR"),
     ("/name", "run a command (tab completes)"),
     ("! (empty prompt)", "run a shell command"),
@@ -94,7 +91,7 @@ const VIM_BUILTIN: &[(&str, &str)] = &[
     ),
     (
         "ctrl+o (insert)",
-        "expand a collapsed paste, or fold the focused block",
+        "expand a collapsed paste, or open a message",
     ),
     ("ctrl+g", "edit the prompt in $VISUAL or $EDITOR"),
     ("/name", "run a command (insert mode)"),

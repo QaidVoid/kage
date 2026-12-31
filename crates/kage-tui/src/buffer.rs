@@ -502,10 +502,12 @@ pub struct Buffer {
     /// it after measuring the new blocks, because their wrapped height
     /// is not known when the page is spliced in.
     prepend_anchor: Option<(usize, usize)>,
-    /// Index of the user-selected foldable block, if any. `None` means
-    /// "no explicit selection"; the renderer falls back to the last
-    /// foldable block in the buffer for fold-toggle gestures.
+    /// The block the user selected, if any. The view stays where it is
+    /// while one is, and scrolling it off the screen ends the selection.
     focus: Option<usize>,
+    /// Whether the view followed the newest row when the selection
+    /// began, so leaving it goes back there.
+    focus_followed: bool,
     /// The focus value the renderer last painted. The renderer
     /// compares this to the focus it paints each frame; when they
     /// differ, it invalidates the moved blocks' caches so emphasis

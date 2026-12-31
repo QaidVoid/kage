@@ -28,9 +28,9 @@ switch modes or panes.
 | `f2`             | Open the command palette (type to filter, `enter` runs) |
 | `f3`             | Open the message jump picker (type to filter, `enter` jumps) |
 | `f4`             | Open the file picker (type to filter, `enter` inserts the path) |
-| `alt+p` / `alt+n` | Jump to the previous / next block          |
-| `ctrl+n`         | Jump to the next block                      |
-| `ctrl+o`         | Toggle fold on the focused block            |
+| `alt+p` / `alt+n` | [Select a message](#opening-messages), then the previous / next one |
+| `ctrl+n`         | The same as `alt+n`                         |
+| `ctrl+o`         | Open or close the selected message, else the last one on screen |
 | `alt+pgdn` / `alt+pgup` | Next or previous page of a large diff |
 | `shift+tab`      | Next [permission mode](/guide/permissions)  |
 | `alt+t`          | Cycle the thinking level                    |
@@ -40,7 +40,7 @@ switch modes or panes.
 | `?`              | Open the keyboard reference (Normal mode, or an empty modeless prompt)   |
 
 `ctrl+o` also expands a collapsed bracketed paste if one is present
-in the input. When no paste is collapsed, it toggles the fold.
+in the input. When no paste is collapsed, it opens or closes a message.
 
 Terminals that do not send `shift+tab` can run `/permission` instead, or
 bind `action:CyclePermissionMode` to another key.
@@ -48,6 +48,24 @@ bind `action:CyclePermissionMode` to another key.
 The command palette lists every command and action with the key that
 runs it, those of your packages included. A command that needs an
 argument goes to the prompt for you to complete.
+
+## opening messages
+
+Thoughts, tool calls and longer messages of kage itself show their first
+line until you open them. `ctrl+o` opens or closes the last one you see.
+
+`alt+p` selects a message to act on another. While one is selected:
+
+| Key | Effect |
+| --- | --- |
+| `up` / `down` | Select the older / newer one. `down` on the newest ends the selection |
+| `enter`, `ctrl+o` | Open or close it |
+| `right` / `left` | Open / close it |
+| `esc` | End the selection and go back to where you were |
+
+The footer shows these keys. Typing ends the selection too, and so does
+scrolling the message off the screen. The view does not follow new output
+while a message is selected.
 
 ## vim modes
 
@@ -285,8 +303,9 @@ left side of the footer shows its keys, such as `enter to pick` and
 ## mouse
 
 With mouse capture on (`/mouse on`, the default), the wheel scrolls
-the conversation. A click on a block focuses it, and a click on a
-block's first row folds or unfolds it. A click on the
+the conversation. A click on a block's first row folds or unfolds it.
+While a message is selected, and in vim Normal mode, a click selects the
+block under the pointer. A click on the
 `new output below` mark, shown when output streams in while you are
 scrolled up, snaps back to the bottom. Dragging selects text, and
 dragging past the top or bottom edge scrolls. Releasing the button
@@ -361,8 +380,8 @@ Insert).
 | `j` / `k` | Scroll buffer 1 line                         |
 | `G`       | Snap to bottom and re-arm auto-follow        |
 | `gg`      | Snap to top                                  |
-| `[` / `]` | Focus previous / next block                  |
-| `zo` / `zc` | Toggle fold on focused block               |
+| `[` / `]` | Select the previous / next message that opens |
+| `zo` / `zc` | Open or close it                           |
 | `zM`      | Fold all blocks                              |
 | `zR`      | Unfold all blocks                            |
 | `n` / `N` | Jump to next / previous search match         |
@@ -613,8 +632,8 @@ These action names work after `action:`:
 | ---------- | ---------------------- | --------------------------------- |
 | navigation | `ScrollToTop`          | snap the buffer to the top        |
 | navigation | `ScrollToBottom`       | snap the buffer to the bottom     |
-| navigation | `FocusPrev`            | focus the previous block          |
-| navigation | `FocusNext`            | focus the next block              |
+| navigation | `FocusPrev`            | select the previous message       |
+| navigation | `FocusNext`            | select the next message           |
 | navigation | `CyclePane`            | cycle pane focus (input / buffer) |
 | overlays   | `OpenModelPicker`      | open the model picker             |
 | overlays   | `OpenSessionPicker`    | open the session picker           |
@@ -624,7 +643,7 @@ These action names work after `action:`:
 | overlays   | `SearchHistory`        | search your earlier prompts       |
 | overlays   | `OpenHelp`             | open the keyboard reference       |
 | overlays   | `OpenAgents`           | open the agents list           |
-| folds      | `ToggleFold`           | toggle the focused block's fold   |
+| folds      | `ToggleFold`           | open or close a message           |
 | folds      | `UnfoldAll`            | open every fold                   |
 | folds      | `FoldAll`              | close every fold                  |
 | folds      | `NextDiffPage`         | next page of a large diff         |

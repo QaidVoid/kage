@@ -141,7 +141,8 @@ pub(super) fn render_buffer(
     // pins the viewport at absolute virtual row `top`, clamped to the
     // real total (only the renderer knows wrapped row counts). A pin
     // that clamps to the bottom row re-arms follow, so scrolling down
-    // to the bottom resumes tracking new content.
+    // to the bottom resumes tracking new content. A selection keeps
+    // the pin, so new output does not push the selected block away.
     let visible_top = match buffer.scroll() {
         None => total_rows.saturating_sub(visible),
         Some(top) => {
@@ -149,7 +150,7 @@ pub(super) fn render_buffer(
             if clamped < top {
                 buffer.set_scroll(clamped);
             }
-            if clamped == max_scroll_back {
+            if clamped == max_scroll_back && explicit.is_none() {
                 buffer.follow();
                 total_rows.saturating_sub(visible)
             } else {

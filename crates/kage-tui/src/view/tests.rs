@@ -1969,7 +1969,6 @@ fn clicking_a_partly_visible_block_focuses_it_without_scrolling() {
 
     buffer.focus_in_place(0);
     snapshot_lines(&mut buffer, &input, area);
-    assert!(buffer.is_following());
     assert_eq!(buffer.last_virtual_top(), top);
 
     buffer.set_focus(Some(1));

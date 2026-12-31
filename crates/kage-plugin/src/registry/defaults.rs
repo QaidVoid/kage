@@ -212,7 +212,7 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
         lhs: "<M-p>",
         action: "FocusPrev",
         count: None,
-        desc: "focus previous block",
+        desc: "select the previous message",
         group: "conversation",
     },
     EmbeddedDefault {
@@ -220,7 +220,7 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
         lhs: "<M-n>",
         action: "FocusNext",
         count: None,
-        desc: "focus next block",
+        desc: "select the next message",
         group: "conversation",
     },
     EmbeddedDefault {
@@ -228,7 +228,7 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
         lhs: "<C-n>",
         action: "FocusNext",
         count: None,
-        desc: "focus next block",
+        desc: "select the next message",
         group: "conversation",
     },
     EmbeddedDefault {
@@ -276,7 +276,7 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
         lhs: "[",
         action: "FocusPrev",
         count: None,
-        desc: "focus previous block",
+        desc: "select the previous message",
         group: "normal mode",
     },
     EmbeddedDefault {
@@ -284,7 +284,7 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
         lhs: "]",
         action: "FocusNext",
         count: None,
-        desc: "focus next block",
+        desc: "select the next message",
         group: "normal mode",
     },
     EmbeddedDefault {
@@ -292,7 +292,7 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
         lhs: "<C-o>",
         action: "ToggleFold",
         count: None,
-        desc: "fold or unfold the focused block",
+        desc: "open or close a message",
         group: "normal mode",
     },
     EmbeddedDefault {
@@ -300,7 +300,7 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
         lhs: "zo",
         action: "ToggleFold",
         count: None,
-        desc: "fold or unfold the focused block",
+        desc: "open or close a message",
         group: "normal mode",
     },
     EmbeddedDefault {
@@ -308,7 +308,7 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
         lhs: "zc",
         action: "ToggleFold",
         count: None,
-        desc: "fold or unfold the focused block",
+        desc: "open or close a message",
         group: "normal mode",
     },
     EmbeddedDefault {

@@ -289,7 +289,6 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("grants", _)
         | ("shell", "scrub_env")
         | ("trust", "paths")
-        | ("permissions", "extra_dirs")
         | ("rule" | "agent_rule", "allow" | "deny")
         | ("agent" | "server", "args")
         | ("server", "disabled_tools")

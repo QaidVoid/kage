@@ -74,8 +74,6 @@ struct Permissions {
     read: Map<Str, PermissionAction>
     ## What happens when a page is fetched, by site such as `docs.rs`.
     hosts: Map<Str, PermissionAction>
-    ## Directories outside the working directory that file tools change without asking.
-    extra_dirs: List<Str>
 }
 
 ## The settings every tool takes.
@@ -574,7 +572,6 @@ struct Components {
         edit = {}
         read = {}
         hosts = {}
-        extra_dirs = []
     }
     ## Records sessions and saves settings.
     host_persistence: NoSettings as "host:persistence" = NoSettings {}

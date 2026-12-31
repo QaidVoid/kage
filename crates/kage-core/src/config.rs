@@ -396,7 +396,8 @@ impl Config {
     /// the user config.
     /// `plugins.disabled` is the union of the user's list and the
     /// winning layer's, so a project can disable a plugin but never
-    /// enable one the user disabled.
+    /// enable one the user disabled. What the user's `permissions` deny
+    /// stays denied, while a trusted project can allow what they ask about.
     pub fn load_layered(workdir: &Path) -> Result<Self> {
         let cfg = Self::load_layered_raw(workdir)?;
         cfg.validate()?;
@@ -420,7 +421,9 @@ impl Config {
         // would otherwise re-enable what the user turned off.
         let user_disabled: Vec<String> = user.extract_inner("plugins.disabled").unwrap_or_default();
         let mut figment = user;
-        if let Some(project) = crate::trust::filtered_project(workdir)? {
+        if let Some(mut project) = crate::trust::filtered_project(workdir)? {
+            let own: PermissionsConfig = figment.extract_inner("permissions").unwrap_or_default();
+            own.hold_denials(&mut project.fields);
             figment = figment.merge(Serialized::defaults(project.fields));
         }
         if env {

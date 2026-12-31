@@ -268,11 +268,6 @@ pub(super) static TYPES: &[TypeDecl] = &[
                 "Map<Str, PermissionAction>",
                 "What happens when a page is fetched, by site such as `docs.rs`.",
             ),
-            field(
-                "extra_dirs",
-                "List<Str>",
-                "Directories outside the working directory that file tools change without asking.",
-            ),
         ]),
     },
     TypeDecl {

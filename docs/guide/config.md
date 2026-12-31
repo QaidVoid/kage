@@ -235,7 +235,6 @@ permissions = {
     # the mode new sessions start in: "ask", "accept-edits", "plan",
     # "dont-ask" or "bypass". see the permissions guide.
     # mode = "accept-edits"
-    # extra_dirs = ["~/notes"]   # write and edit here without asking
     # commands."cargo test" = "allow"   # by the first words of a command
     # edit."docs" = "allow"             # change files of a folder
     # read."secrets" = "deny"           # keep kage from reading a folder

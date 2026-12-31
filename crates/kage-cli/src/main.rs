@@ -2118,7 +2118,7 @@ mod tests {
             std::fs::create_dir_all(project.join(".kage")).unwrap();
             std::fs::write(
                 project.join(".kage/kage.config.stav"),
-                "permissions.extra_dirs = [\"/srv\"]\n",
+                "permissions.edit.\"/srv\" = \"allow\"\n",
             )
             .unwrap();
             let notes = kage_tui::shared_notifications();

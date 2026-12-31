@@ -102,6 +102,13 @@ a command that a rule allows.
 A `permissions` table in a project's `.kage/kage.config.stav` applies only
 once you trust the project (see
 [project config and trust](/guide/config#project-config-and-trust)).
+Its rules then add to yours. When both have a rule with the same name, the
+project's counts, so a project can allow what you only ask about. What you
+deny stays denied in every project.
+
+This keeps your own config strict and lets one project loosen it. With
+`permissions.commands."cargo publish" = "ask"` in your config, a trusted
+project that sets it to `"allow"` runs it without asking.
 
 ## rules for commands
 
@@ -431,17 +438,6 @@ an absolute or `~` path:
   `default = "allow"` written out lets it through. An entry that leaves
   the default unset does not, and neither do `allow` patterns. Don't
   Ask, print mode and `kage mcp serve` refuse it.
-- A `write` or `edit` inside a directory listed in `extra_dirs` is
-  treated like one inside the working directory:
-
-  ```stav
-  permissions.extra_dirs = ["~/notes", "/srv/shared"]
-  ```
-
-  Entries are absolute or `~` paths, and kage refuses to start on a
-  relative one. A directory that does not exist is skipped. Tool rules
-  still apply there, and a project can only set `extra_dirs` once you
-  trust it.
 
 Files that hold secrets are refused wherever they are: `.env` and
 `.env.*` (but not `.env.example`, `.env.sample` or `.env.template`),

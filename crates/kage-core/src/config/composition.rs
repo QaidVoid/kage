@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use super::{Config, CustomProviderModel, ProvidersConfig};
 use crate::options::OptionStore;
+use crate::permissions::PermissionsConfig;
 
 mod fields;
 
@@ -121,11 +122,6 @@ pub enum Error {
         "Project: choose a rename that does not shadow a native tool or route through a media tool. Keep those mappings in user or managed settings."
     )]
     ProjectRename,
-    /// The project requests out-of-workdir permission policy.
-    #[error(
-        "Project: move nonempty permissions.extra_dirs to user or managed settings. An explicit empty project list may only remove those entries."
-    )]
-    ProjectExtraDirs,
     /// A review was answered against different inputs.
     #[error("Project inputs or trust changed. Review the current request again.")]
     Stale,
@@ -428,10 +424,17 @@ impl Layers {
         overridable: &[&str],
     ) -> Result<Resolved, Error> {
         let env = &environment.0;
+        let own: PermissionsConfig = Figment::from(Serialized::defaults(Config::default()))
+            .merge(Serialized::defaults(&self.user))
+            .merge(Serialized::defaults(&self.managed))
+            .extract_inner("permissions")
+            .unwrap_or_default();
+        let mut project = project.clone();
+        own.hold_denials(&mut project);
         let layers = [
             (Origin::User, &self.user),
             (Origin::Managed, &self.managed),
-            (Origin::Project, project),
+            (Origin::Project, &project),
             (Origin::Environment, env),
         ];
         let mut restriction: Option<&Vec<Value>> = None;

@@ -29,7 +29,6 @@ host:approval = Permissions {
     edit = {}
     read = {}
     hosts = {}
-    extra_dirs = []
 }
 ```
 
@@ -865,7 +864,6 @@ The rules that judge tool calls.
 | `edit` | `Map<Str, PermissionAction>` | What happens to a change of a file, by file or folder such as `docs`. |
 | `read` | `Map<Str, PermissionAction>` | What happens when a file is read, by file or folder such as `secrets`. |
 | `hosts` | `Map<Str, PermissionAction>` | What happens when a page is fetched, by site such as `docs.rs`. |
-| `extra_dirs` | `List<Str>` | Directories outside the working directory that file tools change without asking. |
 
 ### `ToolToggle`
 

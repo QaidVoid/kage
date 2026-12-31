@@ -139,13 +139,7 @@ fn serve_verdict(
         || permissions.allows_by_default(name);
     match action {
         PermissionAction::Allow
-            if !allowed_outside
-                && crate::permissions::writes_outside(
-                    workdir,
-                    &permissions.extra_roots(),
-                    name,
-                    input,
-                ) =>
+            if !allowed_outside && crate::permissions::writes_outside(workdir, name, input) =>
         {
             Some(format!(
                 "`{name}` outside the working directory asks and `kage mcp serve` cannot \

@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::config::config_error;
 
@@ -292,11 +293,6 @@ pub struct PermissionsConfig {
     /// Action for fetching pages, by site. See [`hosts`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub hosts: BTreeMap<String, PermissionAction>,
-    /// Directories outside the working directory that `write` and
-    /// `edit` change without asking, as absolute or `~` paths. Secret
-    /// files inside them stay refused like anywhere else.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub extra_dirs: Vec<String>,
 }
 
 impl PermissionsConfig {
@@ -306,19 +302,36 @@ impl PermissionsConfig {
         *self == Self::default()
     }
 
-    /// The [`Self::extra_dirs`] that exist, `~` expanded and resolved
-    /// through symlinks, so a write is compared against where each
-    /// directory really is. A directory that does not exist is skipped.
-    #[must_use]
-    pub fn extra_roots(&self) -> Vec<std::path::PathBuf> {
-        self.extra_dirs
-            .iter()
-            .filter_map(|dir| {
-                crate::fsutil::expand_tilde(std::path::Path::new(dir))
-                    .canonicalize()
-                    .ok()
-            })
-            .collect()
+    /// Changes `project`, the settings of a project, so that merging them
+    /// over these permissions keeps everything these deny. The project can
+    /// still allow what they only ask about.
+    pub(crate) fn hold_denials(&self, project: &mut Map<String, Value>) {
+        let Some(Value::Object(theirs)) = project.get_mut("permissions") else {
+            return;
+        };
+        for set in RuleSet::ALL {
+            if let Some(Value::Object(rules)) = theirs.get_mut(set.key()) {
+                let own = self.rules(set);
+                rules.retain(|rule, _| own.get(rule) != Some(&PermissionAction::Deny));
+            }
+        }
+        if let Some(Value::Object(servers)) = theirs.get_mut("mcp") {
+            servers.retain(|server, _| self.mcp_action(server) != Some(PermissionAction::Deny));
+        }
+        let Some(Value::Object(tools)) = theirs.get_mut("tools") else {
+            return;
+        };
+        for (tool, own) in &self.tools {
+            let Some(Value::Object(rules)) = tools.get_mut(tool) else {
+                continue;
+            };
+            if own.default == Some(PermissionAction::Deny) {
+                rules.remove("default");
+            }
+            if let Some(Value::Array(deny)) = rules.get_mut("deny") {
+                deny.extend(own.deny.iter().map(|pattern| Value::from(pattern.as_str())));
+            }
+        }
     }
 
     /// The action for the tools of MCP server `server`: the
@@ -332,21 +345,13 @@ impl PermissionsConfig {
     /// Reject structurally broken configuration so `kage` refuses to
     /// start on rules it would silently misapply: empty tool names
     /// and server names, empty or uncompilable glob patterns, `allow`
-    /// patterns for a tool that a [`RuleSet`] judges, rules that
-    /// [`RuleSet::check`] refuses, and extra directories that are not
-    /// absolute or `~` paths.
+    /// patterns for a tool that a [`RuleSet`] judges, and rules
+    /// that [`RuleSet::check`] refuses.
     ///
     /// # Errors
     ///
     /// A [`crate::error::Error`] describing the first problem found.
     pub fn validate(&self) -> Result<(), crate::error::Error> {
-        for dir in &self.extra_dirs {
-            if !crate::fsutil::expand_tilde(std::path::Path::new(dir)).is_absolute() {
-                return Err(config_error(format!(
-                    "permissions.extra_dirs entry `{dir}` must be an absolute or `~` path"
-                )));
-            }
-        }
         if self.mcp.contains_key("") {
             return Err(config_error(
                 "permissions.mcp keys must be non-empty server names".to_owned(),
@@ -700,20 +705,6 @@ mod tests {
 ",
         ))?
         .permissions)
-    }
-
-    #[test]
-    fn extra_dirs_must_be_absolute_or_home_paths() {
-        let relative: PermissionsConfig = permissions("extra_dirs = [\"notes\"]").unwrap();
-        assert!(relative.validate().is_err());
-        let absolute = std::env::temp_dir();
-        let fine: PermissionsConfig = permissions(&format!(
-            "extra_dirs = [\"~/notes\", \"{}\"]",
-            absolute.display()
-        ))
-        .unwrap();
-        assert!(fine.validate().is_ok());
-        assert!(!fine.is_default());
     }
 
     #[test]

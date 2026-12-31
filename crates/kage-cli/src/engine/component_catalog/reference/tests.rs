@@ -22,7 +22,6 @@ static FIXTURE: ActionDef = ActionDef {
 /// Settings that differ from the defaults wherever a component reads the
 /// configuration.
 const CONFIGURED: &str = r#"
-permissions.extra_dirs = ["~/notes"]
 permissions.tools.shell.default = "ask"
 permissions.tools.lookup.allow = ["git *"]
 permissions.tools.shell.deny = ["rm *", "echo \"\#{x}\" \\ *"]
@@ -331,7 +330,7 @@ fn omitted_nested_settings_take_the_host_defaults() {
 provider_openai = ProviderOverride { models = [Model { id = "m" }] }
 provider_groq = ProviderOverride {}
 provider_acp = Acp { agents = { x = AcpAgent { command = "c" } } }
-host_approval = Permissions { tools = { shell = ToolRules {} }, mcp = {}, extra_dirs = [] }
+host_approval = Permissions { tools = { shell = ToolRules {} }, mcp = {} }
 "#;
     let tables = r#"
 providers.overrides.openai.models = [{ id = "m" }]

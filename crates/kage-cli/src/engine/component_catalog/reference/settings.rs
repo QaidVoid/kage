@@ -149,7 +149,6 @@ fn permissions(config: &PermissionsConfig) -> Record {
         edit,
         read,
         hosts,
-        extra_dirs,
     } = config;
     let tools = tools
         .iter()
@@ -175,7 +174,6 @@ fn permissions(config: &PermissionsConfig) -> Record {
             ("edit", rules(edit)),
             ("read", rules(read)),
             ("hosts", rules(hosts)),
-            ("extra_dirs", texts(extra_dirs)),
         ],
     )
 }

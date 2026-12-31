@@ -589,7 +589,7 @@ impl PermissionGate {
         let rules = lock(&self.rules);
         !self.confined
             && !rules.allows_by_default(name)
-            && writes_outside(&self.workdir, &rules.extra_roots(), name, input)
+            && writes_outside(&self.workdir, name, input)
             && !matches!(
                 rules.listed_action(&self.workdir, name, input),
                 Some((PermissionAction::Allow, _))
@@ -898,16 +898,10 @@ enum Rule {
 /// Tools that write the file their `path` input names.
 const FILE_WRITERS: &[&str] = &["write", "edit"];
 
-/// Whether the call of `name` writes a file outside `workdir` and every
-/// directory of `extra`, which are canonical. A path the tool would
-/// refuse anyway, such as a relative one leaving the workdir, does not
-/// count.
-pub(crate) fn writes_outside(
-    workdir: &Path,
-    extra: &[PathBuf],
-    name: &str,
-    input: &serde_json::Value,
-) -> bool {
+/// Whether the call of `name` writes a file outside `workdir`. A path the
+/// tool would refuse anyway, such as a relative one leaving the workdir,
+/// does not count.
+pub(crate) fn writes_outside(workdir: &Path, name: &str, input: &serde_json::Value) -> bool {
     if !FILE_WRITERS.contains(&name) {
         return false;
     }
@@ -920,9 +914,8 @@ pub(crate) fn writes_outside(
     let Ok(root) = workdir.canonicalize() else {
         return false;
     };
-    kage_tools::resolve_reachable(workdir, Path::new(path)).is_ok_and(|target| {
-        !target.starts_with(&root) && !extra.iter().any(|dir| target.starts_with(dir))
-    })
+    kage_tools::resolve_reachable(workdir, Path::new(path))
+        .is_ok_and(|target| !target.starts_with(&root))
 }
 
 /// The refusal of a write tool while plan mode is on.
@@ -1380,33 +1373,6 @@ mod tests {
         assert!(
             gate.before_tool_call(&id, "edit", &mut away.clone())
                 .is_none()
-        );
-    }
-
-    #[test]
-    fn a_write_inside_an_extra_dir_runs_unasked_and_elsewhere_still_asks() {
-        let workdir = tempfile::tempdir().unwrap();
-        let extra = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let rules = PermissionsConfig {
-            extra_dirs: vec![extra.path().display().to_string()],
-            ..PermissionsConfig::default()
-        };
-        let mut gate = working_in(rules, workdir.path());
-        let id = kage_core::ToolCallId::new("call");
-        let inside = serde_json::json!({ "path": extra.path().join("notes/a.md"), "content": "x" });
-        assert!(
-            gate.before_tool_call(&id, "write", &mut inside.clone())
-                .is_none()
-        );
-        let away = serde_json::json!({ "path": elsewhere.path().join("a.md"), "content": "x" });
-        let refused = gate
-            .before_tool_call(&id, "write", &mut away.clone())
-            .unwrap();
-        assert!(
-            refused.text.contains("outside the working directory"),
-            "{}",
-            refused.text
         );
     }
 

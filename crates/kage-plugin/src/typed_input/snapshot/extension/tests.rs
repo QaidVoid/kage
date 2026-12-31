@@ -315,7 +315,7 @@ fn an_extension_cannot_set_settings_or_access_host_services() {
     let mut files = example(false);
     for source in [
         "ui = { mouse = true }\n",
-        "permissions = { extra_dirs = [] }\n",
+        "permissions = { mcp = {} }\n",
         "shell = { program = \"fake\" }\n",
     ] {
         files[1].1 = source.to_owned();

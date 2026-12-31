@@ -60,6 +60,7 @@ impl BlockWidget for ToolResultAloneBlockWidget {
             elapsed_ms: self.duration_ms,
             output: &self.output,
             diff: None,
+            diff_page: 0,
             cards: ctx.cards,
         };
         tool_row_lines(&row, width, ctx.emphasis)

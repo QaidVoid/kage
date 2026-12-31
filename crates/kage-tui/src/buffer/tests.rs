@@ -1414,6 +1414,8 @@ fn the_first_fold_acts_on_the_last_foldable_block() {
     buf.finish_streaming();
     assert_eq!(buf.effective_focus(), Some(3));
     assert_eq!(buf.fold_target(), Some(1));
+    buf.push_custom(crate::view::custom::TURN_KIND, "6s \u{b7} 1 file", false);
+    assert_eq!(buf.fold_target(), Some(1), "one line has nothing to fold");
     buf.set_focus(Some(0));
     assert_eq!(buf.fold_target(), Some(0));
 }
@@ -1616,4 +1618,34 @@ fn a_closed_turn_names_its_time_and_the_files_it_changed() {
     buf.push_user("c");
     buf.close_turn(9_000);
     assert_eq!(closing(&buf).as_deref(), Some("9s"));
+}
+
+#[test]
+fn a_large_diff_turns_pages_and_starts_over_when_folded() {
+    let mut buf = Buffer::new();
+    let new = "line\n".repeat(3000);
+    buf.push_tool_call(
+        "c1",
+        "edit",
+        json!({"path": "f", "old_str": "x", "new_str": new}),
+    );
+    buf.annotate_edits(|_| None);
+    buf.push_tool_result("c1", "edited", false);
+    buf.annotate_edits(|_| None);
+    let page = |buf: &Buffer| match buf.blocks()[0].as_ref() {
+        Block::ToolCall { diff_page, .. } => *diff_page,
+        _ => unreachable!(),
+    };
+    assert!(!buf.turn_diff_page(1), "a folded diff has no pages");
+    buf.toggle_fold(0);
+    assert!(!buf.turn_diff_page(-1));
+    assert!(buf.turn_diff_page(1));
+    assert_eq!((page(&buf), buf.effective_focus()), (1, Some(0)));
+    for _ in 0..10 {
+        buf.turn_diff_page(1);
+    }
+    assert_eq!(page(&buf), 6);
+    buf.toggle_fold(0);
+    buf.toggle_fold(0);
+    assert_eq!(page(&buf), 0);
 }

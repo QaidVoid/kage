@@ -468,6 +468,7 @@ fn apply_update(buf: &mut Buffer, update: &SessionUpdate) {
             if !is_terminal(Some(call.status)) {
                 set_status(buf, &call.tool_call_id, Some(call.status));
             }
+            buf.set_edit_result(&call.tool_call_id, call.raw_output.as_ref());
             land_result(
                 buf,
                 &call.tool_call_id,
@@ -536,6 +537,7 @@ fn apply_tool_update(buf: &mut Buffer, update: &kage_client::wire::ToolCallUpdat
             buf.set_tool_progress(&update.tool_call_id, content_text(content));
         }
     }
+    buf.set_edit_result(&update.tool_call_id, update.raw_output.as_ref());
     land_result(
         buf,
         &update.tool_call_id,

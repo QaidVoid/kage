@@ -31,6 +31,7 @@ switch modes or panes.
 | `alt+p` / `alt+n` | Jump to the previous / next block          |
 | `ctrl+n`         | Jump to the next block                      |
 | `ctrl+o`         | Toggle fold on the focused block            |
+| `alt+pgdn` / `alt+pgup` | Next or previous page of a large diff |
 | `shift+tab`      | Next [permission mode](/guide/permissions)  |
 | `alt+t`          | Cycle the thinking level                    |
 | `ctrl+v`         | Attach an image from the clipboard          |
@@ -179,6 +180,16 @@ interrupt)`.
 In an agent view, `enter` and `tab` send to that agent instead of the
 main session.
 
+## diffs
+
+An edit shows the first ten lines of its change with line numbers, the
+unchanged lines around it, and the changed words marked. `ctrl+o` opens
+the rest. A diff of more than 2,000 lines opens in pages of 500 lines,
+and `alt+pgdn` and `alt+pgup` turn them.
+
+When the terminal is at least 140 columns wide, a change with removed
+and added lines shows both versions side by side.
+
 ## approvals
 
 When a tool call needs your approval (see
@@ -196,6 +207,8 @@ arguments. Your draft is kept and comes back once no approval is left.
 | `5` / `t`             | No, and tell kage what to do instead            |
 | `up` / `down`         | Move the selection                              |
 | `enter`               | Confirm the selection. `Yes` starts selected.   |
+| `ctrl+o`              | Open the whole diff of a long edit, or close it |
+| `pgup` / `pgdn`, `home` / `end` | Move through an opened diff           |
 | `ctrl+c`              | Interrupt the run, which denies the call        |
 
 Keys pressed in the first 400 ms after a panel opens are dropped, so
@@ -569,6 +582,8 @@ These action names work after `action:`:
 | folds      | `ToggleFold`           | toggle the focused block's fold   |
 | folds      | `UnfoldAll`            | open every fold                   |
 | folds      | `FoldAll`              | close every fold                  |
+| folds      | `NextDiffPage`         | next page of a large diff         |
+| folds      | `PrevDiffPage`         | previous page of a large diff     |
 | search     | `BeginSearch`          | open the `/` search line          |
 | search     | `SearchNext`           | jump to the next match            |
 | search     | `SearchPrev`           | jump to the previous match        |

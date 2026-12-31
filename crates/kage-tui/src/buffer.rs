@@ -19,7 +19,8 @@ use crate::view::widget::CardSize;
 
 pub(crate) use ratatui::text::Line;
 
-pub(crate) use crate::view::tool_view::{EditDiff, ToolPhase};
+pub(crate) use crate::view::diff::EditDiff;
+pub(crate) use crate::view::tool_view::ToolPhase;
 
 /// One renderable region of the conversation.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +88,9 @@ pub enum Block {
         /// [`Buffer::annotate_edits`]. `None` shows the change its
         /// input describes.
         diff: Option<Arc<EditDiff>>,
+        /// The page an unfolded diff shows, when it is too large to
+        /// show at once. Folding goes back to the first.
+        diff_page: usize,
     },
     /// Output of a previously-issued tool call.
     ToolResult {
@@ -138,9 +142,7 @@ impl Block {
                 input_summary.len()
                     + input_pretty.len()
                     + progress.len()
-                    + diff
-                        .as_ref()
-                        .map_or(0, |d| d.lines.iter().map(|l| l.text.len()).sum::<usize>())
+                    + diff.as_ref().map_or(0, |diff| diff.text_bytes())
             }
             Self::ToolResult { output, .. } => output.len(),
         }
@@ -189,15 +191,14 @@ impl Block {
     }
 
     /// True if the block is collapsible (has a folded/unfolded toggle).
+    /// A message of kage's own with one line has nothing to fold.
     #[must_use]
     pub fn is_foldable(&self) -> bool {
-        matches!(
-            self,
-            Self::Thinking { .. }
-                | Self::ToolCall { .. }
-                | Self::ToolResult { .. }
-                | Self::Custom { .. }
-        )
+        match self {
+            Self::Thinking { .. } | Self::ToolCall { .. } | Self::ToolResult { .. } => true,
+            Self::Custom { kind, text, .. } => !kind.starts_with("kage:") || text.contains('\n'),
+            Self::User { .. } | Self::Assistant { .. } => false,
+        }
     }
 
     /// Toggle the fold state. No-op for non-foldable blocks. Toggling a
@@ -213,9 +214,13 @@ impl Block {
                 *folded = !*folded;
                 *pinned |= *live;
             }
-            Self::ToolCall { folded, .. }
-            | Self::ToolResult { folded, .. }
-            | Self::Custom { folded, .. } => *folded = !*folded,
+            Self::ToolCall {
+                folded, diff_page, ..
+            } => {
+                *folded = !*folded;
+                *diff_page = 0;
+            }
+            Self::ToolResult { folded, .. } | Self::Custom { folded, .. } => *folded = !*folded,
             _ => {}
         }
     }

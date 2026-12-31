@@ -10,9 +10,8 @@ use kage_core::protocol::{
 };
 use kage_core::{Content, LoopEvent, MediaSource, Role, SessionId, ToolCallId};
 
-use crate::view::tool_view::{
-    BodyLine, EditDiff, EditSide, LineKind, ToolPhase, agent_stats, describe, file_edit_diff,
-};
+use crate::view::diff::{EditDiff, EditSide};
+use crate::view::tool_view::{ToolPhase, agent_stats, describe};
 
 /// A permission request waiting for, or shown in, the approval prompt.
 #[derive(Clone, Debug)]
@@ -870,18 +869,15 @@ impl App {
         }
     }
 
-    /// Queue `approval` for the panel and show its call as waiting. An
-    /// edit whose file lacks the text to replace shows that note in
-    /// place of a diff.
+    /// Queue `approval` for the panel and show its call as waiting, with
+    /// the change an edit would make.
     fn push_approval(&mut self, approval: PendingApproval) {
         if let Some(id) = &approval.tool_call_id {
-            let missing = self
-                .edit_preview(&approval.tool, &approval.input)
-                .filter(|diff| diff.added + diff.removed == 0);
+            let preview = self.edit_preview(&approval.tool, &approval.input);
             let shared = self.buffer_of(approval.session);
             let mut buffer = lock(&shared);
             buffer.set_tool_phase(id, ToolPhase::Waiting);
-            if let Some(diff) = missing {
+            if let Some(diff) = preview {
                 buffer.set_tool_diff(id, diff);
             }
         }
@@ -970,13 +966,10 @@ impl App {
         }
         let path = input.get("path").and_then(serde_json::Value::as_str)?;
         let content = self.read_workdir_file(path)?;
+        let diff = EditDiff::from_file(input, &content, EditSide::Before);
         Some(
-            file_edit_diff(input, &content, EditSide::Before).unwrap_or_else(|| EditDiff {
-                lines: vec![BodyLine {
-                    kind: LineKind::Marker,
-                    text: format!("the text to replace is not in {path}"),
-                }],
-                ..EditDiff::default()
+            diff.unwrap_or_else(|| {
+                EditDiff::absent(format!("The text to replace is not in {path}."))
             }),
         )
     }

@@ -353,6 +353,7 @@ impl Buffer {
             progress: String::new(),
             started_at: Instant::now(),
             diff: None,
+            diff_page: 0,
         });
     }
 
@@ -455,9 +456,8 @@ impl Buffer {
         }
     }
 
-    /// Show `diff` as the change of the open call `call_id`, such as an
-    /// edit waiting for approval whose file lacks the text to replace.
-    /// No-op for an unknown id.
+    /// Show `diff` as the change of the open call `call_id`. No-op for an
+    /// unknown id.
     pub fn set_tool_diff(&mut self, call_id: &str, diff: EditDiff) {
         let before = self.tool_call_text_bytes(call_id);
         let Some(Block::ToolCall { diff: d, .. }) = self.open_tool_call_mut(call_id) else {
@@ -467,6 +467,59 @@ impl Buffer {
         self.reaccount(call_id, before);
         self.invalidate_pair_height(call_id);
         self.bump_version();
+    }
+
+    /// Show the change the result of the open `edit` call `call_id` reports
+    /// in its `structured` value. No-op for another tool or a result
+    /// without one.
+    pub fn set_edit_result(&mut self, call_id: &str, structured: Option<&serde_json::Value>) {
+        let edit = matches!(
+            self.open_tool_call(call_id),
+            Some(Block::ToolCall { name, .. }) if name == "edit"
+        );
+        if let Some(diff) = structured.filter(|_| edit).and_then(EditDiff::from_result) {
+            self.set_tool_diff(call_id, diff);
+        }
+    }
+
+    /// Show the page of a large unfolded diff that is `delta` pages from the
+    /// one on screen, in the focused block, else in the newest block that
+    /// has pages. The view moves to its top. Returns whether a page turned.
+    pub fn turn_diff_page(&mut self, delta: isize) -> bool {
+        let pages = |block: &Block| match block {
+            Block::ToolCall {
+                folded: false,
+                diff: Some(diff),
+                diff_page,
+                ..
+            } => Some((*diff_page, diff.pages())).filter(|(_, pages)| *pages > 1),
+            _ => None,
+        };
+        let has_pages = |at: &usize| {
+            self.blocks
+                .get(*at)
+                .is_some_and(|block| pages(block).is_some())
+        };
+        let newest = || (0..self.blocks.len()).rev().find(has_pages);
+        let Some(at) = self.focus.filter(has_pages).or_else(newest) else {
+            return false;
+        };
+        let Some((page, count)) = pages(&self.blocks[at]) else {
+            return false;
+        };
+        let turned = page.saturating_add_signed(delta).min(count - 1);
+        if turned == page {
+            return false;
+        }
+        if let Block::ToolCall { diff_page, .. } = Arc::make_mut(&mut self.blocks[at]) {
+            *diff_page = turned;
+        }
+        self.invalidate_height(at);
+        self.focus = Some(at);
+        self.last_user_focus = None;
+        self.bump_fold_generation();
+        self.bump_version();
+        true
     }
 
     /// Replace the progress text of the call `call_id` with the latest
@@ -564,7 +617,7 @@ impl Buffer {
     /// A call whose file does not hold its new text shows the change
     /// its input describes.
     pub fn annotate_edits(&mut self, read: impl Fn(&str) -> Option<String>) {
-        use crate::view::tool_view::{EditSide, edit_diff, file_edit_diff};
+        use crate::view::diff::EditSide;
         let mut files: HashMap<String, Option<String>> = HashMap::new();
         let mut changed = Vec::new();
         let mut added_bytes = 0usize;
@@ -589,9 +642,10 @@ impl Buffer {
                     .or_insert_with(|| read(path))
                     .as_deref()
             });
-            let lines = content.and_then(|c| file_edit_diff(input, c, EditSide::After));
-            let diff = lines.unwrap_or_else(|| edit_diff(input));
-            added_bytes += diff.lines.iter().map(|l| l.text.len()).sum::<usize>();
+            let diff = content
+                .and_then(|content| EditDiff::from_file(input, content, EditSide::After))
+                .unwrap_or_else(|| EditDiff::from_input(input));
+            added_bytes += diff.text_bytes();
             let Block::ToolCall { diff: slot, .. } = Arc::make_mut(block) else {
                 continue;
             };
@@ -725,7 +779,7 @@ impl Buffer {
                     let diff = if let Some(diff) = diff {
                         diff.as_ref()
                     } else {
-                        parsed = crate::view::tool_view::edit_diff(input);
+                        parsed = EditDiff::from_input(input);
                         &parsed
                     };
                     added += diff.added;

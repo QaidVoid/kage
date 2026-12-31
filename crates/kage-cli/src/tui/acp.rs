@@ -434,6 +434,7 @@ fn child_tool_events(
                     output: ToolOutput {
                         is_error: call.status == ToolCallStatus::Failed,
                         text,
+                        structured: call.raw_output.clone(),
                         ..ToolOutput::default()
                     },
                 },

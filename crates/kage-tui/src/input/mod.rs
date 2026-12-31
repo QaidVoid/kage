@@ -88,6 +88,10 @@ pub enum InputAction {
     UnfoldAll,
     /// Close every foldable block.
     FoldAll,
+    /// Show the next page of a large diff.
+    NextDiffPage,
+    /// Show the previous page of a large diff.
+    PrevDiffPage,
     /// Begin a `:` command. Host opens a command line.
     BeginCommand,
     /// Begin a `/` search. Host opens a search overlay.

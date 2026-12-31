@@ -178,7 +178,7 @@ has two. An entry takes `fg`, `bg`, `bold`, `italic`, `underline`,
 over the other fields. A `link` to a group that does not exist is an
 error, and a link cycle gives an empty style.
 
-Six chrome groups are not theme roles. Every theme links them to
+Eight chrome groups are not theme roles. Every theme links them to
 another group, and `groups` can replace them like any other:
 
 | Group | Default link | Colors |
@@ -187,8 +187,10 @@ another group, and `groups` can replace them like any other:
 | `KagePlan` | `KageInputBorderInsert` | the word `Plan` on the input box while [plan mode](/guide/plan-mode) is on |
 | `KageInputCommand` | `KageInputGlyph` | a command that opens the draft, such as `/model` |
 | `KageApproval` | `KageWarning` | approval panel frame, title and option keys, and the mark of a tool call waiting for approval |
-| `KageDiffAdd` | `KageSuccess` | `+` lines in edit rows and approvals |
-| `KageDiffDelete` | `KageToolErrorRule` | `-` lines in edit rows and approvals |
+| `KageDiffAdd` | `KageSuccess` | `+` lines of a diff |
+| `KageDiffDelete` | `KageToolErrorRule` | `-` lines of a diff |
+| `KageDiffAddWord` | `KageDiffAdd` | the changed words of a `+` line |
+| `KageDiffDeleteWord` | `KageDiffDelete` | the changed words of a `-` line |
 
 ```stav
 groups = {
@@ -196,6 +198,12 @@ groups = {
   KageDiffAdd = { fg = "#9ece6a" }
 }
 ```
+
+A changed line gets a background mixed from its `fg` and the theme's
+`bg`, and its changed words a stronger one. Set `bg` on a group to pick
+the background yourself. When either color is not a `#rrggbb` color,
+the whole line takes the group's `fg` instead, and changed words are
+bold and underlined.
 
 A `Kage*` name must be one of the groups in the two tables above, and
 a typo is an error. Any other name defines a group of your own, which

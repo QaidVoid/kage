@@ -408,6 +408,17 @@ impl Theme {
     }
 }
 
+/// `percent` of `color` mixed into `bg`. `None` when either is not a
+/// 24-bit color, since the terminal picks how the others look.
+pub(crate) fn tint(color: Color, bg: Color, percent: u16) -> Option<Color> {
+    match (color, bg) {
+        (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) => {
+            Some(kage::blend((r, g, b), (br, bg, bb), percent))
+        }
+        _ => None,
+    }
+}
+
 /// Perceptual luminance of a terminal color on a 0-255 scale
 /// (ITU-R BT.601 weights). Named colors use the xterm default
 /// palette; indexed colors decode the 256-color cube and grayscale

@@ -1010,6 +1010,10 @@ struct Components {
     action_UnfoldAll: Action as "action:UnfoldAll" = Action { takes_integer = false }
     ## Close every foldable block.
     action_FoldAll: Action as "action:FoldAll" = Action { takes_integer = false }
+    ## Show the next page of a large diff.
+    action_NextDiffPage: Action as "action:NextDiffPage" = Action { takes_integer = false }
+    ## Show the previous page of a large diff.
+    action_PrevDiffPage: Action as "action:PrevDiffPage" = Action { takes_integer = false }
     ## Copy the active selection to the clipboard.
     action_Yank: Action as "action:Yank" = Action { takes_integer = false }
     ## Drop the active selection.

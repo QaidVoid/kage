@@ -239,6 +239,7 @@ mod tests {
             progress: String::new(),
             started_at: Instant::now(),
             diff: None,
+            diff_page: 0,
         }
     }
 

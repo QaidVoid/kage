@@ -393,6 +393,8 @@ command:quit = Command { aliases = ["q"], args = [], subcommands = [] }
 | `action:ToggleFold` | `Action` | Toggle the fold of the focused block. |  |  |
 | `action:UnfoldAll` | `Action` | Open every foldable block. |  |  |
 | `action:FoldAll` | `Action` | Close every foldable block. |  |  |
+| `action:NextDiffPage` | `Action` | Show the next page of a large diff. |  |  |
+| `action:PrevDiffPage` | `Action` | Show the previous page of a large diff. |  |  |
 | `action:Yank` | `Action` | Copy the active selection to the clipboard. |  |  |
 | `action:ClearSelection` | `Action` | Drop the active selection. |  |  |
 | `action:OpenModelPicker` | `Action` | Open the model picker. |  |  |
@@ -429,6 +431,8 @@ action:ScrollToBottom = Action { takes_integer = false }
 action:ToggleFold = Action { takes_integer = false }
 action:UnfoldAll = Action { takes_integer = false }
 action:FoldAll = Action { takes_integer = false }
+action:NextDiffPage = Action { takes_integer = false }
+action:PrevDiffPage = Action { takes_integer = false }
 action:Yank = Action { takes_integer = false }
 action:ClearSelection = Action { takes_integer = false }
 action:OpenModelPicker = Action { takes_integer = false }

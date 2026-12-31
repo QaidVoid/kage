@@ -328,24 +328,37 @@ fn a_diff_paints_signs_and_line_numbers() {
         "TEdit|m \u{b7} 1 added \u{b7} 1 removed",
         "Tsrc/main.rs -> src/app.rs",
         "m@@ -9,3 +9,3 @@",
-        "c 9   fn run() {",
-        "r10 -     let limit = 10;",
-        "s10 +     let limit = read_limit(config,",
+        "m 9   |cfn run() {",
+        "m10 |r-     let limit = 10;",
+        "m10 |s+     let limit = read_limit(config,",
         "s     \"requests\", 250);",
-        "c11   }",
+        "m11   |c}",
     ];
     check(&diff(), 48, &narrow);
     let wide = [
         "TEdit|m \u{b7} 1 added \u{b7} 1 removed",
         "Tsrc/main.rs -> src/app.rs",
         "m@@ -9,3 +9,3 @@",
-        "c 9   fn run() {",
-        "r10 -     let limit = 10;",
-        "s10 +     let limit = read_limit(config, \"requests\", 250);",
-        "c11   }",
+        "m 9   |cfn run() {",
+        "m10 |r-     let limit = 10;",
+        "m10 |s+     let limit = read_limit(config, \"requests\", 250);",
+        "m11   |c}",
     ];
     check(&diff(), 80, &wide);
-    check(&diff(), 160, &wide);
+    let pad = |text: &str, width: usize| format!("{text:<width$}|m \u{2502} ");
+    let sides = [
+        wide[0].to_owned(),
+        wide[1].to_owned(),
+        wide[2].to_owned(),
+        format!("m 9   |c{}|m 9   |cfn run() {{", pad("fn run() {", 71)),
+        format!(
+            "m10 |r{}|m10 |s{}",
+            pad("-     let limit = 10;", 73),
+            &wide[5][6..]
+        ),
+        format!("m11   |c{}|m11   |c}}", pad("}", 71)),
+    ];
+    check(&diff(), 160, &sides.each_ref().map(String::as_str));
 }
 
 #[test]
@@ -865,6 +878,7 @@ fn padded_rows_stop_when_the_room_for_text_runs_out() {
     let mut rows = Rows {
         theme: &theme,
         width: 60,
+        split: false,
         out: Vec::new(),
         room: 200,
         cut: false,

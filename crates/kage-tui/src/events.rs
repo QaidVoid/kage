@@ -68,6 +68,7 @@ pub fn apply_loop_event(buf: &mut Buffer, event: &LoopEvent) {
             buf.set_tool_progress(&id.to_string(), update.content.clone());
         }
         LoopEvent::ToolCallEnd { id, output } => {
+            buf.set_edit_result(&id.to_string(), output.structured.as_ref());
             buf.push_tool_result(id.to_string(), output.text.clone(), output.is_error);
             for media in &output.media {
                 let label = tool_media_label(&media.mime, media.data.len() / 4 * 3);

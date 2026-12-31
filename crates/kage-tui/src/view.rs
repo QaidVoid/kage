@@ -12,6 +12,7 @@
 pub mod assistant;
 pub mod compaction;
 pub mod custom;
+pub mod diff;
 pub mod display;
 pub(crate) mod mark;
 pub mod projection_block;

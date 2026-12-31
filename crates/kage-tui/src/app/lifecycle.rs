@@ -554,7 +554,7 @@ impl App {
                     &todos,
                 );
                 if let Some((panel, _)) = approval {
-                    heights.input = panel.height(area.width).min(area.height * 3 / 5);
+                    heights.input = panel.height(area.width, area.height);
                 } else if read_only {
                     heights.input = 0;
                 }

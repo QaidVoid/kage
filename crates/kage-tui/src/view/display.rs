@@ -26,6 +26,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::diff::{DiffLook, PAGE_LINES, SPLIT_WIDTH, hunk_rows};
 use super::widget::{BlockWidget, RenderCtx};
 use super::{DECORATION_MARKER, Emphasis, GUTTER};
 use crate::image::MAX_IMAGE_BYTES;
@@ -55,8 +56,6 @@ const MIN_COLUMN: usize = 8;
 const COLUMN_GAP: &str = " \u{2502} ";
 /// What stands between two facts.
 const FACT_GAP: &str = " \u{b7} ";
-/// Fewest cells a diff needs to number its lines.
-const NUMBERED_DIFF: usize = 40;
 /// Most tree levels drawn as guides. A deeper row names its depth.
 const MAX_LEVELS: usize = 8;
 /// Why an image past a bound has no preview.
@@ -97,6 +96,7 @@ impl DisplayBlockWidget {
 
 impl BlockWidget for DisplayBlockWidget {
     fn lines(&self, width: u16, ctx: &RenderCtx<'_>) -> Vec<Line<'static>> {
+        let split = width >= SPLIT_WIDTH;
         let width = usize::from(width);
         if width == 0 {
             return Vec::new();
@@ -105,6 +105,7 @@ impl BlockWidget for DisplayBlockWidget {
         let mut rows = Rows {
             theme: ctx.theme,
             width: width - gutter,
+            split,
             out: Vec::new(),
             room: MAX_BYTES.saturating_add(self.display.text.len().saturating_mul(MAX_ESCAPE)),
             cut: false,
@@ -252,6 +253,8 @@ struct Rows<'a> {
     theme: &'a Theme,
     /// Cells a row may take. At least one.
     width: usize,
+    /// Whether a diff shows both sides next to each other.
+    split: bool,
     out: Vec<Line<'static>>,
     /// Bytes of text the rows may still take.
     room: usize,
@@ -518,54 +521,45 @@ impl Rows<'_> {
             None => path,
         };
         self.led("", "", bold, &name, bold);
+        let extension = std::path::Path::new(&file.path).extension();
+        let extension = extension.and_then(|extension| extension.to_str());
         for hunk in &file.hunks {
             if self.full() {
                 return;
             }
-            self.hunk(hunk);
+            self.hunk(hunk, extension);
         }
     }
 
-    /// A hunk under its line ranges. A removed line has its old number,
-    /// every other line its new one.
-    fn hunk(&mut self, hunk: &Hunk) {
+    /// A hunk of a file with this `extension` under its line ranges. A
+    /// removed line has its old number, every other line its new one.
+    fn hunk(&mut self, hunk: &Hunk, extension: Option<&str>) {
         let theme = self.theme;
         let muted = fg(theme.muted_fg);
         let without = |change: LineChange| {
             let kept = hunk.lines.iter().filter(|line| line.change != change);
             kept.count() as u64
         };
-        let (mut old, old_count) = (u64::from(hunk.old_start), without(LineChange::Added));
-        let (mut new, new_count) = (u64::from(hunk.new_start), without(LineChange::Removed));
+        let (old, old_count) = (u64::from(hunk.old_start), without(LineChange::Added));
+        let (new, new_count) = (u64::from(hunk.new_start), without(LineChange::Removed));
         let ranges = format!("@@ -{old},{old_count} +{new},{new_count} @@");
         self.led("", "", muted, &ranges, muted);
 
-        let last = (old + old_count).max(new + new_count).saturating_sub(1);
-        let digits = last.to_string().len();
-        let content = fg(theme.tool_result_fg);
-        let added = fg(theme.success_fg).patch(theme.group_style("KageDiffAdd"));
-        let removed = fg(theme.tool_error_rule).patch(theme.group_style("KageDiffDelete"));
-        for line in &hunk.lines {
-            if self.full() {
-                return;
+        let look = DiffLook {
+            theme,
+            width: self.width,
+            split: self.split,
+            wrap: true,
+            extension,
+        };
+        for start in (0..hunk.lines.len()).step_by(PAGE_LINES) {
+            let end = (start + PAGE_LINES).min(hunk.lines.len());
+            for line in hunk_rows(hunk, start..end, &look) {
+                if self.full() {
+                    return;
+                }
+                self.push(line.spans);
             }
-            let (mark, number, style) = match line.change {
-                LineChange::Context => (' ', new, content),
-                LineChange::Added => ('+', new, added),
-                LineChange::Removed => ('-', old, removed),
-            };
-            if line.change != LineChange::Added {
-                old += 1;
-            }
-            if line.change != LineChange::Removed {
-                new += 1;
-            }
-            let lead = if self.width < NUMBERED_DIFF {
-                format!("{mark} ")
-            } else {
-                format!("{number:>digits$} {mark} ")
-            };
-            self.led(&lead, "", style, &line.text, style);
         }
     }
 
@@ -831,7 +825,7 @@ fn guides(rows: &[TreeRow], levels: usize) -> Vec<(String, String)> {
 }
 
 /// The cells `text` takes on screen.
-fn cells(text: &str) -> usize {
+pub(super) fn cells(text: &str) -> usize {
     text.graphemes(true)
         .map(|grapheme| usize::from(grapheme.cell_width()))
         .sum()
@@ -867,13 +861,19 @@ fn lines_of(text: &str) -> impl Iterator<Item = String> {
 fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
-        match ch {
-            '\t' => out.push_str("    "),
-            ch if ch.is_control() || reorders(ch) => out.extend(ch.escape_default()),
-            ch => out.push(ch),
-        }
+        push_clean(&mut out, ch);
     }
     out
+}
+
+/// Adds `ch` to `out` as it may show in a terminal: a tab as blanks, and
+/// a character that would steer the terminal as its escape.
+pub(super) fn push_clean(out: &mut String, ch: char) {
+    match ch {
+        '\t' => out.push_str("    "),
+        ch if ch.is_control() || reorders(ch) => out.extend(ch.escape_default()),
+        ch => out.push(ch),
+    }
 }
 
 /// Whether `ch` breaks a row or changes the direction text is shown in.
@@ -898,7 +898,7 @@ fn wrap(line: String, width: usize) -> impl Iterator<Item = String> {
 }
 
 /// Where the first row of `text` ends and where the next one starts.
-fn break_row(text: &str, width: usize) -> (usize, usize) {
+pub(super) fn break_row(text: &str, width: usize) -> (usize, usize) {
     let mut used = 0;
     let mut space = None;
     let mut inked = false;

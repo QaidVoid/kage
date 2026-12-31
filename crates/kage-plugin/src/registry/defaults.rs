@@ -120,6 +120,22 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
         group: "general",
     },
     EmbeddedDefault {
+        mode: Mode::Global,
+        lhs: "<A-PageUp>",
+        action: "PrevDiffPage",
+        count: None,
+        desc: "previous page of a large diff",
+        group: "conversation",
+    },
+    EmbeddedDefault {
+        mode: Mode::Global,
+        lhs: "<A-PageDown>",
+        action: "NextDiffPage",
+        count: None,
+        desc: "next page of a large diff",
+        group: "conversation",
+    },
+    EmbeddedDefault {
         mode: Mode::Insert,
         lhs: "<PageUp>",
         action: "Scroll",

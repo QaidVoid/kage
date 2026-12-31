@@ -6,7 +6,8 @@ use std::sync::Arc;
 use ratatui::text::Line;
 use serde_json::Value;
 
-use super::tool_view::{EditDiff, ToolPhase};
+use super::diff::EditDiff;
+use super::tool_view::ToolPhase;
 use super::widget::{BlockWidget, RenderCtx};
 use super::{ToolRow, tool_row_lines};
 use crate::buffer::Block;
@@ -28,6 +29,7 @@ pub struct ToolPairBlockWidget {
     output: String,
     duration_ms: Option<u64>,
     diff: Option<Arc<EditDiff>>,
+    diff_page: usize,
 }
 
 impl ToolPairBlockWidget {
@@ -44,6 +46,7 @@ impl ToolPairBlockWidget {
             folded,
             progress,
             diff,
+            diff_page,
             ..
         } = call
         else {
@@ -73,6 +76,7 @@ impl ToolPairBlockWidget {
             },
             duration_ms: *duration_ms,
             diff: diff.clone(),
+            diff_page: *diff_page,
         })
     }
 }
@@ -87,6 +91,7 @@ impl BlockWidget for ToolPairBlockWidget {
             elapsed_ms: self.duration_ms,
             output: &self.output,
             diff: self.diff.as_deref(),
+            diff_page: self.diff_page,
             cards: ctx.cards,
         };
         tool_row_lines(&row, width, ctx.emphasis)

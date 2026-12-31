@@ -225,6 +225,7 @@ mod tests {
             progress: String::new(),
             started_at: std::time::Instant::now(),
             diff: None,
+            diff_page: 0,
         }];
         crate::view::todo::from_blocks(&blocks)
     }

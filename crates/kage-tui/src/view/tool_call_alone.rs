@@ -8,7 +8,8 @@ use std::time::Instant;
 use ratatui::text::Line;
 use serde_json::Value;
 
-use super::tool_view::{EditDiff, ToolPhase};
+use super::diff::EditDiff;
+use super::tool_view::ToolPhase;
 use super::widget::{BlockWidget, RenderCtx};
 use super::{ToolRow, tool_row_lines};
 use crate::buffer::Block;
@@ -25,6 +26,7 @@ pub struct ToolCallAloneBlockWidget {
     progress: String,
     started_at: Instant,
     diff: Option<Arc<EditDiff>>,
+    diff_page: usize,
 }
 
 impl ToolCallAloneBlockWidget {
@@ -40,6 +42,7 @@ impl ToolCallAloneBlockWidget {
                 progress,
                 started_at,
                 diff,
+                diff_page,
                 ..
             } => Some(Self {
                 name: name.clone(),
@@ -49,6 +52,7 @@ impl ToolCallAloneBlockWidget {
                 progress: progress.clone(),
                 started_at: *started_at,
                 diff: diff.clone(),
+                diff_page: *diff_page,
             }),
             _ => None,
         }
@@ -66,6 +70,7 @@ impl BlockWidget for ToolCallAloneBlockWidget {
             elapsed_ms: (self.phase == ToolPhase::Running).then_some(elapsed),
             output: &self.progress,
             diff: self.diff.as_deref(),
+            diff_page: self.diff_page,
             cards: ctx.cards,
         };
         tool_row_lines(&row, width, ctx.emphasis)

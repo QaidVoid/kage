@@ -4,11 +4,12 @@ use super::*;
 
 use serde_json::Value;
 
+use super::diff::{DiffLook, EditDiff, SPLIT_WIDTH, group_digits};
 use super::modeline::spinner_frame;
 use super::tool_view::{
-    AgentEnd, BodyLine, EditDiff, LineKind, ShellExit, ToolBody, ToolLabel, ToolPhase,
-    agent_output, arg_rows, describe, edit_diff, format_elapsed, format_seconds, group_summary,
-    plan_document, shell_output,
+    AgentEnd, BodyLine, LineKind, ShellExit, ToolBody, ToolLabel, ToolPhase, agent_output,
+    arg_rows, describe, edit_label, format_elapsed, format_seconds, group_summary, plan_document,
+    shell_output,
 };
 use super::widget::CardSize;
 
@@ -43,6 +44,8 @@ pub(crate) struct ToolRow<'a> {
     pub(crate) output: &'a str,
     /// An edit's change as whole lines of its file, when known.
     pub(crate) diff: Option<&'a EditDiff>,
+    /// The page of the diff an unfolded row shows.
+    pub(crate) diff_page: usize,
     /// How much of the body a folded row shows.
     pub(crate) cards: CardSize,
 }
@@ -68,14 +71,19 @@ pub(crate) fn tool_row_lines(
     emphasis: Emphasis,
 ) -> Vec<Line<'static>> {
     let theme = crate::theme::current();
-    let mut label = describe(row.name, row.input);
-    if let Some(diff) = row.diff {
-        label.stats = if diff.added + diff.removed == 0 {
-            String::new()
-        } else {
-            format!("(+{} -{})", diff.added, diff.removed)
-        };
-    }
+    let parsed;
+    let diff = match row.diff {
+        Some(diff) => Some(diff),
+        None if row.name == "edit" => {
+            parsed = EditDiff::from_input(row.input);
+            Some(&parsed)
+        }
+        None => None,
+    };
+    let label = diff.map_or_else(
+        || describe(row.name, row.input),
+        |diff| edit_label(row.input, diff),
+    );
     let max = text_width(width);
     let (output, exit, end) = match row.name {
         "shell" => {
@@ -113,6 +121,12 @@ pub(crate) fn tool_row_lines(
         plan_body(row.input)
     } else if row.folded && row.name == "agent" {
         folded_agent_body(row.phase, end, output)
+    } else if let Some(diff) = diff.filter(|_| match row.phase {
+        ToolPhase::Done => true,
+        ToolPhase::Failed => false,
+        _ => !row.folded,
+    }) {
+        diff_rows(row, diff, width)
     } else if row.folded {
         folded_body(row, &label, output)
     } else {
@@ -376,9 +390,6 @@ fn folded_body(row: &ToolRow<'_>, label: &ToolLabel, output: Vec<BodyLine>) -> V
             .into_iter()
             .collect(),
         (ToolPhase::Failed, _) => head(output, FOLDED_BODY_LINES, tool_error_style()),
-        (ToolPhase::Done, ToolBody::Diff) => {
-            head(diff_lines(row), FOLDED_DIFF_LINES, tool_result_style())
-        }
         (ToolPhase::Done, ToolBody::Head) => head(output, FOLDED_BODY_LINES, tool_result_style()),
         _ => Vec::new(),
     }
@@ -428,15 +439,7 @@ fn unfolded_body(
     output: Vec<BodyLine>,
 ) -> Vec<Line<'static>> {
     let mut out = Vec::new();
-    if label.body == ToolBody::Diff {
-        if row.phase != ToolPhase::Failed {
-            out.extend(head(
-                diff_lines(row),
-                UNFOLDED_MAX_LINES,
-                tool_result_style(),
-            ));
-        }
-    } else if label.verb_done == "Called" || output.is_empty() {
+    if label.verb_done == "Called" || output.is_empty() {
         let key = Style::default().fg(crate::theme::current().muted_fg);
         out.extend(arg_rows(row.input).into_iter().map(|(k, v)| {
             Line::from(vec![
@@ -449,7 +452,6 @@ fn unfolded_body(
     match (row.phase, label.body) {
         (_, ToolBody::Tail) => out.extend(tail(output, UNFOLDED_MAX_LINES)),
         (ToolPhase::Failed, _) => out.extend(head(output, UNFOLDED_MAX_LINES, tool_error_style())),
-        (_, ToolBody::Diff) => {}
         (phase, _) => match read_extension(row).filter(|_| phase == ToolPhase::Done) {
             Some(ext) => out.extend(highlighted_head(output, ext)),
             None => out.extend(head(output, UNFOLDED_MAX_LINES, tool_result_style())),
@@ -458,19 +460,50 @@ fn unfolded_body(
     out
 }
 
-/// The lines of an edit's change: from its file when known, else from
-/// its input.
-fn diff_lines(row: &ToolRow<'_>) -> Vec<BodyLine> {
-    row.diff
-        .map_or_else(|| edit_diff(row.input).lines, |diff| diff.lines.clone())
+/// The change of an edit: its first lines when folded, else the page the
+/// row is on, with the way to the lines around it.
+fn diff_rows(row: &ToolRow<'_>, diff: &EditDiff, width: u16) -> Vec<Line<'static>> {
+    let theme = crate::theme::current();
+    let look = DiffLook {
+        theme: &theme,
+        width: text_width(width),
+        split: width >= SPLIT_WIDTH,
+        wrap: !row.folded,
+        extension: extension_of(row),
+    };
+    let total = diff.len();
+    let shown = if row.folded && row.cards != CardSize::Full {
+        let change = diff.first_change();
+        change..total.min(change + 1)
+    } else if row.folded {
+        0..total.min(FOLDED_DIFF_LINES)
+    } else {
+        diff.page(row.diff_page)
+    };
+    let mut out: Vec<Line<'static>> = diff.note.iter().cloned().map(elision).collect();
+    if shown.start > 0 && !row.folded {
+        let earlier = group_digits(shown.start);
+        out.push(elision(format!("... {earlier} earlier lines, alt+pgup")));
+    }
+    let more = total - shown.end;
+    out.extend(diff.rows(shown, &look));
+    if more > 0 {
+        let key = if row.folded { "" } else { ", alt+pgdn" };
+        out.push(elision(format!("{}{key}", more_lines(more))));
+    }
+    out
 }
 
 /// The file extension of a successful `read`, whose output is syntax
 /// highlighted when unfolded.
 fn read_extension<'a>(row: &ToolRow<'a>) -> Option<&'a str> {
-    if !matches!(row.name, "read" | "view") {
-        return None;
-    }
+    matches!(row.name, "read" | "view")
+        .then(|| extension_of(row))
+        .flatten()
+}
+
+/// The file extension of the path a call names.
+fn extension_of<'a>(row: &ToolRow<'a>) -> Option<&'a str> {
     let path = row.input.get("path").and_then(Value::as_str)?;
     std::path::Path::new(path)
         .extension()
@@ -559,9 +592,6 @@ fn body_line(line: BodyLine, text: Style) -> Line<'static> {
     let group = |name| crate::theme::current().group_style(name);
     let span = match line.kind {
         LineKind::Text => Span::styled(line.text, text),
-        LineKind::Context => Span::styled(format!("  {}", line.text), group("KageMuted")),
-        LineKind::Add => Span::styled(format!("+ {}", line.text), group("KageDiffAdd")),
-        LineKind::Delete => Span::styled(format!("- {}", line.text), group("KageDiffDelete")),
         LineKind::Marker => Span::styled(line.text, group("KageMuted")),
     };
     Line::from(span)
@@ -627,6 +657,6 @@ fn more_lines(more: usize) -> String {
     if more == 1 {
         "... 1 more line".to_owned()
     } else {
-        format!("... {more} more lines")
+        format!("... {} more lines", group_digits(more))
     }
 }

@@ -11,9 +11,10 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use kage_core::agent_report::{AgentReport, unescape};
+use kage_core::diff::unified_hunks;
 use kage_core::display::{
-    Body, Details, DiffLine, Display, Exit, Facts, FileDiff, Hunk, KeyValue, LineChange, ListItem,
-    Target, Tone, TreeRow,
+    Body, Details, Display, Exit, Facts, FileDiff, KeyValue, LineChange, ListItem, Target, Tone,
+    TreeRow,
 };
 use kage_core::event::TOOL_CANCELLED_TEXT;
 use kage_core::{MAX_TOOL_RESULT_BYTES, ToolOutput};
@@ -151,7 +152,7 @@ fn write(output: &ToolOutput) -> Option<Details> {
 
 fn edit(output: &ToolOutput) -> Option<Details> {
     let made = output.structured.as_ref()?;
-    let hunks = hunks(made["diff"].as_str()?)?;
+    let hunks = unified_hunks(made["diff"].as_str()?)?;
     let lines = |change: LineChange| {
         let lines = hunks.iter().flat_map(|hunk| &hunk.lines);
         amount(lines.filter(|line| line.change == change).count())
@@ -170,67 +171,6 @@ fn edit(output: &ToolOutput) -> Option<Details> {
             }],
         },
     })
-}
-
-/// The hunks of the unified `diff` of one file. `None` when a hunk does
-/// not hold the lines its header counts.
-fn hunks(diff: &str) -> Option<Vec<Hunk>> {
-    let mut lines = diff.lines();
-    lines.next()?.strip_prefix("--- ")?;
-    lines.next()?.strip_prefix("+++ ")?;
-    let mut hunks = Vec::new();
-    while let Some(header) = lines.next() {
-        if header.starts_with('\\') {
-            continue;
-        }
-        let (ranges, _) = header.strip_prefix("@@ -")?.split_once(" @@")?;
-        let (old, new) = ranges.split_once(" +")?;
-        let (old_start, mut old_left) = range(old)?;
-        let (new_start, mut new_left) = range(new)?;
-        let mut held = Vec::new();
-        while old_left > 0 || new_left > 0 {
-            let line = lines.next()?;
-            let change = match line.chars().next()? {
-                ' ' => LineChange::Context,
-                '+' => LineChange::Added,
-                '-' => LineChange::Removed,
-                '\\' => continue,
-                _ => return None,
-            };
-            if change != LineChange::Added {
-                old_left = old_left.checked_sub(1)?;
-            }
-            if change != LineChange::Removed {
-                new_left = new_left.checked_sub(1)?;
-            }
-            held.push(DiffLine {
-                change,
-                text: line[1..].to_owned(),
-            });
-        }
-        hunks.push(Hunk {
-            old_start,
-            new_start,
-            lines: held,
-        });
-    }
-    (!hunks.is_empty()).then_some(hunks)
-}
-
-/// The first line and the line count of one side of a hunk header. An
-/// empty side names the line before it.
-fn range(side: &str) -> Option<(u32, u32)> {
-    let (start, count) = match side.split_once(',') {
-        Some((start, count)) => (start, count.parse().ok()?),
-        None => (side, 1),
-    };
-    let start: u32 = start.parse().ok()?;
-    let start = if count == 0 {
-        start.checked_add(1)?
-    } else {
-        start
-    };
-    Some((start, count))
 }
 
 /// A command that ran. A call that was refused or cancelled says nothing

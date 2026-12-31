@@ -107,6 +107,8 @@ pub fn action(name: &str, arg: Option<i64>) -> Option<InputAction> {
         "ToggleFold" => InputAction::ToggleFold,
         "UnfoldAll" => InputAction::UnfoldAll,
         "FoldAll" => InputAction::FoldAll,
+        "NextDiffPage" => InputAction::NextDiffPage,
+        "PrevDiffPage" => InputAction::PrevDiffPage,
         "Yank" => InputAction::Yank,
         "ClearSelection" => InputAction::ClearSelection,
         "OpenModelPicker" => InputAction::OpenModelPicker,

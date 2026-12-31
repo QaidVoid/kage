@@ -82,7 +82,7 @@ fn rgb(c: (u8, u8, u8)) -> Color {
 
 /// `fg` over `bg` at `percent` (0 gives `bg`, 100 gives `fg`), rounded
 /// half up like kage-theme's `util.blend`.
-fn blend(fg: (u8, u8, u8), bg: (u8, u8, u8), percent: u16) -> Color {
+pub(super) fn blend(fg: (u8, u8, u8), bg: (u8, u8, u8), percent: u16) -> Color {
     let mix = |a: u8, b: u8| {
         let v = (u16::from(a) * percent + u16::from(b) * (100 - percent) + 50) / 100;
         u8::try_from(v).unwrap_or(u8::MAX)

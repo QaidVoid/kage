@@ -235,6 +235,8 @@ impl App {
             InputAction::ToggleFold => self.toggle_last_fold(),
             InputAction::UnfoldAll => self.set_all_folds(false),
             InputAction::FoldAll => self.set_all_folds(true),
+            InputAction::NextDiffPage => self.turn_diff_page(1),
+            InputAction::PrevDiffPage => self.turn_diff_page(-1),
             InputAction::Cancel => {
                 self.trip_cancel();
             }
@@ -581,11 +583,21 @@ impl App {
         buf.follow();
     }
 
+    /// Fold or unfold the focused block. The view stays where it is, so a
+    /// block on screen opens downward from its header.
     pub(crate) fn toggle_last_fold(&mut self) {
         let mut buf = lock(&self.buffer);
         if let Some(idx) = buf.fold_target() {
+            if buf.is_following() && buf.screen_top_of(idx).is_some() {
+                let top = buf.last_virtual_top();
+                buf.set_scroll(top);
+            }
             buf.toggle_fold(idx);
         }
+    }
+
+    fn turn_diff_page(&mut self, delta: isize) {
+        lock(&self.buffer).turn_diff_page(delta);
     }
 
     pub(crate) fn set_all_folds(&mut self, folded: bool) {

@@ -38,10 +38,11 @@ use super::question::{QuestionFlow, Questions, Step};
 use crate::cmdline::{CommandLine, CommandLineEvent};
 use crate::cmdparse::EmptyResolver;
 use crate::theme::Theme;
+use crate::view::diff::{DiffLook, EditDiff, SPLIT_WIDTH, group_digits};
 use crate::view::frame::{
     NO_POINTER, PANEL_EDGES, PANEL_PAD, POINTER, Panel, UPPER_CHROME, selected_style,
 };
-use crate::view::tool_view::{self, EditDiff, LineKind};
+use crate::view::tool_view;
 
 /// How long keys are dropped after a panel opens.
 pub const TYPE_AHEAD_GUARD: Duration = Duration::from_millis(400);
@@ -53,6 +54,8 @@ const INDENT: &str = NO_POINTER;
 const INDENT_WIDTH: u16 = 2;
 const BASH_LINES: usize = 6;
 const DIFF_LINES: usize = 10;
+/// Lines the page keys move an opened diff by.
+const DIFF_STEP: usize = 10;
 const WRITE_LINES: usize = 6;
 const OPTIONS: usize = 5;
 const NO: usize = 3;
@@ -98,9 +101,10 @@ pub struct ApprovalPanel {
     /// option opens it again.
     parked: Option<CommandLine>,
     opened_at: Instant,
-    /// An edit's change as the file shows it, in place of the one its
-    /// input describes.
+    /// The change an `edit` call makes.
     diff: Option<EditDiff>,
+    /// The first line the opened diff shows. `None` shows its head only.
+    diff_top: Option<usize>,
     /// The questions of an `ask_user_question` call.
     flow: Option<QuestionFlow>,
     /// Why the questions fell back to the plain panel, when they did.
@@ -141,7 +145,8 @@ impl ApprovalPanel {
             feedback: None,
             parked: None,
             opened_at,
-            diff: None,
+            diff: (tool == "edit").then(|| EditDiff::from_input(input)),
+            diff_top: None,
             flow,
             parse_notice,
             grant: PermissionGrant::Tool,
@@ -164,10 +169,11 @@ impl ApprovalPanel {
     }
 
     /// Show `diff` as an edit's change instead of the one its input
-    /// describes, such as the lines of the file it would change.
+    /// describes, such as the lines of the file it would change. `None`
+    /// changes nothing.
     #[must_use]
     pub fn with_diff(mut self, diff: Option<EditDiff>) -> Self {
-        self.diff = diff;
+        self.diff = diff.or(self.diff);
         self
     }
 
@@ -215,10 +221,40 @@ impl ApprovalPanel {
             &[flow.hint()]
         } else if self.is_plan() {
             &["enter to answer", "esc to keep planning"]
+        } else if self.diff_top.is_some() {
+            &["enter to answer", "pgup/pgdn to scroll", "ctrl+o for less"]
+        } else if self.long_diff() {
+            &["enter to answer", "ctrl+o for the whole diff", "esc for no"]
         } else {
             &["enter to answer", "esc for no"]
         };
         parts.join(SEP)
+    }
+
+    /// Whether the diff has more lines than its head shows.
+    fn long_diff(&self) -> bool {
+        self.diff
+            .as_ref()
+            .is_some_and(|diff| diff.len() > DIFF_LINES)
+    }
+
+    /// Open, close or scroll the diff. Returns whether `key` did.
+    fn diff_key(&mut self, key: KeyEvent) -> bool {
+        if !self.long_diff() {
+            return false;
+        }
+        let last = self.diff.as_ref().map_or(0, EditDiff::len) - 1;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        self.diff_top = match (key.code, self.diff_top) {
+            (KeyCode::Char('o'), None) if ctrl => Some(0),
+            (KeyCode::Char('o'), Some(_)) if ctrl => None,
+            (KeyCode::PageUp, Some(top)) => Some(top.saturating_sub(DIFF_STEP)),
+            (KeyCode::PageDown, Some(top)) => Some((top + DIFF_STEP).min(last)),
+            (KeyCode::Home, Some(_)) => Some(0),
+            (KeyCode::End, Some(_)) => Some(last.saturating_sub(DIFF_STEP - 1)),
+            _ => return false,
+        };
+        true
     }
 
     /// Handle `key` pressed at `now`. Keys within [`TYPE_AHEAD_GUARD`]
@@ -248,7 +284,7 @@ impl ApprovalPanel {
                 CommandLineEvent::Pending | CommandLineEvent::Cancelled => ApprovalOutcome::Stay,
             };
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
+        if self.diff_key(key) || key.modifiers.contains(KeyModifiers::CONTROL) {
             return ApprovalOutcome::Stay;
         }
         if let Some(flow) = self.flow.as_mut() {
@@ -347,15 +383,23 @@ impl ApprovalPanel {
 
     /// Rows the panel wants at terminal `width`: the frame, the summary
     /// and the options or the feedback field.
+    ///
+    /// It never takes more than its share of the `rows` of the screen,
+    /// which is larger while a diff is open.
     #[must_use]
-    pub fn height(&self, width: u16) -> u16 {
+    pub fn height(&self, width: u16, rows: u16) -> u16 {
+        let share = if self.diff_top.is_some() {
+            rows * 4 / 5
+        } else {
+            rows * 3 / 5
+        };
         let theme = crate::theme::current();
         let width = width.saturating_sub(2 * PANEL_PAD);
-        let summary = self.summary(&theme, width);
+        let summary = self.summary(&theme, width, usize::from(share));
         let rows = usize::from(PANEL_EDGES)
             + summary.len()
             + self.body(&theme, width, !summary.is_empty()).len();
-        u16::try_from(rows).unwrap_or(u16::MAX)
+        u16::try_from(rows).unwrap_or(u16::MAX).min(share)
     }
 
     /// Paint the panel into `area`. `waiting` is the number of requests
@@ -372,9 +416,12 @@ impl ApprovalPanel {
         let theme = crate::theme::current();
         let color = theme.group_style("KageApproval").fg;
         let inner = panel.inner();
-        let summary = self.summary(&theme, inner.width);
-        let mut lines = self.body(&theme, inner.width, !summary.is_empty());
+        let mut lines = self.body(&theme, inner.width, true);
         let room = usize::from(inner.height).saturating_sub(lines.len());
+        let summary = self.summary(&theme, inner.width, room);
+        if summary.is_empty() {
+            lines = self.body(&theme, inner.width, false);
+        }
         lines.splice(0..0, summary.into_iter().take(room));
         lines.truncate(usize::from(inner.height));
         let field_row = u16::try_from(lines.len().saturating_sub(1)).unwrap_or(u16::MAX);
@@ -397,7 +444,8 @@ impl ApprovalPanel {
         }
     }
 
-    fn summary(&self, theme: &Theme, width: u16) -> Vec<Line<'static>> {
+    /// What the call does, in at most `room` rows for an opened diff.
+    fn summary(&self, theme: &Theme, width: u16, room: usize) -> Vec<Line<'static>> {
         if let Some(flow) = &self.flow {
             return flow.summary(theme, width);
         }
@@ -433,29 +481,7 @@ impl ApprovalPanel {
                     .collect();
                 capped(rows, BASH_LINES, muted)
             }
-            "edit" => {
-                let diff = self
-                    .diff
-                    .clone()
-                    .unwrap_or_else(|| tool_view::edit_diff(&self.input));
-                let rows = diff
-                    .lines
-                    .into_iter()
-                    .map(|l| match l.kind {
-                        LineKind::Add => {
-                            Line::styled(format!("+ {}", l.text), theme.group_style("KageDiffAdd"))
-                        }
-                        LineKind::Delete => Line::styled(
-                            format!("- {}", l.text),
-                            theme.group_style("KageDiffDelete"),
-                        ),
-                        LineKind::Context => Line::styled(format!("  {}", l.text), muted),
-                        LineKind::Marker => Line::styled(l.text, muted),
-                        LineKind::Text => plain(l.text),
-                    })
-                    .collect();
-                capped(rows, DIFF_LINES, muted)
-            }
+            "edit" => self.diff_rows(theme, width, room),
             "write" => {
                 let mut rows = vec![plain(field("path").to_owned())];
                 let content = field("content").lines().map(|l| plain(l.to_owned()));
@@ -480,6 +506,45 @@ impl ApprovalPanel {
                 line
             })
             .collect()
+    }
+
+    /// The head of the change an edit makes, or the part of it the opened
+    /// diff is scrolled to.
+    fn diff_rows(&self, theme: &Theme, width: u16, room: usize) -> Vec<Line<'static>> {
+        let Some(diff) = &self.diff else {
+            return Vec::new();
+        };
+        let muted = theme.group_style("KageMuted");
+        let path = self.input.get("path").and_then(Value::as_str);
+        let extension = path.and_then(|path| std::path::Path::new(path).extension());
+        let look = DiffLook {
+            theme,
+            width: usize::from(width.saturating_sub(INDENT_WIDTH)),
+            split: width + 2 * PANEL_PAD >= SPLIT_WIDTH,
+            wrap: self.diff_top.is_some(),
+            extension: extension.and_then(|extension| extension.to_str()),
+        };
+        let total = diff.len();
+        let Some(top) = self.diff_top else {
+            let note = diff.note.iter().cloned();
+            let mut rows: Vec<_> = note.map(|note| Line::styled(note, muted)).collect();
+            rows.extend(diff.rows(0..total.min(DIFF_LINES), &look));
+            if total > DIFF_LINES {
+                rows.push(more_line(total - DIFF_LINES, muted));
+            }
+            return rows;
+        };
+        let mut rows = diff.rows(top..(top + room).min(total), &look);
+        rows.truncate(room.saturating_sub(1));
+        rows.push(Line::styled(
+            format!(
+                "From line {} of {}",
+                group_digits(top + 1),
+                group_digits(total)
+            ),
+            muted,
+        ));
+        rows
     }
 
     fn body(&self, theme: &Theme, width: u16, gap: bool) -> Vec<Line<'static>> {
@@ -601,13 +666,18 @@ fn field_view(field: &CommandLine, width: u16) -> (String, usize) {
     (visible, before - text[..start].width())
 }
 
+/// A note for the `more` lines that are not shown.
+fn more_line(more: usize, muted: Style) -> Line<'static> {
+    let noun = if more == 1 { "line" } else { "lines" };
+    Line::styled(format!("... +{more} more {noun}"), muted)
+}
+
 /// The first `max` of `lines`, then a muted note for the rest.
 fn capped(mut lines: Vec<Line<'static>>, max: usize, muted: Style) -> Vec<Line<'static>> {
     if lines.len() > max {
         let more = lines.len() - max;
         lines.truncate(max);
-        let noun = if more == 1 { "line" } else { "lines" };
-        lines.push(Line::styled(format!("... +{more} more {noun}"), muted));
+        lines.push(more_line(more, muted));
     }
     lines
 }
@@ -669,7 +739,7 @@ mod tests {
     }
 
     fn rows(panel: &ApprovalPanel, width: u16, waiting: usize) -> Vec<String> {
-        let height = panel.height(width);
+        let height = panel.height(width, 60);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| panel.render(frame, frame.area(), waiting))
@@ -785,37 +855,43 @@ mod tests {
     }
 
     #[test]
-    fn edit_shows_diff_lines_in_the_diff_groups() {
+    fn an_edit_shows_its_removed_and_added_lines() {
         let at = Instant::now();
         let input = json!({"path": "a.rs", "old_str": "old", "new_str": "new"});
         let panel = ApprovalPanel::new("edit", &input, None, at);
-        assert!(rows(&panel, 60, 0)[0].contains("Edit a.rs?"));
-        let groups = crate::theme::groups_for("default", &[]).unwrap();
-        let theme = Theme::from_groups(&groups.into_highlights("default"));
-        let summary = panel.summary(&theme, 60);
-        let line = |idx: usize| (summary[idx].to_string(), summary[idx].style);
-        assert_eq!(
-            line(0),
-            ("  - old".to_owned(), theme.group_style("KageDiffDelete"))
-        );
-        assert_eq!(
-            line(1),
-            ("  + new".to_owned(), theme.group_style("KageDiffAdd"))
-        );
-        assert_ne!(
-            theme.group_style("KageDiffAdd"),
-            theme.group_style("KageDiffDelete")
-        );
+        let rows = rows(&panel, 60, 0);
+        assert!(rows[0].contains("Edit a.rs?"));
+        assert_eq!(&rows[1..3], ["  - old", "  + new"]);
     }
 
     #[test]
-    fn edit_diff_is_capped_at_ten_lines() {
+    fn a_long_edit_shows_ten_lines_until_it_is_opened_and_scrolled() {
         let at = Instant::now();
-        let new: Vec<String> = (0..14).map(|i| format!("n{i}")).collect();
+        let new: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
         let input = json!({"path": "a", "old_str": "x", "new_str": new.join("\n")});
-        let rows = rows(&ApprovalPanel::new("edit", &input, None, at), 60, 0);
-        assert_eq!(rows[10], "  + n8");
-        assert_eq!(rows[11], "  ... +5 more lines");
+        let mut panel = ApprovalPanel::new("edit", &input, None, at);
+        let folded = rows(&panel, 60, 0);
+        assert_eq!(folded[10], "  + n8");
+        assert_eq!(folded[11], "  ... +31 more lines");
+        assert!(panel.hint().contains("ctrl+o for the whole diff"));
+
+        let later = at + TYPE_AHEAD_GUARD;
+        let open = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        panel.handle_key_at(open, later);
+        let opened = rows(&panel, 60, 0);
+        assert!(opened.len() > folded.len());
+        assert!(opened.contains(&"  + n30".to_owned()), "{opened:#?}");
+        assert!(
+            opened.contains(&"  From line 1 of 41".to_owned()),
+            "{opened:#?}"
+        );
+
+        panel.handle_key_at(KeyEvent::from(KeyCode::PageDown), later);
+        let scrolled = rows(&panel, 60, 0);
+        assert_eq!(scrolled[1], "  + n9");
+        assert!(scrolled.contains(&"  + n39".to_owned()), "{scrolled:#?}");
+        panel.handle_key_at(open, later);
+        assert_eq!(rows(&panel, 60, 0), folded);
     }
 
     #[test]

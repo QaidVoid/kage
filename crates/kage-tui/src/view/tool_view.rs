@@ -15,6 +15,7 @@ use kage_core::event::AGENT_NO_REPLY_TEXT as NO_REPLY;
 use kage_core::protocol::{ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL};
 use serde_json::Value;
 
+use super::diff::EditDiff;
 use super::{UnicodeWidthStr, pad_to_width};
 
 /// Lifecycle of one tool call as the conversation shows it.
@@ -88,18 +89,11 @@ pub struct ToolLabel {
 pub enum LineKind {
     /// Plain output text.
     Text,
-    /// An added line of a diff.
-    Add,
-    /// A removed line of a diff.
-    Delete,
-    /// A dim marker such as `stderr` or `lines 3-5`.
+    /// A dim marker such as `stderr`.
     Marker,
-    /// An unchanged line around a diff's changes.
-    Context,
 }
 
-/// One display line of a tool body, without any `+`, `-` or indent
-/// prefix.
+/// One display line of a tool body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BodyLine {
     /// How the line is painted.
@@ -113,104 +107,6 @@ impl BodyLine {
         Self {
             kind,
             text: text.into(),
-        }
-    }
-}
-
-/// The change an `edit` call makes, read from its input.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EditDiff {
-    /// Removed and added lines in change order.
-    pub lines: Vec<BodyLine>,
-    /// Number of added lines.
-    pub added: usize,
-    /// Number of removed lines.
-    pub removed: usize,
-}
-
-/// Lines a stored [`EditDiff`] keeps. A larger change keeps this many
-/// head lines and this many tail lines with one elision marker row
-/// between, so an edit of a huge file does not pin whole-file line
-/// vectors for the life of its block. The `added`/`removed` counts
-/// stay exact.
-const EDIT_DIFF_WINDOW: usize = 2000;
-
-impl EditDiff {
-    fn windowed(mut self) -> Self {
-        let total = self.lines.len();
-        if total <= EDIT_DIFF_WINDOW {
-            return self;
-        }
-        let keep = EDIT_DIFF_WINDOW / 2;
-        let tail = self.lines.split_off(total - keep);
-        self.lines.truncate(keep);
-        let elided = total - 2 * keep;
-        self.lines.push(BodyLine::new(
-            LineKind::Marker,
-            format!("... {elided} lines elided ..."),
-        ));
-        self.lines.extend(tail);
-        self
-    }
-
-    fn push_change(&mut self, change: &Value) {
-        if let Some(range) = change.get("range") {
-            let bound = |key| range.get(key).and_then(Value::as_u64).unwrap_or(0);
-            let (start, end) = (bound("start"), bound("end"));
-            let marker = if start == end {
-                format!("line {start}")
-            } else {
-                format!("lines {start}-{end}")
-            };
-            self.lines.push(BodyLine::new(LineKind::Marker, marker));
-            if start > 0 && end >= start {
-                self.removed += usize::try_from(end - start + 1).unwrap_or(usize::MAX);
-            }
-            self.push_lines(LineKind::Add, field(change, "text"));
-        } else {
-            self.push_lines(LineKind::Delete, field(change, "old_str"));
-            self.push_lines(LineKind::Add, field(change, "new_str"));
-        }
-    }
-
-    /// Lines `old` becomes `new`: the lines both share at the start
-    /// and the end as context, the rest removed, then added.
-    fn push_line_change(&mut self, old: &str, new: &str) {
-        let old: Vec<&str> = old.lines().collect();
-        let new: Vec<&str> = new.lines().collect();
-        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-        let suffix = old[prefix..]
-            .iter()
-            .rev()
-            .zip(new[prefix..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let context = |lines: &[&str]| {
-            lines
-                .iter()
-                .map(|l| BodyLine::new(LineKind::Context, *l))
-                .collect::<Vec<_>>()
-        };
-        self.lines.extend(context(&old[..prefix]));
-        for line in &old[prefix..old.len() - suffix] {
-            self.lines.push(BodyLine::new(LineKind::Delete, *line));
-            self.removed += 1;
-        }
-        for line in &new[prefix..new.len() - suffix] {
-            self.lines.push(BodyLine::new(LineKind::Add, *line));
-            self.added += 1;
-        }
-        self.lines.extend(context(&old[old.len() - suffix..]));
-    }
-
-    fn push_lines(&mut self, kind: LineKind, text: &str) {
-        for line in text.lines() {
-            self.lines.push(BodyLine::new(kind, line));
-            if kind == LineKind::Add {
-                self.added += 1;
-            } else {
-                self.removed += 1;
-            }
         }
     }
 }
@@ -285,15 +181,7 @@ pub fn describe(name: &str, input: &Value) -> ToolLabel {
             };
             label(["Write", "Writing", "Wrote"], path(), stats)
         }
-        "edit" => {
-            let diff = edit_diff(input);
-            let stats = if diff.lines.is_empty() {
-                String::new()
-            } else {
-                format!("(+{} -{})", diff.added, diff.removed)
-            };
-            label(["Edit", "Editing", "Edited"], path(), stats).body(ToolBody::Diff)
-        }
+        "edit" => edit_label(input, &EditDiff::from_input(input)),
         "shell" => {
             let command = field(input, "command");
             label(["Run", "Running", "Ran"], one_line(command), String::new())
@@ -367,101 +255,33 @@ pub fn describe(name: &str, input: &Value) -> ToolLabel {
     described
 }
 
+/// Describe an `edit` call from its input and the change it makes, which
+/// spares reading a large change out of the input again.
+#[must_use]
+pub fn edit_label(input: &Value, diff: &EditDiff) -> ToolLabel {
+    let path = field(input, "path").to_owned();
+    let stats = if diff.added + diff.removed == 0 {
+        String::new()
+    } else {
+        format!("(+{} -{})", diff.added, diff.removed)
+    };
+    ToolLabel {
+        verb: "Edit",
+        verb_live: "Editing",
+        verb_done: "Edited",
+        full_target: path.clone(),
+        target: path,
+        stats,
+        read_only: false,
+        body: ToolBody::Diff,
+    }
+}
+
 /// Whether tool `name` only reads local state, so its calls may be
 /// grouped into an `Explored` row.
 #[must_use]
 pub fn is_read_only(name: &str) -> bool {
     matches!(name, "read" | "ls" | "find" | "grep")
-}
-
-/// The `-` and `+` lines of an `edit` call with their counts. Reads the
-/// shorthand `old_str`/`new_str` form and the `changes` list, where a
-/// line-range change shows a `lines S-E` marker and its new text.
-#[must_use]
-pub fn edit_diff(input: &Value) -> EditDiff {
-    let mut diff = EditDiff::default();
-    match input.get("changes").and_then(Value::as_array) {
-        Some(changes) => changes.iter().for_each(|c| diff.push_change(c)),
-        None => diff.push_change(input),
-    }
-    diff.windowed()
-}
-
-/// Which version of its file an `edit` call is compared against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EditSide {
-    /// The file before the edit, which holds `old_str`.
-    Before,
-    /// The file after the edit, which holds `new_str`.
-    After,
-}
-
-/// The change an `edit` call makes as whole lines of its file, where
-/// `content` is the file on `side` of the edit. A substring change
-/// widens to the lines it touches, so both sides keep their
-/// indentation, and lines they share stay as context. `None` when the
-/// text of a substring change is not in `content`.
-#[must_use]
-pub fn file_edit_diff(input: &Value, content: &str, side: EditSide) -> Option<EditDiff> {
-    let changes: Vec<&Value> = match input.get("changes").and_then(Value::as_array) {
-        Some(changes) => changes.iter().collect(),
-        None => vec![input],
-    };
-    let content = normalize_newlines(content);
-    let mut diff = EditDiff::default();
-    for change in changes {
-        if change.get("range").is_some() {
-            diff.push_change(change);
-            continue;
-        }
-        let old = normalize_newlines(field(change, "old_str"));
-        let new = normalize_newlines(field(change, "new_str"));
-        let found = match side {
-            EditSide::Before => &old,
-            EditSide::After => &new,
-        };
-        if found.is_empty() {
-            return None;
-        }
-        let replace_all = change
-            .get("replace_all")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let mut at = content.find(found.as_ref())?;
-        let mut last_span: Option<(usize, usize)> = None;
-        loop {
-            let after = at + found.len();
-            let start = content[..at].rfind('\n').map_or(0, |i| i + 1);
-            let end = if found.ends_with('\n') {
-                after
-            } else {
-                content[after..]
-                    .find('\n')
-                    .map_or(content.len(), |i| after + i)
-            };
-            if replace_all {
-                if last_span != Some((start, end)) {
-                    let line = &content[start..end];
-                    let (before_line, after_line) = match side {
-                        EditSide::Before => (line.to_owned(), line.replace(found.as_ref(), &new)),
-                        EditSide::After => (line.replace(found.as_ref(), &old), line.to_owned()),
-                    };
-                    diff.push_line_change(&before_line, &after_line);
-                    last_span = Some((start, end));
-                }
-            } else {
-                let (head, tail) = (&content[start..at], &content[after..end]);
-                diff.push_line_change(&format!("{head}{old}{tail}"), &format!("{head}{new}{tail}"));
-                break;
-            }
-            let next = after;
-            match content[next..].find(found.as_ref()) {
-                Some(offset) => at = next + offset,
-                None => break,
-            }
-        }
-    }
-    Some(diff.windowed())
 }
 
 /// Split `shell` output text into display lines and the exit status.
@@ -750,13 +570,13 @@ pub fn plan_document(input: &Value) -> &str {
     }
 }
 
-fn field<'a>(input: &'a Value, key: &str) -> &'a str {
+pub(super) fn field<'a>(input: &'a Value, key: &str) -> &'a str {
     input.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 /// Fold CRLF down to LF so an edit preview matches the edit tool,
 /// which normalizes line endings before matching.
-fn normalize_newlines(s: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn normalize_newlines(s: &str) -> std::borrow::Cow<'_, str> {
     if s.contains("\r\n") {
         std::borrow::Cow::Owned(s.replace("\r\n", "\n"))
     } else {
@@ -1039,172 +859,6 @@ mod tests {
         assert_eq!((l.verb_done, l.target.as_str()), ("Called", "custom_tool"));
         assert_eq!(l.stats, "count: 3, note: first (+1 line), tags: [\"a\"]");
         assert_eq!(describe("custom_tool", &Value::Null).stats, "");
-    }
-
-    #[test]
-    fn shorthand_edit_diff_lists_old_then_new() {
-        let diff = edit_diff(&json!({"path": "a", "old_str": "a\nb", "new_str": "c"}));
-        assert_eq!(
-            texts(&diff.lines),
-            [
-                (LineKind::Delete, "a"),
-                (LineKind::Delete, "b"),
-                (LineKind::Add, "c"),
-            ]
-        );
-        assert_eq!((diff.added, diff.removed), (1, 2));
-    }
-
-    #[test]
-    fn changes_edit_diff_covers_substring_and_range_changes() {
-        let diff = edit_diff(&json!({
-            "path": "a",
-            "changes": [
-                {"old_str": "x", "new_str": "y"},
-                {"range": {"start": 3, "end": 5}, "text": "one\ntwo\n"},
-                {"range": {"start": 9, "end": 9}, "text": ""},
-            ],
-        }));
-        assert_eq!(
-            texts(&diff.lines),
-            [
-                (LineKind::Delete, "x"),
-                (LineKind::Add, "y"),
-                (LineKind::Marker, "lines 3-5"),
-                (LineKind::Add, "one"),
-                (LineKind::Add, "two"),
-                (LineKind::Marker, "line 9"),
-            ]
-        );
-        assert_eq!((diff.added, diff.removed), (3, 5));
-    }
-
-    #[test]
-    fn file_edit_diff_widens_a_substring_to_whole_lines() {
-        let before = "fn main() {\n    let x = 1;\n    let y = 2;\n}\n";
-        let input = json!({"path": "a.rs", "old_str": "let y = 2;", "new_str": "let y = 3;\n    let z = 4;"});
-        let diff = file_edit_diff(&input, before, EditSide::Before).unwrap();
-        let expected = [
-            (LineKind::Delete, "    let y = 2;"),
-            (LineKind::Add, "    let y = 3;"),
-            (LineKind::Add, "    let z = 4;"),
-        ];
-        assert_eq!(texts(&diff.lines), expected);
-        assert_eq!((diff.added, diff.removed), (2, 1));
-
-        let after = "fn main() {\n    let x = 1;\n    let y = 3;\n    let z = 4;\n}\n";
-        let diff = file_edit_diff(&input, after, EditSide::After).unwrap();
-        assert_eq!(texts(&diff.lines), expected);
-
-        assert_eq!(file_edit_diff(&input, after, EditSide::Before), None);
-    }
-
-    #[test]
-    fn file_edit_diff_lists_every_occurrence_when_replace_all() {
-        let before = "a\nfoo\nb\nfoo\nc\n";
-        let all = json!({"path": "f", "old_str": "foo", "new_str": "bar", "replace_all": true});
-        let diff = file_edit_diff(&all, before, EditSide::Before).unwrap();
-        assert_eq!((diff.added, diff.removed), (2, 2), "{:?}", diff.lines);
-
-        let one = json!({"path": "f", "old_str": "foo", "new_str": "bar"});
-        let diff = file_edit_diff(&one, before, EditSide::Before).unwrap();
-        assert_eq!((diff.added, diff.removed), (1, 1), "{:?}", diff.lines);
-    }
-
-    #[test]
-    fn file_edit_diff_merges_replace_all_matches_on_one_line() {
-        let before = "foo foo\n";
-        let all = json!({"path": "f", "old_str": "foo", "new_str": "bar", "replace_all": true});
-        let diff = file_edit_diff(&all, before, EditSide::Before).unwrap();
-        assert_eq!(
-            texts(&diff.lines),
-            [(LineKind::Delete, "foo foo"), (LineKind::Add, "bar bar")]
-        );
-        assert_eq!((diff.added, diff.removed), (1, 1));
-    }
-
-    #[test]
-    fn file_edit_diff_matches_an_lf_needle_in_a_crlf_file() {
-        let before = "a\r\nfoo\r\nb\r\n";
-        let input = json!({"path": "f", "old_str": "foo\n", "new_str": "bar\n"});
-        let diff = file_edit_diff(&input, before, EditSide::Before).unwrap();
-        assert_eq!(
-            texts(&diff.lines),
-            [(LineKind::Delete, "foo"), (LineKind::Add, "bar")]
-        );
-        assert_eq!((diff.added, diff.removed), (1, 1));
-    }
-
-    #[test]
-    fn file_edit_diff_keeps_shared_lines_as_context() {
-        let before = "a\nb\nc\n";
-        let input = json!({"path": "f", "old_str": "a\nb\nc\n", "new_str": "a\nB\nc\n"});
-        let diff = file_edit_diff(&input, before, EditSide::Before).unwrap();
-        assert_eq!(
-            texts(&diff.lines),
-            [
-                (LineKind::Context, "a"),
-                (LineKind::Delete, "b"),
-                (LineKind::Add, "B"),
-                (LineKind::Context, "c"),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_edit_diff_past_the_window_keeps_head_tail_and_a_marker() {
-        let old = (0..3000)
-            .map(|i| format!("o{i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let new = (0..3000)
-            .map(|i| format!("n{i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let diff = edit_diff(&json!({"path": "a", "old_str": old, "new_str": new}));
-        assert_eq!(diff.lines.len(), 2001);
-        assert_eq!(
-            (diff.added, diff.removed),
-            (3000, 3000),
-            "counts stay exact"
-        );
-        assert_eq!(diff.lines[0], BodyLine::new(LineKind::Delete, "o0"));
-        assert_eq!(diff.lines[999], BodyLine::new(LineKind::Delete, "o999"));
-        assert_eq!(diff.lines[1000].kind, LineKind::Marker);
-        assert!(
-            diff.lines[1000].text.contains("4000"),
-            "{}",
-            diff.lines[1000].text
-        );
-        assert_eq!(diff.lines[1001], BodyLine::new(LineKind::Add, "n2000"));
-        assert_eq!(diff.lines[2000], BodyLine::new(LineKind::Add, "n2999"));
-    }
-
-    #[test]
-    fn file_edit_diff_windows_a_whole_file_change() {
-        let content = (0..5000)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let replaced = content.replace("line 2500", "line 2500 changed");
-        let input = json!({"path": "f", "old_str": content, "new_str": replaced});
-        let diff = file_edit_diff(&input, &content, EditSide::Before).unwrap();
-        assert_eq!(diff.lines.len(), 2001);
-        assert_eq!((diff.added, diff.removed), (1, 1), "counts stay exact");
-        assert_eq!(diff.lines[0], BodyLine::new(LineKind::Context, "line 0"));
-        assert_eq!(
-            diff.lines[999],
-            BodyLine::new(LineKind::Context, "line 999")
-        );
-        assert_eq!(diff.lines[1000].kind, LineKind::Marker);
-        assert_eq!(
-            diff.lines[1001],
-            BodyLine::new(LineKind::Context, "line 4000")
-        );
-        assert_eq!(
-            diff.lines[2000],
-            BodyLine::new(LineKind::Context, "line 4999")
-        );
     }
 
     #[test]

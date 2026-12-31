@@ -463,6 +463,8 @@ pub const ACTIONS: &[ActionDef] = &[
     action("ToggleFold", "Toggle the fold of the focused block."),
     action("UnfoldAll", "Open every foldable block."),
     action("FoldAll", "Close every foldable block."),
+    action("NextDiffPage", "Show the next page of a large diff."),
+    action("PrevDiffPage", "Show the previous page of a large diff."),
     action("Yank", "Copy the active selection to the clipboard."),
     action("ClearSelection", "Drop the active selection."),
     action("OpenModelPicker", "Open the model picker."),

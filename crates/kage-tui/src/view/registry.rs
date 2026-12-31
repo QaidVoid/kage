@@ -345,6 +345,7 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
+            cards: crate::view::widget::CardSize::Full,
         }
     }
 

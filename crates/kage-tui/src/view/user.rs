@@ -2,7 +2,7 @@
 //!
 //! The widget delegates row construction to the existing
 //! `super::user_block_lines` helper, which produces the tinted band
-//! rows (left-edge rule, `>` glyph, inline emphasis).
+//! rows (left-edge rule, inline emphasis).
 
 use ratatui::text::Line;
 
@@ -10,8 +10,7 @@ use super::user_block_lines;
 use super::widget::{BlockWidget, RenderCtx};
 
 /// Renders a [`crate::buffer::Block::User`] as a tinted band with a
-/// left-edge rule, a `>` glyph before the prompt, and inline emphasis
-/// from [`RenderCtx::emphasis`].
+/// left-edge rule and inline emphasis from [`RenderCtx::emphasis`].
 ///
 /// Owns the prompt text so the widget is `'static` and can sit behind
 /// `Box<dyn BlockWidget>` in the block registry.
@@ -47,6 +46,7 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
+            cards: crate::view::widget::CardSize::Full,
         }
     }
 

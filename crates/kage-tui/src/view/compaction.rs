@@ -10,7 +10,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::widget::{BlockWidget, RenderCtx};
-use super::{Emphasis, mark_emphasis, prefix_line};
+use super::{Emphasis, marked_rows};
 use crate::buffer::Block;
 
 /// First line of a live compaction payload.
@@ -51,20 +51,12 @@ impl CompactionBlockWidget {
             Some(counts) => (HEADER, counts.trim_start()),
             None => (header, ""),
         };
-        let mut spans = vec![
-            Span::styled(
-                "\u{2022} ".to_owned(),
-                Style::default()
-                    .fg(t.success_fg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                title.to_owned(),
-                Style::default()
-                    .fg(t.tool_result_fg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ];
+        let mut spans = vec![Span::styled(
+            title.to_owned(),
+            Style::default()
+                .fg(t.tool_result_fg)
+                .add_modifier(Modifier::BOLD),
+        )];
         if !counts.is_empty() {
             spans.push(Span::styled(
                 format!(" {counts}"),
@@ -74,11 +66,13 @@ impl CompactionBlockWidget {
         let mut out = vec![Line::from(spans)];
         if !self.folded {
             let body_style = Style::default().fg(t.assistant_fg);
-            for line in crate::markdown::render(&strip_summary_framing(framed), body_style) {
-                out.push(prefix_line("  ", line));
-            }
+            out.extend(crate::markdown::render(
+                &strip_summary_framing(framed),
+                body_style,
+            ));
         }
-        mark_emphasis(out, width, emphasis)
+        let mark = ("\u{2022}", Style::default().fg(t.muted_fg));
+        marked_rows(Some(mark), out, width, emphasis)
     }
 }
 

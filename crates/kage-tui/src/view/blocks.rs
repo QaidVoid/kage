@@ -10,6 +10,7 @@ use super::tool_view::{
     agent_output, arg_rows, describe, edit_diff, format_elapsed, format_seconds, group_summary,
     plan_document, shell_output,
 };
+use super::widget::CardSize;
 
 /// Output lines a folded row shows for shell, errors and unknown tools.
 const FOLDED_BODY_LINES: usize = 5;
@@ -24,8 +25,6 @@ const FOLDED_AGENT_LINES: usize = 1;
 const UNFOLDED_MAX_LINES: usize = 500;
 /// Byte cap that complements [`UNFOLDED_MAX_LINES`].
 const UNFOLDED_MAX_BYTES: usize = 256 * 1024;
-/// Indent of body lines, two cells past the verb.
-const BODY_INDENT: &str = "    ";
 
 /// One tool call as the row renderer sees it.
 pub(crate) struct ToolRow<'a> {
@@ -44,17 +43,19 @@ pub(crate) struct ToolRow<'a> {
     pub(crate) output: &'a str,
     /// An edit's change as whole lines of its file, when known.
     pub(crate) diff: Option<&'a EditDiff>,
+    /// How much of the body a folded row shows.
+    pub(crate) cards: CardSize,
 }
 
-/// Render one tool call as a verb-first row on its state-tinted band:
+/// Render one tool call as a verb-first row behind the mark of its state:
 ///
 /// ```text
-/// * Ran cargo build -p kage-cli                              4.9s
-///     ... 9 earlier lines
-///        Finished `dev` profile target(s) in 4.8s
+/// v Ran cargo build -p kage-cli                              4.9s
+///   ... 9 earlier lines
+///      Finished `dev` profile target(s) in 4.8s
 /// ```
 ///
-/// The header carries a state bullet, the verb, the target, any stats
+/// The header carries the verb, the target, any stats
 /// and a right-aligned duration, exit code or state word. Folded rows
 /// show a short body by kind: nothing for read-only tools, the output
 /// tail for shell, the diff for edits, and the first lines for errors
@@ -75,7 +76,7 @@ pub(crate) fn tool_row_lines(
             format!("(+{} -{})", diff.added, diff.removed)
         };
     }
-    let max = bubble_content_width(width);
+    let max = text_width(width);
     let (output, exit, end) = match row.name {
         "shell" => {
             let (output, exit) = shell_output(row.output);
@@ -93,7 +94,6 @@ pub(crate) fn tool_row_lines(
     } else {
         row.phase
     };
-    let (bullet, bullet_style) = phase_bullet(look, &theme);
     let verb = label.verb_for(row.phase, exit.is_some());
     let right = right_text(row, exit, end);
     let right_style = if look == ToolPhase::Failed {
@@ -101,16 +101,15 @@ pub(crate) fn tool_row_lines(
     } else {
         Style::default().fg(theme.muted_fg)
     };
-    let bullet = (bullet, bullet_style);
     let right = (right.as_str(), right_style);
     let stats = label.stats_for(row.phase);
     let mut content = if row.folded {
-        vec![header_row(bullet, verb, &label.target, stats, right, max)]
+        vec![header_row(verb, &label.target, stats, right, max)]
     } else {
-        wrapped_header(bullet, verb, &label.full_target, stats, right, max)
+        wrapped_header(verb, &label.full_target, stats, right, max)
     };
     let plan = label.body == ToolBody::Plan;
-    let body = if plan {
+    let mut body = if plan {
         plan_body(row.input)
     } else if row.folded && row.name == "agent" {
         folded_agent_body(row.phase, end, output)
@@ -120,20 +119,20 @@ pub(crate) fn tool_row_lines(
         unfolded_body(row, &label, output)
     };
     // The plan is read in full, so it wraps instead of being cut.
-    let clip = (row.folded && !plan).then_some(max.saturating_sub(BODY_INDENT.len()));
-    content.extend(body.into_iter().map(|line| indent_body(line, clip)));
-    let (rule, bg) = match look {
-        ToolPhase::Failed => (theme.tool_error_rule, theme.tool_error_bg),
-        ToolPhase::Streaming
-        | ToolPhase::Queued
-        | ToolPhase::Waiting
-        | ToolPhase::Approved
-        | ToolPhase::Running => (theme.tool_pending_rule, theme.tool_pending_bg),
-        ToolPhase::Done | ToolPhase::Denied | ToolPhase::Interrupted => {
-            (theme.tool_rule, theme.tool_bg)
+    if row.folded && !plan {
+        match row.cards {
+            CardSize::Full => {}
+            CardSize::TwoRows if label.body == ToolBody::Tail => {
+                body.drain(..body.len().saturating_sub(1));
+            }
+            CardSize::TwoRows => body.truncate(1),
+            CardSize::OneRow => body.clear(),
         }
-    };
-    wrap_in_bubble_focused(content, rule, bg, width, emphasis)
+        content.extend(body.into_iter().map(|line| clip_line(line, max)));
+    } else {
+        content.extend(body);
+    }
+    marked_rows(Some(phase_mark(look, &theme)), content, width, emphasis)
 }
 
 /// Render a run of finished read-only calls as one `Explored` row,
@@ -143,9 +142,10 @@ pub(crate) fn tool_group_lines(
     calls: &[&Block],
     width: u16,
     emphasis: Emphasis,
+    cards: CardSize,
 ) -> Vec<Line<'static>> {
     let theme = crate::theme::current();
-    let max = bubble_content_width(width);
+    let max = text_width(width);
     let labels: Vec<ToolLabel> = calls
         .iter()
         .filter_map(|b| match b {
@@ -154,7 +154,6 @@ pub(crate) fn tool_group_lines(
         })
         .collect();
     let mut content = vec![header_row(
-        phase_bullet(ToolPhase::Done, &theme),
         "Explored",
         &group_summary(&labels),
         "",
@@ -174,24 +173,27 @@ pub(crate) fn tool_group_lines(
             format!("{verb} {}", targets.join(", ")),
             style,
         ));
-        content.push(indent_body(
-            line,
-            Some(max.saturating_sub(BODY_INDENT.len())),
-        ));
+        content.push(clip_line(line, max));
     }
-    wrap_in_bubble_focused(content, theme.tool_rule, theme.tool_bg, width, emphasis)
+    match cards {
+        CardSize::Full => {}
+        CardSize::TwoRows => content.truncate(2),
+        CardSize::OneRow => content.truncate(1),
+    }
+    let mark = phase_mark(ToolPhase::Done, &theme);
+    marked_rows(Some(mark), content, width, emphasis)
 }
 
-/// The state bullet of a tool row and its style.
-fn phase_bullet(phase: ToolPhase, theme: &crate::theme::Theme) -> (&'static str, Style) {
+/// The mark of a tool row in the state `phase`.
+fn phase_mark(phase: ToolPhase, theme: &crate::theme::Theme) -> Mark {
     let fg = |c| Style::default().fg(c);
     match phase {
         ToolPhase::Streaming | ToolPhase::Queued | ToolPhase::Approved => {
             ("\u{2022}", fg(theme.tool_pending_rule))
         }
         ToolPhase::Running => (spinner_frame(), fg(theme.tool_pending_rule)),
-        ToolPhase::Waiting => ("\u{2022}", theme.group_style("KageApproval")),
-        ToolPhase::Done => ("\u{2022}", fg(theme.success_fg)),
+        ToolPhase::Waiting => ("?", theme.group_style("KageApproval")),
+        ToolPhase::Done => ("\u{2713}", fg(theme.success_fg)),
         ToolPhase::Failed => ("\u{2717}", fg(theme.tool_error_rule)),
         ToolPhase::Denied | ToolPhase::Interrupted => ("\u{2298}", fg(theme.muted_fg)),
     }
@@ -252,11 +254,10 @@ fn right_text(row: &ToolRow<'_>, exit: Option<ShellExit>, end: Option<AgentEnd>)
     }
 }
 
-/// One header row: `bullet verb target stats`, then `right` pushed to
+/// One header row: `verb target stats`, then `right` pushed to
 /// the right edge of `max` cells. The target is cut to fit, and the
 /// stats are dropped when too little room is left for the target.
 fn header_row(
-    (bullet, bullet_style): (&str, Style),
     verb: &str,
     target: &str,
     stats: &str,
@@ -271,7 +272,7 @@ fn header_row(
     } else {
         right.width() + 2
     };
-    let avail = max.saturating_sub(bullet.width() + 1 + verb.width() + reserve);
+    let avail = max.saturating_sub(verb.width() + reserve);
     let stats_w = if stats.is_empty() {
         0
     } else {
@@ -282,13 +283,10 @@ fn header_row(
     } else {
         (avail, "")
     };
-    let mut spans = vec![
-        Span::styled(
-            format!("{bullet} "),
-            bullet_style.add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(verb.to_owned(), text.add_modifier(Modifier::BOLD)),
-    ];
+    let mut spans = vec![Span::styled(
+        verb.to_owned(),
+        text.add_modifier(Modifier::BOLD),
+    )];
     if !target.is_empty() && target_room > 1 {
         let cut = truncate_to_width(target, target_room - 1, "...");
         spans.push(Span::styled(format!(" {cut}"), text));
@@ -309,7 +307,6 @@ fn header_row(
 /// one row, else the whole target wrapped onto rows that hang under
 /// its first cell, with the stats after its last word.
 fn wrapped_header(
-    (bullet, bullet_style): (&str, Style),
     verb: &str,
     target: &str,
     stats: &str,
@@ -322,22 +319,14 @@ fn wrapped_header(
         right.width() + 2
     };
     let room = max.saturating_sub(reserve);
-    let hang = bullet.width() + 1 + verb.width() + 1;
+    let hang = verb.width() + 1;
     let stats_w = if stats.is_empty() {
         0
     } else {
         stats.width() + 1
     };
     if !target.contains('\n') && hang + target.width() + stats_w <= room {
-        let bullet = (bullet, bullet_style);
-        return vec![header_row(
-            bullet,
-            verb,
-            target,
-            stats,
-            (right, right_style),
-            max,
-        )];
+        return vec![header_row(verb, target, stats, (right, right_style), max)];
     }
     let theme = crate::theme::current();
     let text = Style::default().fg(theme.tool_result_fg);
@@ -350,13 +339,10 @@ fn wrapped_header(
         last.spans.push(Span::styled(format!(" {stats}"), dim));
     }
     let mut lines = lines.into_iter();
-    let mut first = vec![
-        Span::styled(
-            format!("{bullet} "),
-            bullet_style.add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!("{verb} "), text.add_modifier(Modifier::BOLD)),
-    ];
+    let mut first = vec![Span::styled(
+        format!("{verb} "),
+        text.add_modifier(Modifier::BOLD),
+    )];
     first.extend(lines.next().map(|l| l.spans).unwrap_or_default());
     let mut rows = split_line_hanging(Line::from(first), room, 0, hang);
     let pad = Span::styled(
@@ -588,14 +574,10 @@ fn elision(text: String) -> Line<'static> {
     ))
 }
 
-/// Indent a body line under the verb, cutting it to `clip` cells when
-/// given so a folded row stays one screen row per line.
-fn indent_body(line: Line<'static>, clip: Option<usize>) -> Line<'static> {
-    let mut spans = vec![Span::raw(BODY_INDENT)];
-    let Some(mut room) = clip else {
-        spans.extend(line.spans);
-        return Line::from(spans);
-    };
+/// `line` cut to `room` cells, so a folded row stays one screen row per
+/// line.
+fn clip_line(line: Line<'static>, mut room: usize) -> Line<'static> {
+    let mut spans = Vec::with_capacity(line.spans.len());
     for span in line.spans {
         if room == 0 {
             break;
@@ -605,42 +587,12 @@ fn indent_body(line: Line<'static>, clip: Option<usize>) -> Line<'static> {
             room -= w;
             spans.push(span);
         } else {
-            spans.push(Span::styled(
-                truncate_to_width(&span.content, room, "..."),
-                span.style,
-            ));
+            let cut = truncate_to_width(&span.content, room, "...");
+            spans.push(Span::styled(cut, span.style));
             room = 0;
         }
     }
     Line::from(spans)
-}
-
-pub(crate) fn header_line(
-    indicator: char,
-    tag: &str,
-    detail: Option<String>,
-    style: Style,
-) -> Line<'static> {
-    let mut spans = vec![
-        Span::styled(format!("{indicator} "), style.add_modifier(Modifier::BOLD)),
-        Span::styled(format!("[{tag}]"), style.add_modifier(Modifier::BOLD)),
-    ];
-    if let Some(d) = detail {
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(d, style));
-    }
-    Line::from(spans)
-}
-
-pub(crate) fn prefix_line(prefix: &str, line: Line<'static>) -> Line<'static> {
-    let mut spans = Vec::with_capacity(line.spans.len() + 1);
-    spans.push(Span::raw(prefix.to_owned()));
-    spans.extend(line.spans);
-    Line::from(spans)
-}
-
-pub(crate) fn fold_indicator(folded: bool) -> char {
-    if folded { '>' } else { 'v' }
 }
 
 pub(crate) fn assistant_style() -> Style {

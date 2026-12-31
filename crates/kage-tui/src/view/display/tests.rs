@@ -114,7 +114,7 @@ fn check(display: &Display, width: u16, golden: &[&str]) {
         .iter()
         .map(|row| {
             let text: String = row.split('|').map(|run| &run[1..]).collect();
-            format!("  {text}").trim_end().to_owned()
+            format!("    {text}").trim_end().to_owned()
         })
         .collect();
     assert_eq!(rows(&color), expected, "color at {width}");
@@ -125,7 +125,7 @@ fn check(display: &Display, width: u16, golden: &[&str]) {
             let role = run.chars().next().unwrap();
             run.chars().skip(1).map(move |symbol| (role, symbol))
         });
-        for (x, (role, symbol)) in (2u16..).zip(roles) {
+        for (x, (role, symbol)) in (4u16..).zip(roles) {
             let cell = &color[(x, y)];
             if symbol != ' ' {
                 let bold = cell.modifier.contains(Modifier::BOLD);
@@ -410,7 +410,7 @@ fn a_table_paints_aligned_columns_and_wraps_inside_a_cell() {
         let status = "\u{2500}".repeat(12);
         format!("b{status}\u{253c}{}", "\u{2500}".repeat(task + 1))
     };
-    let narrow_rule = rule(32);
+    let narrow_rule = rule(30);
     let narrow = [
         "TPlan",
         "Hstatus     |b \u{2502} |Htask",
@@ -443,8 +443,8 @@ fn a_tree_paints_guides_that_join_siblings() {
         "b\u{2502}   |cand update",
     ];
     let narrow = [
-        "b\u{2514} |creference for every command and every option",
-        "b  |cit takes",
+        "b\u{2514} |creference for every command and every",
+        "b  |coption it takes",
     ];
     check(&tree(), 48, &[&head[..], &narrow[..]].concat());
     let wide = ["b\u{2514} |creference for every command and every option it takes"];
@@ -504,14 +504,14 @@ fn every_tone_and_ending_reads_without_color() {
     }
     assert_eq!(
         row(facts),
-        "  \u{2022} plain \u{b7} \u{2713} good \u{b7} ! careful \u{b7} \u{2717} bad"
+        "    \u{2022} plain \u{b7} \u{2713} good \u{b7} ! careful \u{b7} \u{2717} bad"
     );
     for (exit, expected) in [
-        (Exit::Exited { code: 0 }, "  \u{2713} exit 0"),
-        (Exit::Exited { code: -1 }, "  \u{2717} exit -1"),
-        (Exit::Signaled { signal: 9 }, "  \u{2717} signal 9"),
-        (Exit::TimedOut, "  \u{2717} timed out"),
-        (Exit::Cancelled, "  ! cancelled"),
+        (Exit::Exited { code: 0 }, "    \u{2713} exit 0"),
+        (Exit::Exited { code: -1 }, "    \u{2717} exit -1"),
+        (Exit::Signaled { signal: 9 }, "    \u{2717} signal 9"),
+        (Exit::TimedOut, "    \u{2717} timed out"),
+        (Exit::Cancelled, "    ! cancelled"),
     ] {
         let facts = Facts {
             exit: Some(exit),
@@ -602,22 +602,22 @@ fn every_width_keeps_the_content_inside_the_row() {
 #[test]
 fn a_table_too_narrow_for_columns_names_every_value() {
     let expected = [
-        "  Plan",
-        "  row 1 of 2",
-        "  status:",
-        "    in progress",
-        "  task:",
-        "    Write the parser",
-        "    for the settings",
-        "    file and check",
-        "    its errors",
-        "  row 2 of 2",
-        "  status:",
-        "    done",
-        "  task:",
-        "    Read",
+        "    Plan",
+        "    row 1 of 2",
+        "    status:",
+        "      in progress",
+        "    task:",
+        "      Write the parser",
+        "      for the settings",
+        "      file and check",
+        "      its errors",
+        "    row 2 of 2",
+        "    status:",
+        "      done",
+        "    task:",
+        "      Read",
     ];
-    assert_eq!(painted(&table(), 20), expected);
+    assert_eq!(painted(&table(), 22), expected);
 }
 
 #[test]
@@ -746,9 +746,9 @@ fn an_image_that_cannot_be_shown_says_why() {
         for width in [48, 80, 160] {
             let rows = painted(&display, width);
             assert_eq!(rows.len(), 3, "{rows:?}");
-            assert_eq!(rows[0], "  [a picture]");
-            assert!(rows[1].starts_with("  image/"), "{rows:?}");
-            assert_eq!(rows[2], format!("  ! {note}"));
+            assert_eq!(rows[0], "    [a picture]");
+            assert!(rows[1].starts_with("    image/"), "{rows:?}");
+            assert_eq!(rows[2], format!("    ! {note}"));
         }
     }
 }
@@ -758,10 +758,10 @@ fn a_preview_scales_to_the_row_and_follows_the_background() {
     let display = picture(&gray(100, 50, vec![255; 5000]));
     let frame = |width| {
         let rows = painted(&display, width);
-        assert!(rows[1].starts_with("  image/png, 100 x 50, "), "{rows:?}");
-        (rows[2].chars().count() - 2, rows.len() - 4)
+        assert!(rows[1].starts_with("    image/png, 100 x 50, "), "{rows:?}");
+        (rows[2].chars().count() - 4, rows.len() - 4)
     };
-    assert_eq!(frame(48), (46, 11));
+    assert_eq!(frame(48), (44, 10));
     assert_eq!(frame(80), (50, 12));
     assert_eq!(frame(160), (50, 12));
 
@@ -770,11 +770,11 @@ fn a_preview_scales_to_the_row_and_follows_the_background() {
     let shades = |theme: Theme| rows(&paint(&widget, 48, &theme))[3].clone();
     assert_eq!(
         shades(Theme::kage_shadow()),
-        "  \u{2502}\u{2588}\u{2588}    \u{2502}"
+        "    \u{2502}\u{2588}\u{2588}    \u{2502}"
     );
     assert_eq!(
         shades(Theme::kage_dawn()),
-        "  \u{2502}  \u{2588}\u{2588}  \u{2502}"
+        "    \u{2502}  \u{2588}\u{2588}  \u{2502}"
     );
 }
 
@@ -808,10 +808,10 @@ fn hostile_sizes_paint_a_bounded_number_of_rows() {
     }];
     let far = shown("", Facts::default(), Body::Diff { files });
     let expected = [
-        "  a",
-        "  @@ -4294967295,0 +4294967295,2 @@",
-        "  4294967295 + a",
-        "  4294967296 + b",
+        "    a",
+        "    @@ -4294967295,0 +4294967295,2 @@",
+        "    4294967295 + a",
+        "    4294967296 + b",
     ];
     assert_eq!(painted(&far, 48), expected);
 
@@ -941,16 +941,16 @@ fn a_body_without_content_paints_the_canonical_text() {
     let list = Body::List {
         items: vec![item("", place.clone())],
     };
-    let rule = format!("  {}", "\u{2500}".repeat(6));
+    let rule = format!("    {}", "\u{2500}".repeat(6));
     for (body, expected) in [
         (
             diff(vec![hunk(vec![added])]),
-            vec!["", "  @@ -1,0 +1,1 @@", "  1 +"],
+            vec!["", "    @@ -1,0 +1,1 @@", "    1 +"],
         ),
-        (list, vec!["  \u{2022}   a.rs"]),
-        (table("status"), vec!["  status", rule.as_str(), ""]),
-        (tree(place), vec!["    a.rs"]),
-        (pair("branch"), vec!["  branch:"]),
+        (list, vec!["    \u{2022}   a.rs"]),
+        (table("status"), vec!["    status", rule.as_str(), ""]),
+        (tree(place), vec!["      a.rs"]),
+        (pair("branch"), vec!["    branch:"]),
     ] {
         let display = shown("edit unavailable", Facts::default(), body);
         assert_eq!(painted(&display, 48), expected);

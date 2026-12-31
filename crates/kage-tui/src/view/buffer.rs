@@ -17,12 +17,15 @@ pub(super) fn render_buffer(
     buffer: &mut Buffer,
     search_pattern: Option<&str>,
     search_match_set: Option<&[usize]>,
+    running: bool,
 ) {
     let width = regions.buffer.width;
     let visible = usize::from(regions.buffer.height);
     if width == 0 || visible == 0 {
         return;
     }
+
+    buffer.set_cards(widget::CardSize::for_rows(regions.buffer.height));
 
     // The opaque base canvas is painted once for the whole frame in
     // `render`; blocks tint their own rows on top of it.
@@ -83,6 +86,12 @@ pub(super) fn render_buffer(
     }
 
     let max_scroll_back = total_rows.saturating_sub(visible);
+    let turn_top = buffer
+        .blocks()
+        .iter()
+        .rposition(|b| matches!(b.as_ref(), Block::User { .. }))
+        .filter(|_| running)
+        .map(|prompt| tops[prompt].saturating_add(heights[prompt]));
 
     if let Some((block, row)) = buffer.take_prepend_anchor()
         && let Some(&top) = tops.get(block)
@@ -254,6 +263,10 @@ pub(super) fn render_buffer(
 
     let paragraph = Paragraph::new(emitted_lines).wrap(Wrap { trim: false });
     frame.render_widget(paragraph.scroll((paragraph_scroll, 0)), regions.buffer);
+    if let Some(top) = turn_top {
+        let skip = u16::try_from(top.saturating_sub(visible_top)).unwrap_or(u16::MAX);
+        render_turn_line(frame, area, skip.min(area.height));
+    }
     buffer.set_last_drawn_focus(focus);
     if buffer.has_unseen_output() {
         render_new_output_mark(frame, buffer, regions.buffer);
@@ -261,6 +274,38 @@ pub(super) fn render_buffer(
         buffer.set_last_mark_hit(None);
     }
 }
+
+/// Column of the marks, and of the line beside a running turn.
+pub(super) const MARK_COLUMN: u16 = 2;
+
+/// Paint the line beside a running turn into the free cells of the mark
+/// column of `area`, from its row `skip` down, with a light that walks
+/// along it.
+fn render_turn_line(frame: &mut Frame, area: Rect, skip: u16) {
+    if area.width <= MARK_COLUMN {
+        return;
+    }
+    let theme = crate::theme::current();
+    let light = super::modeline::turn_light(area.height - skip);
+    let line = frame.buffer_mut();
+    for row in 0..area.height - skip {
+        let cell = &mut line[(area.x + MARK_COLUMN, area.y + skip + row)];
+        if cell.symbol() != " " {
+            continue;
+        }
+        let lit = light.is_some_and(|light| row <= light && row + 3 > light);
+        let color = if lit {
+            theme.user_rule
+        } else {
+            theme.assistant_rule
+        };
+        cell.set_symbol(TURN_LINE)
+            .set_style(Style::default().fg(color).add_modifier(DECORATION_MARKER));
+    }
+}
+
+/// The line beside a running turn.
+pub(super) const TURN_LINE: &str = "\u{2502}";
 
 /// Paint a `new output below` mark on the last row of `area`, against
 /// the right edge, and record its screen rectangle for mouse
@@ -475,10 +520,11 @@ pub(crate) fn build_block_lines(
         emphasis,
         selection: None,
         search_pattern: None,
+        cards: buffer.cards(),
     };
     if let Some(members) = topology.groups.get(&idx) {
         let calls: Vec<&Block> = members.iter().map(|&m| blocks[m].as_ref()).collect();
-        return tool_group_lines(&calls, width, emphasis);
+        return tool_group_lines(&calls, width, emphasis, ctx.cards);
     }
     if let Block::ToolCall { .. } = cur.as_ref()
         && let Some(&result_idx) = topology.result_of_call.get(&idx)

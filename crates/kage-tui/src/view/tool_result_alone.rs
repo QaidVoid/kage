@@ -60,6 +60,7 @@ impl BlockWidget for ToolResultAloneBlockWidget {
             elapsed_ms: self.duration_ms,
             output: &self.output,
             diff: None,
+            cards: ctx.cards,
         };
         tool_row_lines(&row, width, ctx.emphasis)
     }
@@ -94,6 +95,7 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
+            cards: crate::view::widget::CardSize::Full,
         };
         let w = ToolResultAloneBlockWidget::from_block(&block).unwrap();
         let text: String = w

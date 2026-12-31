@@ -15,6 +15,8 @@ pub(crate) use std::time::{Duration, Instant};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::view::widget::CardSize;
+
 pub(crate) use ratatui::text::Line;
 
 pub(crate) use crate::view::tool_view::{EditDiff, ToolPhase};
@@ -528,6 +530,8 @@ pub struct Buffer {
     /// Stored behind `Arc` so the mutex isn't holding a clone of a
     /// possibly-huge vector while the renderer is still using it.
     block_render_lines: Vec<Option<(u16, Arc<Vec<Line<'static>>>)>>,
+    /// The size of folded tool rows the caches were rendered with.
+    cards: CardSize,
     /// Bumped by every invalidation of the per-block caches. A draw
     /// works on a snapshot while another thread can still change the
     /// live buffer, so [`Self::merge_render_state`] hands the

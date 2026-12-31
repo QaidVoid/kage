@@ -94,6 +94,32 @@ motions, operators, and registers. In vim mode, `esc` enters Normal
 mode, `:` opens the command line there, and `?` opens the keyboard
 reference.
 
+## reading the conversation
+
+Everything lines up in one column, with a mark in front of what is not
+plain text:
+
+| Mark | Meaning |
+| --- | --- |
+| `✓` / `✗` | a tool call that worked or failed |
+| a turning half moon | a tool call or a thought in progress |
+| `?` | a tool call that waits for your approval |
+| `•` | a queued call, a finished thought or a notice |
+| `⊘` | a call you denied or interrupted |
+| `!` | a warning |
+| `$` | a command you ran with `!` |
+
+While kage works, a line runs beside the turn from your prompt to the
+input box. When the turn ends, a last row shows how long it took and
+what it changed, such as `1m 12s · 2 files +14 -3`. A turn of under
+five seconds that changed no file has no such row.
+
+In a low window the rows of tool calls show less of their output, down
+to the header alone. `ctrl+o` still unfolds them.
+
+To stop everything that moves, set `motion = false` under `ui` in
+kage.config.stav, or turn `motion` off in `/settings`.
+
 ## sending while kage works
 
 You can keep typing during a run. `enter` steers: the prompt joins

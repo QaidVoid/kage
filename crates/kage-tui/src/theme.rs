@@ -98,25 +98,26 @@ pub struct Theme {
     /// sit on one uniform surface (no terminal-background patchwork
     /// between blocks). Slightly darker than the block tints.
     pub bg: Color,
-    /// Background of the user-prompt bubble.
+    /// Background of the prompt band in the conversation.
     pub user_bg: Color,
-    /// Persistent left-spine accent for assistant turns when idle
-    /// (focus/search override it). Recessive: it anchors the turn
-    /// without competing with `user_rule` / `tool_rule`.
+    /// The line beside a running turn, away from the light on it.
     pub assistant_rule: Color,
-    /// Left rule of the user-prompt bubble.
+    /// Left rule of a prompt, and the light on the line beside a
+    /// running turn.
     pub user_rule: Color,
-    /// Background of a successful tool block.
+    /// Fill of the input box.
     pub tool_bg: Color,
-    /// Background of an errored tool block.
+    /// Background components can use for something failed. The built-in
+    /// screens do not paint it.
     pub tool_error_bg: Color,
-    /// Background of an in-flight (no result yet) tool block.
+    /// Background components can use for something running. The built-in
+    /// screens do not paint it.
     pub tool_pending_bg: Color,
-    /// Tool block left rule when none of the emphasis states apply.
+    /// Commands in tool output.
     pub tool_rule: Color,
-    /// Tool block left rule for errored tool blocks.
+    /// The mark of a failed tool call, and removed lines.
     pub tool_error_rule: Color,
-    /// Tool block left rule for in-flight tool blocks.
+    /// The mark of a queued or running tool call.
     pub tool_pending_rule: Color,
     /// Foreground for assistant text.
     pub assistant_fg: Color,

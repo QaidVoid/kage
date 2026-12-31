@@ -37,6 +37,33 @@ pub struct RenderCtx<'a> {
     /// inline (e.g. assistant text). `None` when no `/` search is
     /// open.
     pub search_pattern: Option<&'a str>,
+    /// The size folded tool rows take.
+    pub cards: CardSize,
+}
+
+/// How much of its body a folded tool row shows, by the rows the
+/// conversation has on screen.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CardSize {
+    /// The header and the first or last lines of the body.
+    #[default]
+    Full,
+    /// The header and one line of the body.
+    TwoRows,
+    /// The header alone.
+    OneRow,
+}
+
+impl CardSize {
+    /// The size for a conversation `rows` high.
+    #[must_use]
+    pub fn for_rows(rows: u16) -> Self {
+        match rows {
+            0..=5 => Self::OneRow,
+            6..=11 => Self::TwoRows,
+            _ => Self::Full,
+        }
+    }
 }
 
 /// Anchor / cursor pair describing a screen-level visual selection.
@@ -97,6 +124,7 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
+            cards: CardSize::Full,
         }
     }
 

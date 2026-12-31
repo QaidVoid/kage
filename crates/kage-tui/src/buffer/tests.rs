@@ -1584,3 +1584,36 @@ fn attempt_rollback_preserves_surviving_focus_without_requesting_a_scroll() {
     assert_eq!(buf.last_drawn_focus, Some(0));
     assert_eq!(buf.scroll(), Some(0));
 }
+
+#[test]
+fn a_closed_turn_names_its_time_and_the_files_it_changed() {
+    let closing = |buf: &Buffer| match buf.blocks().last().map(AsRef::as_ref) {
+        Some(Block::Custom { kind, text, .. }) if kind == "kage:turn" => Some(text.clone()),
+        _ => None,
+    };
+    let mut buf = Buffer::new();
+    let write = |buf: &mut Buffer, id: &str, path: &str, failed: bool| {
+        let input = json!({"path": path, "content": "one\ntwo\n"});
+        buf.push_tool_call(id, "write", input);
+        buf.push_tool_result(id, "done", failed);
+    };
+    buf.push_user("a");
+    write(&mut buf, "w0", "before.rs", false);
+    buf.push_user("b");
+    buf.close_turn(1_200);
+    assert_eq!(closing(&buf), None, "a short turn without changes");
+
+    write(&mut buf, "w1", "a.rs", false);
+    write(&mut buf, "w2", "a.rs", false);
+    write(&mut buf, "w3", "b.rs", true);
+    buf.close_turn(72_000);
+    assert_eq!(
+        closing(&buf).as_deref(),
+        Some("1m 12s \u{b7} 1 file +4 -0"),
+        "earlier turns and failed calls do not count"
+    );
+
+    buf.push_user("c");
+    buf.close_turn(9_000);
+    assert_eq!(closing(&buf).as_deref(), Some("9s"));
+}

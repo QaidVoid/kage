@@ -15,16 +15,13 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::widget::{BlockWidget, RenderCtx};
-use super::{
-    Emphasis, custom_style, fold_indicator, header_line, mark_emphasis, plain_lines,
-    tool_call_style,
-};
+use super::{Emphasis, Mark, custom_style, marked_rows, plain_lines, tool_call_style};
 use crate::buffer::Block;
 use crate::theme::current;
 
 /// The chrome a custom block gets, derived from its kind.
 enum Chrome {
-    /// Muted lines: pure informational text.
+    /// Muted lines behind a dot: pure informational text.
     Quiet,
     /// The message after a U+2717 glyph, in the error color.
     Error,
@@ -32,13 +29,46 @@ enum Chrome {
     Alert,
     /// A `$ command` header in the tool style above the output.
     Shell,
-    /// One line in the warning color.
-    Warning,
     /// An agent's report: a header with its end word and run time
     /// above the reply.
     Report,
+    /// How long a turn took and what it changed.
+    Turn,
     /// The plugin-debug view: `[kind]` header, custom accent body.
     Raw,
+}
+
+/// The kind of the line that closes a turn.
+pub(crate) const TURN_KIND: &str = "kage:turn";
+
+/// The text of the line that closes a turn: its time, then the files it
+/// changed with the added and removed lines.
+pub(crate) fn turn_text(took_ms: u64, files: usize, added: usize, removed: usize) -> String {
+    let took = super::tool_view::format_seconds(took_ms);
+    if files == 0 {
+        return took;
+    }
+    let noun = if files == 1 { "file" } else { "files" };
+    let lines = if added + removed == 0 {
+        String::new()
+    } else {
+        format!(" +{added} -{removed}")
+    };
+    format!("{took} \u{b7} {files} {noun}{lines}")
+}
+
+/// A turn's closing line, with its line counts in the diff colors.
+fn turn_line(text: &str) -> Line<'static> {
+    let theme = current();
+    let spans = text.split_inclusive(' ').map(|word| {
+        let style = match word.as_bytes()[0] {
+            b'+' => Style::default().fg(theme.success_fg),
+            b'-' => Style::default().fg(theme.tool_error_fg),
+            _ => Style::default().fg(theme.muted_fg),
+        };
+        Span::styled(word.to_owned(), style)
+    });
+    Line::from(spans.collect::<Vec<_>>())
 }
 
 fn chrome_for(kind: &str) -> Chrome {
@@ -47,22 +77,11 @@ fn chrome_for(kind: &str) -> Chrome {
         | "kage:plugin" | "kage:mcp" | "kage:log" | "kage:mail" | "kage:mode" => Chrome::Quiet,
         "kage:agent" => Chrome::Report,
         "kage:error" => Chrome::Error,
-        "kage:warning" => Chrome::Alert,
+        "kage:warning" | "kage:truncated" => Chrome::Alert,
         "kage:shell" => Chrome::Shell,
-        "kage:truncated" => Chrome::Warning,
+        TURN_KIND => Chrome::Turn,
         _ => Chrome::Raw,
     }
-}
-
-/// The lines of `body` in `style`, the first one behind a bold `mark`.
-fn marked_lines(body: &str, mark: &'static str, style: Style) -> Vec<Line<'static>> {
-    let mut out = plain_lines(body, style);
-    if let Some(first) = out.first_mut() {
-        first
-            .spans
-            .insert(0, Span::styled(mark, style.add_modifier(Modifier::BOLD)));
-    }
-    out
 }
 
 /// Renders a [`Block::Custom`] using the default header+body layout.
@@ -102,53 +121,57 @@ impl CustomBlockWidget {
 
     fn lines_for(&self, width: u16, emphasis: Emphasis) -> Vec<Line<'static>> {
         let fg = |c| Style::default().fg(c);
-        let out = match chrome_for(&self.kind) {
-            Chrome::Quiet => plain_lines(self.body(), fg(current().muted_fg)),
-            Chrome::Warning => plain_lines(self.body(), fg(current().warning_fg)),
-            Chrome::Error => marked_lines(self.body(), "\u{2717} ", fg(current().tool_error_fg)),
-            Chrome::Alert => marked_lines(self.body(), "! ", fg(current().warning_fg)),
-            Chrome::Report => report_lines(&self.text, self.folded),
+        let theme = current();
+        let line = |glyph, color| {
+            (
+                Some((glyph, fg(color))),
+                plain_lines(self.body(), fg(color)),
+            )
+        };
+        let (mark, out) = match chrome_for(&self.kind) {
+            Chrome::Quiet => line("\u{2022}", theme.muted_fg),
+            Chrome::Alert => line("!", theme.warning_fg),
+            Chrome::Error => line("\u{2717}", theme.tool_error_fg),
+            Chrome::Turn => (None, vec![turn_line(&self.text)]),
+            Chrome::Report => report(&self.text, self.folded),
             Chrome::Shell => {
                 let mut lines = self.text.lines();
                 let header = lines.next().unwrap_or_default();
-                let mut out = vec![Line::from(Span::styled(
-                    header.to_owned(),
-                    tool_call_style().add_modifier(Modifier::BOLD),
-                ))];
+                let command = header.strip_prefix("$ ").unwrap_or(header).to_owned();
+                let bold = fg(theme.tool_result_fg).add_modifier(Modifier::BOLD);
+                let mut out = vec![Line::from(Span::styled(command, bold))];
                 if !self.folded {
                     let body: Vec<&str> = lines.collect();
                     let body = match body.split_last() {
                         Some((&"(exit code 0)", rest)) => rest,
                         _ => &body[..],
                     };
-                    out.extend(plain_lines(&body.join("\n"), fg(current().assistant_fg)));
+                    out.extend(plain_lines(&body.join("\n"), fg(theme.assistant_fg)));
                 }
-                out
+                (Some(("$", fg(theme.warning_fg))), out)
             }
             Chrome::Raw => {
-                let mut out = vec![header_line(
-                    fold_indicator(self.folded),
-                    &self.kind,
-                    None,
-                    custom_style(),
-                )];
+                let bold = custom_style().add_modifier(Modifier::BOLD);
+                let mut out = vec![Line::from(Span::styled(format!("[{}]", self.kind), bold))];
                 if !self.folded {
                     out.extend(plain_lines(&self.text, custom_style()));
                 }
-                out
+                let glyph = if self.folded { ">" } else { "v" };
+                (Some((glyph, custom_style())), out)
             }
         };
-        mark_emphasis(out, width, emphasis)
+        marked_rows(mark, out, width, emphasis)
     }
 }
 
 /// An agent report block: `Agent <name> finished`, its end word and run
 /// time, then the reply, of which a folded block shows the first line
 /// and how many more there are.
-fn report_lines(text: &str, folded: bool) -> Vec<Line<'static>> {
-    use super::tool_view::{agent_output, format_elapsed};
+fn report(text: &str, folded: bool) -> (Option<Mark>, Vec<Line<'static>>) {
+    use super::tool_view::{AgentEnd, agent_output, format_elapsed};
+    let theme = current();
     let Some(report) = kage_core::agent_report::AgentReport::parse(text) else {
-        return plain_lines(text, custom_style());
+        return (None, plain_lines(text, custom_style()));
     };
     let (body, end) = agent_output(text);
     let mut header = format!("Agent {} finished", report.name);
@@ -167,19 +190,24 @@ fn report_lines(text: &str, folded: bool) -> Vec<Line<'static>> {
     let reply = Style::default().fg(current().assistant_fg);
     let shown = if folded { 1 } else { body.len() };
     for line in body.iter().take(shown) {
-        out.push(Line::from(Span::styled(format!("  {}", line.text), reply)));
+        out.push(Line::from(Span::styled(line.text.clone(), reply)));
     }
     if body.len() > shown {
         let more = body.len() - shown;
         out.push(Line::from(Span::styled(
             format!(
-                "  ... {more} more {}",
+                "... {more} more {}",
                 if more == 1 { "line" } else { "lines" }
             ),
             Style::default().fg(current().muted_fg),
         )));
     }
-    out
+    let mark = match end {
+        Some(AgentEnd::Failed) => ("\u{2717}", Style::default().fg(theme.tool_error_rule)),
+        Some(end) if end.interrupted() => ("\u{2298}", Style::default().fg(theme.muted_fg)),
+        _ => ("\u{2713}", Style::default().fg(theme.success_fg)),
+    };
+    (Some(mark), out)
 }
 
 impl BlockWidget for CustomBlockWidget {
@@ -313,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn quiet_blocks_indent_like_assistant_text() {
+    fn quiet_blocks_carry_a_dot_in_the_mark_column() {
         let block = Block::Custom {
             kind: "kage:help".into(),
             text: "welcome to kage".into(),
@@ -326,6 +354,6 @@ mod tests {
             .iter()
             .map(|s| s.content.as_ref())
             .collect::<String>();
-        assert_eq!(text, "  welcome to kage", "indented past the rule column");
+        assert_eq!(text, "  \u{2022} welcome to kage");
     }
 }

@@ -116,6 +116,13 @@ pub const OPTIONS: &[OptionDef] = &[
         live: true,
     },
     OptionDef {
+        name: "motion",
+        path: "ui.motion",
+        kind: OptionKind::Bool { default: true },
+        doc: "Animate the cat, the marks and the line beside a running turn.",
+        live: true,
+    },
+    OptionDef {
         name: "editor",
         path: "ui.editor",
         kind: OptionKind::Choice {
@@ -674,6 +681,7 @@ fn config_value(name: &str, config: &Config) -> Option<OptionValue> {
         "theme_dark" => return ui.theme_dark.clone().map(OptionValue::Str),
         "theme_light" => return ui.theme_light.clone().map(OptionValue::Str),
         "mouse" => OptionValue::Bool(ui.mouse),
+        "motion" => OptionValue::Bool(ui.motion),
         "editor" => OptionValue::Str(
             match ui.editor {
                 EditorMode::Vim => "vim",

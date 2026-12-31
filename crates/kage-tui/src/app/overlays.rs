@@ -94,6 +94,12 @@ impl App {
             ("mouse", OptionValue::Bool(on)) => {
                 self.pending_mouse_capture = Some(*on);
             }
+            ("motion", OptionValue::Bool(on)) => {
+                crate::view::set_motion(*on);
+                if !on {
+                    self.greeting = None;
+                }
+            }
             ("editor", OptionValue::Str(editor)) => self.input.set_modeless(editor == "modeless"),
             ("timeoutlen", OptionValue::Int(ms)) => {
                 let ms = u64::try_from(*ms).unwrap_or_default();

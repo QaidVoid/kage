@@ -189,7 +189,7 @@ text you typed stays as it is. The transcript shows one line per
 resource:
 
 ```text
- > what is in @everything:test://static/resource/1
+   what is in @everything:test://static/resource/1
    attached everything:test://static/resource/1 (4 KB)
 ```
 

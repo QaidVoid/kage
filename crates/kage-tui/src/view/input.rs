@@ -28,7 +28,7 @@ const INPUT_PLACEHOLDER_NORMAL: &str = "Press i to type";
 const INPUT_PLACEHOLDER_SHELL: &str = "Run a shell command (backspace leaves shell mode)";
 
 /// The rule glyph of the input box's upper and lower edges.
-const RULE: &str = "\u{2500}";
+pub(super) const RULE: &str = "\u{2500}";
 /// The rule glyph of the used part of the context meter.
 const RULE_USED: &str = "\u{2501}";
 /// The glyph of the input box's sides.
@@ -649,7 +649,7 @@ fn paint_box(
     let plain = |cells: usize| vec![Span::styled(RULE.repeat(cells), rule)];
     let upper = edge_line(
         area.width,
-        ["\u{256d}", "\u{256e}"],
+        ["\u{256d}\u{2500}\u{2500}", "\u{256e}"],
         left,
         right,
         rule,
@@ -728,7 +728,7 @@ fn paint_box(
 #[must_use]
 pub(crate) fn flash_fits(text: &str, width: u16) -> bool {
     !text.contains(char::is_control)
-        && super::slot::EDGE_CHROME + FLASH_MARK_WIDTH + text.width() <= usize::from(width)
+        && super::slot::UPPER_EDGE_CHROME + FLASH_MARK_WIDTH + text.width() <= usize::from(width)
 }
 
 /// Paint `flash` over `area`, for a screen without an input.
@@ -754,7 +754,7 @@ fn flash_spans(flash: &Flash) -> Vec<Span<'static>> {
 }
 
 /// One edge of the input box, `width` cells wide: `left` and `right`
-/// inside the `corners`, each padded by a space, with `fill` for the
+/// between the `corners`, each padded by a space, with `fill` for the
 /// cells between. A title that does not fit is dropped, `right` first.
 fn edge_line(
     width: u16,
@@ -764,7 +764,8 @@ fn edge_line(
     rule: Style,
     fill: impl Fn(usize) -> Vec<Span<'static>>,
 ) -> Line<'static> {
-    let room = usize::from(width).saturating_sub(4);
+    let ends = corners[0].width() + corners[1].width() + 2;
+    let room = usize::from(width).saturating_sub(ends);
     let pad = |spans: &mut Vec<Span<'static>>| {
         if !spans.is_empty() {
             spans.insert(0, Span::raw(" "));

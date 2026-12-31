@@ -29,7 +29,8 @@ impl App {
         let input = InputReader::spawn()?;
         self.forward_engine_events();
         let mut engine = Some(self.wake.1.clone());
-        self.greeting = lock(&self.buffer).blocks().is_empty().then(Instant::now);
+        let fresh = crate::view::motion() && lock(&self.buffer).blocks().is_empty();
+        self.greeting = fresh.then(Instant::now);
         // Always paint once before the steady-state loop.
         let mut last_buffer_version = self.buffer_version();
         let mut last_notification_revision = self.notification_revision();

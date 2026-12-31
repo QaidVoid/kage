@@ -36,6 +36,8 @@ ui.input_max_lines = 8
   origin: default (default)
 ui.input_min_lines = 1
   origin: default (default)
+ui.motion = true
+  origin: default (default)
 ui.mouse = false
   origin: user (<tmp>/config/kage/kage.config.stav:1)
 ui.theme = "default"

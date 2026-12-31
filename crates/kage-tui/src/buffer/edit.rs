@@ -696,6 +696,50 @@ impl Buffer {
         });
     }
 
+    /// Close the turn since the last prompt with a line on its time and
+    /// the files it changed. A short turn that changed nothing gets none.
+    pub fn close_turn(&mut self, took_ms: u64) {
+        const WORTH_A_LINE_MS: u64 = 5_000;
+        let mut files = HashSet::new();
+        let (mut added, mut removed) = (0, 0);
+        for block in self.blocks.iter().rev() {
+            match block.as_ref() {
+                Block::User { .. } => break,
+                Block::ToolCall {
+                    name,
+                    input,
+                    phase: ToolPhase::Done,
+                    diff,
+                    ..
+                } if matches!(name.as_str(), "edit" | "write") => {
+                    let Some(path) = input.get("path").and_then(serde_json::Value::as_str) else {
+                        continue;
+                    };
+                    files.insert(path.to_owned());
+                    if name == "write" {
+                        let content = input.get("content").and_then(serde_json::Value::as_str);
+                        added += content.map_or(0, |text| text.lines().count());
+                        continue;
+                    }
+                    let parsed;
+                    let diff = if let Some(diff) = diff {
+                        diff.as_ref()
+                    } else {
+                        parsed = crate::view::tool_view::edit_diff(input);
+                        &parsed
+                    };
+                    added += diff.added;
+                    removed += diff.removed;
+                }
+                _ => {}
+            }
+        }
+        if took_ms >= WORTH_A_LINE_MS || !files.is_empty() {
+            let text = crate::view::custom::turn_text(took_ms, files.len(), added, removed);
+            self.push_custom(crate::view::custom::TURN_KIND, text, false);
+        }
+    }
+
     /// Replace the text of the last block when it is an unfolded
     /// custom block of `kind`, otherwise push a new one. Keeps a burst
     /// of status notices, such as provider retries, to one line.

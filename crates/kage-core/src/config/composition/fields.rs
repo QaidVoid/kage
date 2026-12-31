@@ -253,7 +253,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("model", "name" | "id" | "interleaved")
         | ("media" | "speech", "description" | "provider" | "base_url" | "api_key_env" | "model")
         | ("speech", "voice") => value.is_string(),
-        ("ui", "mouse")
+        ("ui", "mouse" | "motion")
         | ("host", "share" | "web")
         | ("models", "auto_refresh")
         | ("sessions", "checkpoints")

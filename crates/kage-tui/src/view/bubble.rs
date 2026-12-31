@@ -3,140 +3,106 @@
 use super::*;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Render a user prompt as a tinted full-width band with a thin themed
-/// left-edge rule and a `>` glyph before the first line.
+/// Columns left of the text of every block: the focus rule, a blank, the
+/// block's mark and a blank.
+pub(crate) const GUTTER: usize = 4;
+
+/// Columns kept free right of a header's right-aligned part.
+const MARGIN: usize = 2;
+
+/// Cells a row of a block `width` cells wide has for its text.
+pub(crate) fn text_width(width: u16) -> usize {
+    usize::from(width).saturating_sub(GUTTER + MARGIN).max(1)
+}
+
+/// The sign in the gutter of a block's first row, and its style. It
+/// tells what the block is, or how its tool call went, without color.
+pub(crate) type Mark = (&'static str, Style);
+
+/// Render a user prompt as a tinted full-width band with a themed
+/// left-edge rule. Its text starts in the column every block's does.
 pub(crate) fn user_block_lines(text: &str, width: u16, emphasis: Emphasis) -> Vec<Line<'static>> {
     let theme = crate::theme::current();
     let style = Style::default()
         .fg(theme.focus_color)
         .add_modifier(Modifier::BOLD);
-    let glyph = Style::default()
-        .fg(theme.user_rule)
+    let rule = Style::default()
+        .fg(emphasis.rule_color(theme.user_rule))
+        .bg(theme.user_bg)
+        .add_modifier(Modifier::BOLD | DECORATION_MARKER);
+    let band = Style::default()
+        .bg(theme.user_bg)
         .add_modifier(DECORATION_MARKER);
-    let content = text
-        .split('\n')
-        .enumerate()
-        .map(|(i, raw)| {
-            Line::from(vec![
-                Span::styled(if i == 0 { "> " } else { "  " }, glyph),
-                Span::styled(raw.to_owned(), style),
-            ])
+    let interior = usize::from(width).saturating_sub(1);
+    text.split('\n')
+        .flat_map(|raw| {
+            let line = Line::from(Span::styled(raw.to_owned(), style.bg(theme.user_bg)));
+            split_line_into_rows(line, text_width(width))
         })
-        .collect();
-    wrap_in_bubble_focused(content, theme.user_rule, theme.user_bg, width, emphasis)
+        .map(|row| {
+            let used = GUTTER - 1 + row.iter().map(Span::width).sum::<usize>();
+            let mut spans = vec![
+                Span::styled(emphasis.rule_glyph(), rule),
+                Span::styled(" ".repeat(GUTTER - 1), band),
+            ];
+            spans.extend(row);
+            spans.push(Span::styled(
+                " ".repeat(interior.saturating_sub(used)),
+                band,
+            ));
+            Line::from(spans)
+        })
+        .collect()
 }
 
-/// Width in cells of the focus-rule chrome reserved on
-/// every non-bubble block (assistant text, thinking, custom,
-/// standalone tool result). One cell for the rule glyph or its
-/// blank stand-in, one cell of padding before the body.
-pub(crate) const FOCUS_RULE_WIDTH: usize = 2;
-
-/// Prepend a left-edge focus rule to every visual row of an
-/// already-built non-bubble block's render.
+/// Put the gutter before every visual row of an already-built block,
+/// with `mark` on the first one.
 ///
-/// The column is reserved unconditionally so toggling focus does
-/// not shift the body horizontally; the rule glyph only paints while
-/// the block is focused or matches a search. The renderer additionally
-/// pre-wraps each logical line to `width - FOCUS_RULE_WIDTH` display
-/// columns so the rule prefix lands on **every** visual row, including
-/// wrapped continuations. Without the pre-wrap, ratatui's
-/// `Paragraph::wrap` would only see one logical line with the
-/// prefix and fold the rest of the text below the rule. The
-/// pre-wrap must measure in the same display-width metric ratatui
-/// uses, or a row of wide glyphs overflows and ratatui re-folds it
-/// onto a prefix-less continuation.
-pub(crate) fn mark_emphasis(
+/// The columns are reserved unconditionally, so toggling focus does not
+/// shift the body. The rule only paints while the block is focused or
+/// matches a search. Each logical line is wrapped here to the columns
+/// the gutter leaves, so the gutter lands on **every** visual row. The
+/// wrap measures in the display-width metric ratatui uses, or a row of
+/// wide glyphs would overflow and fold onto a row without a gutter.
+///
+/// The whole gutter is decoration, so a copy leaves it out.
+pub(crate) fn marked_rows(
+    mark: Option<Mark>,
     lines: Vec<Line<'static>>,
     width: u16,
     emphasis: Emphasis,
 ) -> Vec<Line<'static>> {
-    let prefix: Span<'static> = if emphasis == Emphasis::None {
-        Span::styled(
-            " ".repeat(FOCUS_RULE_WIDTH),
-            Style::default().add_modifier(DECORATION_MARKER),
-        )
+    let blank = Style::default().add_modifier(DECORATION_MARKER);
+    let rule = if emphasis == Emphasis::None {
+        Span::styled("  ", blank)
     } else {
-        let style = Style::default()
+        let style = blank
             .fg(emphasis.rule_color(crate::theme::current().focus_color))
-            .add_modifier(Modifier::BOLD)
-            .add_modifier(DECORATION_MARKER);
+            .add_modifier(Modifier::BOLD);
         Span::styled(format!("{} ", emphasis.rule_glyph()), style)
     };
-    prefix_rows(lines, width, &prefix)
-}
-
-/// Pre-wrap `lines` to the body width and start every visual row with
-/// `prefix`. A wrapped list item hangs its continuation rows under
-/// the item's text, and a wrapped quote repeats its gutter.
-fn prefix_rows(
-    lines: Vec<Line<'static>>,
-    width: u16,
-    prefix: &Span<'static>,
-) -> Vec<Line<'static>> {
-    let body_width = usize::from(width).saturating_sub(FOCUS_RULE_WIDTH).max(1);
+    let first = mark.map_or_else(
+        || Span::styled("  ", blank),
+        |(glyph, style)| {
+            let style = style.add_modifier(Modifier::BOLD | DECORATION_MARKER);
+            Span::styled(format!("{glyph} "), style)
+        },
+    );
+    let body_width = usize::from(width).saturating_sub(GUTTER).max(1);
     let mut out: Vec<Line<'static>> = Vec::with_capacity(lines.len());
     for line in lines {
         let (gutter, hang) = list_hang(&line);
-        for row_spans in split_line_hanging(line, body_width, gutter, hang) {
-            let mut spans = Vec::with_capacity(row_spans.len() + 1);
-            spans.push(prefix.clone());
-            spans.extend(row_spans);
+        for row in split_line_hanging(line, body_width, gutter, hang) {
+            let lead = if out.is_empty() {
+                first.clone()
+            } else {
+                Span::styled("  ", blank)
+            };
+            let mut spans = Vec::with_capacity(row.len() + 2);
+            spans.push(rule.clone());
+            spans.push(lead);
+            spans.extend(row);
             out.push(Line::from(spans));
-        }
-    }
-    out
-}
-
-/// Left rule plus the pads on either side of a band's content.
-const BUBBLE_CHROME: usize = 3;
-
-/// Content cells available on one row of a band `width` cells wide.
-pub(crate) fn bubble_content_width(width: u16) -> usize {
-    usize::from(width).saturating_sub(BUBBLE_CHROME).max(1)
-}
-
-/// Wrap a vector of content lines in a full-width band: each row
-/// starts with a colored left-edge rule and every cell is given the
-/// background color. Lines wider than the band wrap onto rows that
-/// carry the rule too.
-///
-/// Spans inside `content` are reused as-is except their background is
-/// overridden with `bg` so the band reads as a uniform block.
-pub(crate) fn wrap_in_bubble_focused(
-    content: Vec<Line<'static>>,
-    rule_color: Color,
-    bg: Color,
-    width: u16,
-    emphasis: Emphasis,
-) -> Vec<Line<'static>> {
-    let max_content = bubble_content_width(width);
-    let interior = max_content + BUBBLE_CHROME - 1;
-    let rule_style = Style::default()
-        .fg(emphasis.rule_color(rule_color))
-        .bg(bg)
-        .add_modifier(Modifier::BOLD)
-        .add_modifier(DECORATION_MARKER);
-    let rule_glyph = emphasis.rule_glyph();
-    let bg_only = Style::default().bg(bg).add_modifier(DECORATION_MARKER);
-    let make_row = |visual_spans: Vec<Span<'static>>| -> Line<'static> {
-        let used_width: usize = visual_spans.iter().map(|s| s.content.width()).sum();
-        let mut spans: Vec<Span<'static>> = Vec::with_capacity(visual_spans.len() + 3);
-        spans.push(Span::styled(rule_glyph.to_owned(), rule_style));
-        spans.push(Span::styled(" ", bg_only));
-        for s in visual_spans {
-            spans.push(Span::styled(s.content, s.style.bg(bg)));
-        }
-        let used = 1 + used_width;
-        if used < interior {
-            spans.push(Span::styled(" ".repeat(interior - used), bg_only));
-        }
-        Line::from(spans)
-    };
-    let mut out: Vec<Line<'static>> = Vec::with_capacity(content.len());
-    for line in content {
-        for visual_spans in split_line_into_rows(line, max_content) {
-            out.push(make_row(visual_spans));
         }
     }
     out

@@ -491,6 +491,9 @@ fn apply_update(buf: &mut Buffer, update: &SessionUpdate) {
         ),
         SessionUpdate::Turn(turn) if turn.phase == TurnPhase::End => {
             buf.finish_attempt();
+            if let Some(took) = turn.took_ms {
+                buf.close_turn(took);
+            }
         }
         SessionUpdate::Notice(notice) => push_notice(buf, notice),
         SessionUpdate::Compaction(compaction) => {

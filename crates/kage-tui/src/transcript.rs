@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ratatui::text::Line;
 
 use crate::buffer::{Block, Buffer, gap_between};
+use crate::view::widget::CardSize;
 use crate::view::{DECORATION_MARKER, Emphasis, build_block_lines, registry};
 
 /// How much of the conversation [`render`] prints, per the
@@ -36,14 +37,15 @@ impl TranscriptScope {
 /// Render `buffer` as plain text `width` columns wide, as the
 /// conversation pane paints it without focus: folds and tool rows
 /// read as they did on screen, while bands, rules and padding are
-/// dropped and trailing spaces trimmed. User prompts start with `> `
-/// and blocks are spaced as on screen. `Last` with no user
+/// dropped and trailing spaces trimmed. User prompts start with `> `,
+/// marked rows with their mark, and blocks are spaced as on screen. `Last` with no user
 /// prompt, and `None`, render nothing.
 #[must_use]
 /// Renders the transcript text for `buffer` at `width`. Uses the
 /// buffer's cached tool topology so the exit summary shares the
 /// grouping the live view built, instead of rebuilding it.
 pub fn render(buffer: &mut Buffer, width: u16, scope: TranscriptScope) -> String {
+    buffer.set_cards(CardSize::Full);
     let topology = buffer.tool_topology();
     let blocks = buffer.blocks();
     let start = match scope {
@@ -75,11 +77,20 @@ pub fn render(buffer: &mut Buffer, width: u16, scope: TranscriptScope) -> String
         };
         rows.truncate(last + 1);
         rows.drain(..first);
-        if matches!(block.as_ref(), Block::User { .. }) {
-            for (i, row) in rows.iter_mut().enumerate() {
-                if !row.is_empty() {
-                    row.insert_str(0, if i == 0 { "> " } else { "  " });
-                }
+        let mark = match block.as_ref() {
+            Block::User { .. } => Some(">".to_owned()),
+            _ => mark_of(&lines[first]),
+        };
+        if let Some(mark) = mark {
+            for (i, row) in rows.iter_mut().enumerate().filter(|(_, r)| !r.is_empty()) {
+                row.insert_str(
+                    0,
+                    &if i == 0 {
+                        format!("{mark} ")
+                    } else {
+                        "  ".into()
+                    },
+                );
             }
         }
         if let Some(above) = above {
@@ -92,6 +103,17 @@ pub fn render(buffer: &mut Buffer, width: u16, scope: TranscriptScope) -> String
         out.extend(rows);
     }
     out.join("\n")
+}
+
+/// The mark in the gutter of `line`, the first row of a block.
+fn mark_of(line: &Line<'_>) -> Option<String> {
+    let mark: String = line
+        .spans
+        .iter()
+        .take_while(|span| span.style.add_modifier.contains(DECORATION_MARKER))
+        .map(|span| span.content.trim())
+        .collect();
+    (!mark.is_empty()).then_some(mark)
 }
 
 /// The text of `line` without its decoration spans, terminal
@@ -197,7 +219,7 @@ mod tests {
              \n\
              First answer.\n\
              \n\
-             \u{2022} Ran echo hi                                        1.2s\n    hi\n\
+             \u{2713} Ran echo hi                                       1.2s\n  hi\n\
              \n\
              > second question\n  with two lines\n\
              \n\

@@ -566,11 +566,12 @@ pub const ENGINE_OPTION_GROUPS: [(&str, &[(&str, &str)]); 3] = [
 ];
 
 /// The option names that only the terminal UI acts on.
-const TERMINAL_OPTIONS: [&str; 11] = [
+const TERMINAL_OPTIONS: [&str; 12] = [
     "theme",
     "theme_dark",
     "theme_light",
     "mouse",
+    "motion",
     "editor",
     "input_min_lines",
     "input_max_lines",

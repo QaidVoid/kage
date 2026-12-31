@@ -66,6 +66,7 @@ impl BlockWidget for ToolCallAloneBlockWidget {
             elapsed_ms: (self.phase == ToolPhase::Running).then_some(elapsed),
             output: &self.progress,
             diff: self.diff.as_deref(),
+            cards: ctx.cards,
         };
         tool_row_lines(&row, width, ctx.emphasis)
     }
@@ -88,6 +89,7 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
+            cards: crate::view::widget::CardSize::Full,
         };
         ToolCallAloneBlockWidget::from_block(&buf.blocks()[0])
             .unwrap()
@@ -129,7 +131,7 @@ mod tests {
 
         buf.set_tool_phase("c1", ToolPhase::Waiting);
         let rows = header(&buf);
-        assert!(rows[0].contains("\u{2022} Run cargo test"), "{rows:?}");
+        assert!(rows[0].contains("? Run cargo test"), "{rows:?}");
         assert!(rows[0].ends_with("waiting"), "{rows:?}");
 
         buf.set_tool_phase("c1", ToolPhase::Running);

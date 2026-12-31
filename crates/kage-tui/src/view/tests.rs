@@ -391,14 +391,14 @@ fn assistant_text_renders_without_header() {
 }
 
 #[test]
-fn user_block_is_one_band_row_with_a_prompt_glyph() {
+fn user_block_is_one_band_row() {
     let mut buffer = Buffer::new();
     buffer.push_user("hello");
     let input = InputState::new();
     let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 40, 8));
     let band: Vec<&String> = lines.iter().filter(|l| l.starts_with('\u{258e}')).collect();
     assert_eq!(band.len(), 1, "no pad rows: {lines:?}");
-    assert!(band[0].contains("> hello"), "{lines:?}");
+    assert!(band[0].contains("  hello"), "{lines:?}");
 }
 
 #[test]
@@ -460,7 +460,7 @@ fn folded_read_pair_is_a_single_header_row() {
     let input = InputState::new();
     let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 90, 12));
     assert!(
-        lines.iter().any(|l| l.contains("\u{2022} Read README.md")),
+        lines.iter().any(|l| l.contains("\u{2713} Read README.md")),
         "{lines:?}"
     );
     assert!(
@@ -579,7 +579,7 @@ fn consecutive_reads_render_as_one_explored_row() {
     let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 60, 20));
     let explored = lines
         .iter()
-        .position(|l| l.contains("\u{2022} Explored 3 files"))
+        .position(|l| l.contains("\u{2713} Explored 3 files"))
         .unwrap_or_else(|| panic!("{lines:?}"));
     assert!(
         lines[explored + 1].contains("Read a.rs, b.rs, c.rs"),
@@ -709,7 +709,7 @@ fn the_fallback_focus_paints_no_rule() {
     let input = InputState::new();
     let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 40, 6));
     let row = lines.iter().find(|l| l.contains("hello")).unwrap();
-    assert!(row.starts_with("  hello"), "{row:?}");
+    assert!(row.starts_with("    hello"), "{row:?}");
 
     buffer.set_focus(Some(0));
     let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 40, 6));
@@ -2015,7 +2015,7 @@ fn a_running_agent_row_shows_its_card() {
     buffer.set_tool_phase("a1", tool_view::ToolPhase::Running);
     buffer.set_tool_progress("a1", "Read src/lib.rs\n3 tools \u{b7} 9k tok");
     let input = InputState::new();
-    let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 80, 10));
+    let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 80, 20));
     let header = lines
         .iter()
         .position(|l| l.contains("Agent explore: map exports"))
@@ -2084,7 +2084,7 @@ fn finished_agent_rows_show_their_end_and_never_the_wrapper() {
             .unwrap_or_else(|| panic!("{needle}: {lines:#?}"))
     };
     let done = row("Agent explore: map exports");
-    assert!(lines[done].contains("\u{2022} Agent"), "{lines:#?}");
+    assert!(lines[done].contains("\u{2713} Agent"), "{lines:#?}");
     assert!(lines[done].ends_with("done \u{b7} 52s"), "{lines:#?}");
     assert!(lines[done + 1].contains("{\"Button.tsx\""), "{lines:#?}");
     assert!(lines[done + 2].contains("... 2 more lines"), "{lines:#?}");
@@ -2131,7 +2131,7 @@ fn steady(rows: Vec<String>) -> Vec<String> {
         .map(|row| {
             row.chars()
                 .map(|c| {
-                    if c == '\u{25cb}' || c == '\u{25cf}' {
+                    if ('\u{25d0}'..='\u{25d3}').contains(&c) {
                         '/'
                     } else {
                         c
@@ -2484,11 +2484,9 @@ fn wrapped_list_items_hang_under_their_text() {
     let rows = snapshot_lines(&mut buffer, &InputState::new(), Rect::new(0, 0, 40, 14));
     let at = |text: &str| rows.iter().position(|r| r.contains(text)).expect(text);
     let bullet = at("\u{2022} the first");
-    assert!(rows[bullet + 1].starts_with("    "), "{rows:#?}");
-    assert!(!rows[bullet + 1].starts_with("     "), "{rows:#?}");
+    assert!(rows[bullet + 1].starts_with("      wrap"), "{rows:#?}");
     let ordered = at("1. an ordered");
-    assert!(rows[ordered + 1].starts_with("     "), "{rows:#?}");
-    assert!(!rows[ordered + 1].starts_with("      "), "{rows:#?}");
+    assert!(rows[ordered + 1].starts_with("       past"), "{rows:#?}");
 }
 
 #[test]
@@ -2627,20 +2625,20 @@ fn consecutive_tool_rows_sit_flush_between_spaced_text() {
     assert_eq!(
         lines[..14],
         [
-            "\u{258e} > fix the build",
+            "\u{258e}   fix the build",
             "",
-            "  Checking the tree.",
+            "    Checking the tree.",
             "",
-            "\u{258e} \u{2022} Ran cargo build",
-            "\u{258e}     exit: 0",
-            "\u{258e} \u{2022} Ran cargo test",
-            "\u{258e}     exit: 0",
-            "\u{258e} \u{2022} Ran git status",
-            "\u{258e}     exit: 0",
+            "  \u{2713} Ran cargo build",
+            "    exit: 0",
+            "  \u{2713} Ran cargo test",
+            "    exit: 0",
+            "  \u{2713} Ran git status",
+            "    exit: 0",
             "",
-            "  All green.",
+            "    All green.",
             "",
-            "\u{258e} > thanks",
+            "\u{258e}   thanks",
         ],
         "{lines:#?}"
     );
@@ -2691,11 +2689,11 @@ fn scroll_math_follows_the_tool_row_gaps() {
     assert_eq!(
         lines[..6],
         [
-            "\u{258e}     exit: 0",
-            "\u{258e} \u{2022} Ran cargo test",
-            "\u{258e}     exit: 0",
-            "\u{258e} \u{2022} Ran git status",
-            "\u{258e}     exit: 0",
+            "    exit: 0",
+            "  \u{2713} Ran cargo test",
+            "    exit: 0",
+            "  \u{2713} Ran git status",
+            "    exit: 0",
             "",
         ],
         "{lines:#?}"
@@ -2706,20 +2704,20 @@ fn scroll_math_follows_the_tool_row_gaps() {
 
     buffer.follow();
     let lines = snapshot_lines(&mut buffer, &input, area);
-    assert_eq!(lines[5], "\u{258e} > thanks", "{lines:#?}");
+    assert_eq!(lines[5], "\u{258e}   thanks", "{lines:#?}");
     assert_eq!(buffer.last_virtual_top(), 8);
 
-    let area = Rect::new(0, 0, 40, 8);
+    let area = Rect::new(0, 0, 40, 10);
     snapshot_lines(&mut buffer, &input, area);
     buffer.set_focus(Some(4));
     let lines = snapshot_lines(&mut buffer, &input, area);
     assert_eq!(
         buffer.scroll(),
-        Some(4),
+        Some(2),
         "the second call's bottom meets the viewport's"
     );
-    assert!(lines[0].ends_with("Ran cargo build"), "{lines:#?}");
-    assert!(lines[3].ends_with("exit: 0"), "{lines:#?}");
+    assert!(lines[2].ends_with("Ran cargo build"), "{lines:#?}");
+    assert!(lines[5].ends_with("exit: 0"), "{lines:#?}");
 }
 
 // --- Pinned todo strip ---
@@ -3102,4 +3100,71 @@ fn a_terminal_too_small_for_the_buffer_says_so() {
         rows.iter().any(|r| r.contains("terminal too small")),
         "{rows:#?}"
     );
+}
+
+/// The line beside a running turn starts under its prompt, leaves the
+/// marks alone, ends in the input box, and is gone once the turn is over.
+#[test]
+fn a_running_turn_has_a_line_down_to_the_input_box() {
+    let mut buffer = Buffer::new();
+    buffer.push_user("first");
+    buffer.append_assistant_delta("an answer");
+    buffer.finish_streaming();
+    buffer.push_user("second");
+    push_read(&mut buffer, "r1", "a.rs");
+    let area = Rect::new(0, 0, 40, 14);
+    let mut paint = |activity| {
+        let status = StatusCtx {
+            activity,
+            ..StatusCtx::default()
+        };
+        let input = InputState::new();
+        snapshot_frame(&mut buffer, &input, None, &status, None, area)
+    };
+    let rows = paint(Some("Working (3s)"));
+    let at = |text: &str| rows.iter().position(|r| r.contains(text)).expect(text);
+    let column: String = rows
+        .iter()
+        .map(|r| r.chars().nth(2).unwrap_or(' '))
+        .collect();
+    let (first, call, edge) = (at("an answer"), at("Read a.rs"), at("Working"));
+    let below = &column.chars().collect::<Vec<_>>()[..];
+    assert_eq!(below[first], ' ', "{rows:#?}");
+    assert_eq!(below[call], '\u{2713}', "{rows:#?}");
+    assert_eq!(below[call - 1], '\u{2502}', "{rows:#?}");
+    assert!(below[call + 1..edge].iter().all(|c| *c == '\u{2502}'));
+    assert_eq!(below[edge], '\u{2534}', "{rows:#?}");
+
+    let rows = paint(None);
+    assert!(
+        rows[..edge].iter().all(|r| !r.contains('\u{2502}')),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn folded_rows_shrink_with_the_window_and_keep_the_place_read() {
+    let mut buffer = Buffer::new();
+    for n in 0..20 {
+        let id = format!("c{n}");
+        buffer.push_tool_call(&id, "shell", json!({"command": format!("step {n}")}));
+        buffer.push_tool_result(&id, "stdout:\none\ntwo\nthree\nexit: 0", false);
+    }
+    let input = InputState::new();
+    let paint =
+        |buffer: &mut Buffer, height| snapshot_lines(buffer, &input, Rect::new(0, 0, 40, height));
+    paint(&mut buffer, 24);
+    buffer.set_scroll(20);
+    let rows = paint(&mut buffer, 24);
+    assert!(rows[0].contains("Ran step 5"), "{rows:#?}");
+    assert!(rows[1].ends_with("one"), "{rows:#?}");
+
+    let rows = paint(&mut buffer, 12);
+    assert!(rows[0].contains("Ran step 5"), "{rows:#?}");
+    assert!(rows[1].ends_with("three"), "{rows:#?}");
+    assert!(rows[2].contains("Ran step 6"), "{rows:#?}");
+
+    let rows = paint(&mut buffer, 8);
+    assert!(rows[0].contains("Ran step 5"), "{rows:#?}");
+    assert!(rows[1].contains("Ran step 6"), "{rows:#?}");
 }

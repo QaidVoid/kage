@@ -87,6 +87,7 @@ impl BlockWidget for ToolPairBlockWidget {
             elapsed_ms: self.duration_ms,
             output: &self.output,
             diff: self.diff.as_deref(),
+            cards: ctx.cards,
         };
         tool_row_lines(&row, width, ctx.emphasis)
     }
@@ -164,7 +165,7 @@ mod tests {
             false,
         );
         assert_eq!(rows.len(), 1, "{rows:?}");
-        assert!(rows[0].contains("\u{2022} Read README.md"), "{rows:?}");
+        assert!(rows[0].contains("\u{2713} Read README.md"), "{rows:?}");
         assert!(rows[0].ends_with("4.9s"), "{rows:?}");
         assert!(!rows[0].contains("line one"), "{rows:?}");
     }

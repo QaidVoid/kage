@@ -24,7 +24,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
 use super::display::DisplayBlockWidget;
-use super::mark_emphasis;
+use super::marked_rows;
 use super::registry::{BlockFactory, builtin_widget_for};
 use super::widget::{BlockWidget, RenderCtx};
 use crate::buffer::Block;
@@ -83,10 +83,8 @@ impl ProjectionBlockWidget {
         if let Some(fallback) = &self.fallback {
             return fallback.lines(width, ctx);
         }
-        vec![Line::styled(
-            "...",
-            Style::default().add_modifier(Modifier::DIM),
-        )]
+        let pending = Line::styled("...", Style::default().add_modifier(Modifier::DIM));
+        marked_rows(None, vec![pending], width, ctx.emphasis)
     }
 }
 
@@ -116,11 +114,15 @@ impl BlockWidget for ProjectionBlockWidget {
             Some(ProjectionFrame::Removed) => return self.builtin_lines(width, ctx),
             Some(ProjectionFrame::Failed) => {
                 let mut lines = self.builtin_lines(width, ctx);
-                lines.push(Line::from(format!(
-                    "[projection `{}` failed]",
-                    self.projection.owner()
-                )));
-                return mark_emphasis(lines, width, ctx.emphasis);
+                let note = format!("[projection `{}` failed]", self.projection.owner());
+                let mark = Some(("!", Style::default().fg(ctx.theme.warning_fg)));
+                lines.extend(marked_rows(
+                    mark,
+                    vec![Line::from(note)],
+                    width,
+                    ctx.emphasis,
+                ));
+                return lines;
             }
             Some(ProjectionFrame::Body(variants)) => match pick_variant(&variants, width, folded) {
                 Some(variant) => Display {
@@ -133,11 +135,7 @@ impl BlockWidget for ProjectionBlockWidget {
                 None => return self.builtin_lines(width, ctx),
             },
         };
-        mark_emphasis(
-            DisplayBlockWidget::new(body).lines(width, ctx),
-            width,
-            ctx.emphasis,
-        )
+        DisplayBlockWidget::new(body).lines(width, ctx)
     }
 }
 
@@ -221,6 +219,7 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
+            cards: crate::view::widget::CardSize::Full,
         }
     }
 

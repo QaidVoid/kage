@@ -320,6 +320,31 @@ impl Buffer {
         self.bump_version();
     }
 
+    /// The size folded tool rows take.
+    pub(crate) fn cards(&self) -> CardSize {
+        self.cards
+    }
+
+    /// Give folded tool rows the size `cards`. The caches of the old
+    /// size go, and a pinned viewport stays on the block it shows.
+    pub(crate) fn set_cards(&mut self, cards: CardSize) {
+        if self.cards == cards {
+            return;
+        }
+        self.cards = cards;
+        self.block_heights.fill(None);
+        self.block_render_lines.fill(None);
+        if let Some(top) = self.scroll
+            && self.prepend_anchor.is_none()
+        {
+            self.prepend_anchor = self
+                .last_block_virtual_rows
+                .iter()
+                .find(|(_, _, end)| *end > top)
+                .map(|(block, start, _)| (*block, top.saturating_sub(*start)));
+        }
+    }
+
     /// Cached rendered lines for the block at `idx`, but only if the
     /// cache entry was captured at the given `width`. The lines were
     /// rendered with `Emphasis::None`; callers that need a focused or
@@ -448,6 +473,7 @@ impl Buffer {
         // a block that changed since: the snapshot's entry for it
         // shows the old content, so the caches stay as they are.
         if snapshot.cache_clears == self.cache_clears {
+            self.cards = snapshot.cards;
             let streamed = snapshot.output_serial != self.output_serial
                 && snapshot.blocks.len() == self.blocks.len();
             let fresh = if streamed {

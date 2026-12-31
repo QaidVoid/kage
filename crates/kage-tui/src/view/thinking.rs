@@ -6,18 +6,18 @@
 //! `Thought for Ns`, or plain `Thought` when replayed from history
 //! without a stored duration. Unfolded, the text renders as markdown with the
 //! assistant renderer (`render_streaming` while live, `render` once
-//! it settles). The block flows through `mark_emphasis` for per-row
+//! it settles). The block flows through `marked_rows` for per-row
 //! wrapping and the reserved left column, so a focused or
 //! search-matching block picks up the standard accent.
 
 use std::time::Instant;
 
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::tool_view::format_seconds;
 use super::widget::{BlockWidget, RenderCtx};
-use super::{Emphasis, FOCUS_RULE_WIDTH, mark_emphasis, thinking_style, truncate_to_width};
+use super::{Emphasis, GUTTER, marked_rows, spinner_frame, thinking_style, truncate_to_width};
 use crate::buffer::Block;
 
 /// Lines of a live folded thinking block shown under its header.
@@ -82,7 +82,7 @@ impl ThinkingBlockWidget {
                 crate::markdown::render(&self.text, thinking_style())
             });
         } else if self.live {
-            let room = usize::from(width).saturating_sub(FOCUS_RULE_WIDTH);
+            let room = usize::from(width).saturating_sub(GUTTER);
             let tail: Vec<&str> = self
                 .text
                 .lines()
@@ -97,7 +97,13 @@ impl ThinkingBlockWidget {
                 ))
             }));
         }
-        mark_emphasis(out, width, emphasis)
+        let glyph = if self.live {
+            spinner_frame()
+        } else {
+            "\u{2022}"
+        };
+        let style = Style::default().fg(crate::theme::current().muted_fg);
+        marked_rows(Some((glyph, style)), out, width, emphasis)
     }
 }
 
@@ -133,7 +139,9 @@ mod tests {
     #[test]
     fn live_thinking_shows_a_timer_and_its_last_three_lines() {
         let buf = live("one\ntwo\n\nthree\nfour");
-        assert_eq!(rows(&buf), ["Thinking (0s)", "two", "three", "four"]);
+        let rows = rows(&buf);
+        assert!(rows[0].ends_with(" Thinking (0s)"), "{rows:?}");
+        assert_eq!(rows[1..], ["two", "three", "four"]);
     }
 
     #[test]
@@ -144,7 +152,7 @@ mod tests {
             buf.blocks()[0].as_ref(),
             Block::Thinking { folded: true, .. }
         ));
-        assert_eq!(rows(&buf), ["Thought for 1s"]);
+        assert_eq!(rows(&buf), ["\u{2022} Thought for 1s"]);
     }
 
     #[test]
@@ -153,7 +161,7 @@ mod tests {
         buf.toggle_fold(0);
         buf.finish_streaming();
         let rows = rows(&buf);
-        assert!(rows[0].starts_with("Thought for"), "{rows:?}");
+        assert!(rows[0].starts_with("\u{2022} Thought for"), "{rows:?}");
         assert!(rows.iter().any(|r| r == "hidden reason"), "{rows:?}");
     }
 
@@ -161,7 +169,7 @@ mod tests {
     fn replayed_thinking_reads_thought() {
         let mut buf = Buffer::new();
         buf.push_thinking("from history", None);
-        assert_eq!(rows(&buf), ["Thought"]);
+        assert_eq!(rows(&buf), ["\u{2022} Thought"]);
         buf.toggle_fold(0);
         assert!(rows(&buf).iter().any(|r| r == "from history"));
     }
@@ -184,8 +192,8 @@ mod tests {
             .map(|m| kage_core::protocol::TimelineItem::Message(std::sync::Arc::clone(m)))
             .collect();
         crate::populate_from_history(&mut buf, &timeline, &std::collections::HashMap::new());
-        assert_eq!(rows_at(&buf, 0), ["Thought for 11s"]);
-        assert_eq!(rows_at(&buf, 1), ["Thought"]);
+        assert_eq!(rows_at(&buf, 0), ["\u{2022} Thought for 11s"]);
+        assert_eq!(rows_at(&buf, 1), ["\u{2022} Thought"]);
     }
 
     #[test]

@@ -286,6 +286,7 @@ pub fn render(
         buffer,
         status.search_pattern,
         status.search_match_set,
+        status.activity.is_some(),
     );
     if let Some(area) = start_area(buffer, regions.buffer).filter(|_| status.breadcrumb.is_none()) {
         slot::render_start(frame, area, &sources);
@@ -308,6 +309,7 @@ pub fn render(
     slot::render_activity(frame, activity_area, &sources);
     render_todo_box(frame, todo_area, &todos);
     render_input(frame, regions, input, &sources);
+    join_turn_line(frame, regions);
     if let Some(cl) = cmdline {
         render_cmdline_line(frame, first_footer_row(regions.footer), cl);
         render_cmdline_error(frame, regions, cl);
@@ -335,6 +337,22 @@ pub fn render(
         render_too_small_notice(frame);
     }
     capture_and_overlay(frame, regions, buffer, screen_selection, captured_rows);
+}
+
+/// Let the line beside a running turn end in the upper edge of the input
+/// box when it reaches it.
+fn join_turn_line(frame: &mut Frame, regions: Regions) {
+    let edge = regions.input;
+    let x = edge.x + buffer::MARK_COLUMN;
+    if edge.height == 0 || edge.y == 0 || x >= edge.right() {
+        return;
+    }
+    let cells = frame.buffer_mut();
+    if cells[(x, edge.y - 1)].symbol() == buffer::TURN_LINE
+        && cells[(x, edge.y)].symbol() == input::RULE
+    {
+        cells[(x, edge.y)].set_symbol("\u{2534}");
+    }
 }
 
 /// One centered line painted when the fixed chrome leaves the
@@ -551,13 +569,10 @@ pub(crate) use modeline::input_visual_cursor;
 // Re-exports so sibling block widgets keep resolving `super::*` helpers
 // and the host (`app`) keeps its `view::*` entry points after the split.
 pub(crate) use blocks::{
-    ToolRow, assistant_style, custom_style, fold_indicator, header_line, prefix_line,
-    thinking_style, tool_call_style, tool_group_lines, tool_row_lines,
+    ToolRow, assistant_style, custom_style, thinking_style, tool_call_style, tool_group_lines,
+    tool_row_lines,
 };
-pub(crate) use bubble::{
-    FOCUS_RULE_WIDTH, bubble_content_width, mark_emphasis, plain_lines, user_block_lines,
-    wrap_in_bubble_focused,
-};
+pub(crate) use bubble::{GUTTER, Mark, marked_rows, plain_lines, text_width, user_block_lines};
 pub use buffer::CapturedCell;
 pub(crate) use buffer::build_block_lines;
 pub use input::{AgentRow, AgentRowState, PendingPrompt};
@@ -567,7 +582,7 @@ pub(crate) use input::{
 };
 pub(crate) use mark::GREETING;
 pub use modeline::input_visual_row_count;
-pub(crate) use modeline::{animation_frame, spinner_frame};
+pub(crate) use modeline::{animation_frame, motion, set_motion, spinner_frame};
 pub(crate) use slot::START_SESSIONS;
 
 #[cfg(test)]

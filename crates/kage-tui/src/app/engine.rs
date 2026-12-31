@@ -342,10 +342,14 @@ impl App {
             } => self.question_asked(request_id, tool_call_id, &questions),
             HostEvent::RunStarted => self.run_started = Some(Instant::now()),
             HostEvent::RunEnded { outcome } => {
-                self.run_started = None;
+                let started = self.run_started.take();
                 self.compacting = None;
                 self.pending_compaction_before = None;
                 self.end_run(self.active_session.unwrap_or_default(), &outcome);
+                if let Some(at) = started {
+                    let took = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    lock(&self.root_buffer).close_turn(took);
+                }
                 self.end_swarm_oneshot();
             }
             HostEvent::McpServers { servers } => self.set_mcp_servers(servers),

@@ -27,7 +27,7 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::widget::{BlockWidget, RenderCtx};
-use super::{DECORATION_MARKER, Emphasis, FOCUS_RULE_WIDTH};
+use super::{DECORATION_MARKER, Emphasis, GUTTER};
 use crate::image::MAX_IMAGE_BYTES;
 use crate::theme::Theme;
 
@@ -101,11 +101,7 @@ impl BlockWidget for DisplayBlockWidget {
         if width == 0 {
             return Vec::new();
         }
-        let gutter = if width < FOCUS_RULE_WIDTH + MIN_BODY {
-            0
-        } else {
-            FOCUS_RULE_WIDTH
-        };
+        let gutter = if width < GUTTER + MIN_BODY { 0 } else { GUTTER };
         let mut rows = Rows {
             theme: ctx.theme,
             width: width - gutter,
@@ -303,7 +299,7 @@ impl Rows<'_> {
         };
         let prefix = match rule {
             Some(color) => Span::styled(
-                format!("{} ", emphasis.rule_glyph()),
+                format!("{:<gutter$}", emphasis.rule_glyph()),
                 fg(color).add_modifier(Modifier::BOLD | DECORATION_MARKER),
             ),
             None => Span::styled(

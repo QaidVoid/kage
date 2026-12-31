@@ -66,9 +66,12 @@ ui = {
     # theme_light = "kage-dawn"
     # capture terminal mouse events. Toggle at runtime with /mouse.
     mouse = true
+    # animate the cat, the marks of running calls and the line beside a
+    # running turn. false keeps all of them still.
+    motion = true
     # prompt editing style: "modeless" or "vim".
     editor = "modeless"
-    # input box sizing (content rows, not counting its two rules).
+    # input box sizing (content rows, not counting its two edges).
     # the box grows with what you type, from input_min_lines up to
     # input_max_lines, then scrolls internally. raise the max for a
     # bigger composing area. min floored at 1, max capped at 64.
@@ -279,6 +282,7 @@ says when a change made in the dialog applies.
 | `theme_dark` | `ui.theme_dark` | a bundled or user theme name | `"kage-shadow"` | at once |
 | `theme_light` | `ui.theme_light` | a bundled or user theme name | `"kage-dawn"` | at once |
 | `mouse` | `ui.mouse` | boolean | `true` | at once |
+| `motion` | `ui.motion` | boolean | `true` | at once |
 | `editor` | `ui.editor` | `"vim"` or `"modeless"` | `"modeless"` | at once |
 | `input_min_lines` | `ui.input_min_lines` | 1 to 64 | `1` | at once |
 | `input_max_lines` | `ui.input_max_lines` | 1 to 64 | `8` | at once |

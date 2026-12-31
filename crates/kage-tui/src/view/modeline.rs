@@ -1,5 +1,7 @@
 //! Modeline, chrome, spinner, and input geometry.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 
 use crate::theme::Slot;
@@ -42,69 +44,116 @@ pub(super) fn mode_label(mode: kage_core::permissions::PermissionAction) -> &'st
     }
 }
 
-/// Pick a spinner glyph keyed off wall-clock time so the modeline
-/// ticks while the agent is working without us having to thread a
-/// frame counter through `App::draw`. A pulsing dot from the Geometric
-/// Shapes block, one of the few symbol ranges terminal fonts ship
-/// reliably; rarer ranges paint as a blank or hollow box.
-const SPINNER_FRAMES: &[&str] = &["\u{25cb}", "\u{25cf}"];
+/// Whether anything on the screen moves by the clock, from `ui.motion`.
+static MOTION: AtomicBool = AtomicBool::new(true);
 
-/// How long one spinner frame holds before the next. A two-frame dot
-/// pulse only reads as calm well above a blink; 400ms per state keeps
-/// it noticeable without flicker.
-const SPINNER_FRAME_MS: u128 = 400;
+/// Turn everything that moves by the clock on or off.
+pub(crate) fn set_motion(on: bool) {
+    MOTION.store(on, Ordering::Relaxed);
+}
 
-/// Index into the spinner frame table for the current wall-clock
-/// instant. The frame advances on a 400ms cadence, an 800ms cycle.
-fn spinner_frame_index() -> usize {
-    let now = std::time::SystemTime::now()
+/// Whether things on the screen may move by the clock.
+pub(crate) fn motion() -> bool {
+    MOTION.load(Ordering::Relaxed)
+}
+
+/// The wall clock in milliseconds. Everything that moves takes its step
+/// from it, so a paint needs no frame counter.
+fn clock_ms() -> u128 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    ((now / SPINNER_FRAME_MS) as usize) % SPINNER_FRAMES.len()
+        .map_or(0, |d| d.as_millis())
 }
 
-pub(crate) fn spinner_frame() -> &'static str {
-    SPINNER_FRAMES[spinner_frame_index()]
-}
+/// The mark of running work: a turning half moon from the Geometric
+/// Shapes block, one of the few symbol ranges terminal fonts ship
+/// reliably. Rarer ranges paint as a blank or a hollow box.
+const SPINNER_FRAMES: &[&str] = &["\u{25d0}", "\u{25d3}", "\u{25d1}", "\u{25d2}"];
+
+/// How long one spinner frame holds before the next: slow enough to
+/// read as calm, and few repaints for a long run.
+const SPINNER_FRAME_MS: u128 = 400;
 
 /// The eyes of the kage cat during a run and how long each look holds,
 /// in milliseconds: left, ahead, right, ahead, and a blink.
 const EYES_WORKING: [(&str, u128); 5] = [
     ("\u{258c}  \u{258c}", 1000),
-    ("\u{2590}  \u{258c}", 600),
+    (EYES_AHEAD, 600),
     ("\u{2590}  \u{2590}", 1000),
-    ("\u{2590}  \u{258c}", 600),
+    (EYES_AHEAD, 600),
     ("\u{2500}  \u{2500}", 150),
 ];
+
+/// The open eyes of the kage cat, looking ahead.
+const EYES_AHEAD: &str = "\u{2590}  \u{258c}";
 
 /// The half-closed eyes of the kage cat between runs.
 pub(super) const EYES_RESTING: &str = "\u{2597}  \u{2596}";
 
-/// Index into [`EYES_WORKING`] for the current wall-clock instant.
-fn eyes_frame_index() -> usize {
-    let cycle: u128 = EYES_WORKING.iter().map(|(_, hold)| hold).sum();
-    let mut at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
-        % cycle;
-    for (index, (_, hold)) in EYES_WORKING.iter().enumerate() {
-        if at < *hold {
-            return index;
+/// How long the light on the line beside a running turn rests on a row.
+const LIGHT_MS: u128 = 90;
+
+/// What the clock alone moves on the screen during a run, at one moment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Moving {
+    spinner: &'static str,
+    eyes: &'static str,
+    /// Steps the light on the turn line has taken, while it moves.
+    light: Option<u128>,
+    /// Whole seconds, which the timers show even when nothing moves.
+    seconds: u128,
+}
+
+impl Moving {
+    fn at(ms: u128, motion: bool) -> Self {
+        let seconds = ms / 1000;
+        if !motion {
+            return Self {
+                spinner: SPINNER_FRAMES[0],
+                eyes: EYES_AHEAD,
+                light: None,
+                seconds,
+            };
         }
-        at -= hold;
+        let turns = SPINNER_FRAMES.len() as u128;
+        let frame = usize::try_from(ms / SPINNER_FRAME_MS % turns).unwrap_or(0);
+        let mut left = ms % EYES_WORKING.iter().map(|(_, hold)| hold).sum::<u128>();
+        let eyes = EYES_WORKING.iter().find(|(_, hold)| {
+            let shown = left < *hold;
+            left = left.saturating_sub(*hold);
+            shown
+        });
+        Self {
+            spinner: SPINNER_FRAMES[frame],
+            eyes: eyes.map_or(EYES_AHEAD, |(eyes, _)| eyes),
+            light: Some(ms / LIGHT_MS),
+            seconds,
+        }
     }
-    0
+}
+
+/// What the clock moves right now. The event loop repaints a run when it
+/// differs from the last paint.
+pub(crate) fn animation_frame() -> Moving {
+    Moving::at(clock_ms(), motion())
+}
+
+pub(crate) fn spinner_frame() -> &'static str {
+    animation_frame().spinner
 }
 
 /// The eyes of the kage cat at this moment of a run.
 pub(super) fn eyes_working() -> &'static str {
-    EYES_WORKING[eyes_frame_index()].0
+    animation_frame().eyes
 }
 
-/// What the clock alone moves on the screen during a run. The event loop
-/// repaints when it differs from the last paint.
-pub(crate) fn animation_frame() -> (usize, usize) {
-    (spinner_frame_index(), eyes_frame_index())
+/// The row of a turn line `rows` long that the light is on, if any. It
+/// walks down the line, then stays away for a while.
+pub(super) fn turn_light(rows: u16) -> Option<u16> {
+    let cycle = u128::from(rows) + 12;
+    u16::try_from(animation_frame().light? % cycle)
+        .ok()
+        .filter(|row| *row < rows)
 }
 
 pub(crate) fn mode_border_color(theme: &crate::theme::Theme, mode: Mode) -> Color {
@@ -271,5 +320,13 @@ mod tests {
         );
         assert_eq!(c.fg, Some(Color::White));
         assert_eq!(c.bg, Some(bubble));
+    }
+
+    #[test]
+    fn only_the_seconds_move_without_motion() {
+        let still = Moving::at(5_000, false);
+        assert!((5_000..6_000).all(|ms| Moving::at(ms, false) == still));
+        assert_ne!(Moving::at(6_000, false), still, "timers still count");
+        assert_ne!(Moving::at(5_500, true), Moving::at(5_000, true));
     }
 }

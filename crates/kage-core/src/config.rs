@@ -986,6 +986,9 @@ pub struct UiConfig {
     pub theme_light: Option<String>,
     /// Whether mouse events are captured by the TUI.
     pub mouse: bool,
+    /// Whether the TUI animates the cat, the marks of running calls and
+    /// the line beside a running turn.
+    pub motion: bool,
     /// Prompt-input editing model.
     pub editor: EditorMode,
     /// Minimum content rows the input card holds (before chrome).
@@ -1017,6 +1020,7 @@ impl Default for UiConfig {
             theme_dark: None,
             theme_light: None,
             mouse: true,
+            motion: true,
             editor: EditorMode::default(),
             input_min_lines: 1,
             input_max_lines: 8,

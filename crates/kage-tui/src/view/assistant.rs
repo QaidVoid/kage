@@ -7,16 +7,16 @@
 //! is wasted work. Finished blocks run the full
 //! [`crate::markdown::render`], which adds syntect highlighting to
 //! code fences. Focus or a search match adds the left-edge marker via
-//! `mark_emphasis`; an unfocused reply has no rule.
+//! `marked_rows`; an unfocused reply has no rule.
 
 use ratatui::text::Line;
 
 use super::widget::{BlockWidget, RenderCtx};
-use super::{Emphasis, assistant_style, mark_emphasis};
+use super::{Emphasis, assistant_style, marked_rows};
 
 /// Renders a [`crate::buffer::Block::Assistant`] as live markdown (structure now,
 /// code highlighted once the turn finishes), with the usual
-/// `mark_emphasis` left rule when focused or matching a search.
+/// `marked_rows` left rule when focused or matching a search.
 #[derive(Clone, Debug)]
 pub struct AssistantBlockWidget {
     text: String,
@@ -44,7 +44,7 @@ impl AssistantBlockWidget {
         } else {
             crate::markdown::render(&self.text, assistant_style())
         };
-        mark_emphasis(body, width, emphasis)
+        marked_rows(None, body, width, emphasis)
     }
 }
 
@@ -66,6 +66,7 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
+            cards: crate::view::widget::CardSize::Full,
         }
     }
 

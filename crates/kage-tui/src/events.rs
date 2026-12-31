@@ -1457,7 +1457,7 @@ mod tests {
         }
         let rendered = |buf: &SharedBuffer| {
             let mut buf = lock(buf);
-            let backend = ratatui::backend::TestBackend::new(60, 12);
+            let backend = ratatui::backend::TestBackend::new(60, 24);
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
             let input = crate::input::InputState::new();
             terminal

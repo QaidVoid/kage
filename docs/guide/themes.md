@@ -128,19 +128,19 @@ second column.
 | --- | --- | --- |
 | `bg` | `KageNormal` bg | the whole-frame canvas behind every block |
 | `assistant_fg` | `KageNormal` fg | assistant text |
-| `user_bg` | `KageUserBubble` bg | prompt bubble fill |
-| `user_rule` | `KageUserRule` fg | prompt bubble left rule |
-| `assistant_rule` | `KageAssistantRule` fg | idle left spine on assistant turns |
+| `user_bg` | `KageUserBubble` bg | fill of a prompt in the conversation |
+| `user_rule` | `KageUserRule` fg | left rule of a prompt, and the light on the line beside a running turn |
+| `assistant_rule` | `KageAssistantRule` fg | the line beside a running turn |
 | `thinking_fg` | `KageThinking` fg | thinking text |
 | `custom_fg` | `KageCustom` fg | custom block text |
-| `tool_bg` | `KageTool` bg | tool block fill |
+| `tool_bg` | `KageTool` bg | fill of the input box |
 | `tool_result_fg` | `KageTool` fg | tool result text |
-| `tool_error_bg` | `KageToolError` bg | failed tool block fill |
+| `tool_error_bg` | `KageToolError` bg | not painted by the built-in screens |
 | `tool_error_fg` | `KageToolError` fg | failed tool result text |
-| `tool_pending_bg` | `KageToolPending` bg | running tool block fill |
-| `tool_rule` | `KageToolRule` fg | tool block left rule |
-| `tool_error_rule` | `KageToolErrorRule` fg | failed tool block left rule |
-| `tool_pending_rule` | `KageToolPendingRule` fg | running tool block left rule |
+| `tool_pending_bg` | `KageToolPending` bg | not painted by the built-in screens |
+| `tool_rule` | `KageToolRule` fg | commands in tool output |
+| `tool_error_rule` | `KageToolErrorRule` fg | mark of a failed tool call, and removed lines |
+| `tool_pending_rule` | `KageToolPendingRule` fg | mark of a queued or running tool call |
 | `muted_fg` | `KageMuted` fg | secondary hints and metadata |
 | `match_color` | `KageMatch` bg | search match |
 | `selection_color` | `KageSelection` bg | visual selection |
@@ -186,7 +186,7 @@ another group, and `groups` can replace them like any other:
 | `KageWorking` | `KageMuted` | what the run is doing, on the input box |
 | `KagePlan` | `KageInputBorderInsert` | the `plan` chip on the input box while [plan mode](/guide/plan-mode) is on |
 | `KageInputCommand` | `KageInputGlyph` | a command that opens the draft, such as `/model` |
-| `KageApproval` | `KageWarning` | approval panel rules, title and selected option, and the bullet of a tool call waiting for approval |
+| `KageApproval` | `KageWarning` | approval panel rules, title and selected option, and the mark of a tool call waiting for approval |
 | `KageDiffAdd` | `KageSuccess` | `+` lines in edit rows and approvals |
 | `KageDiffDelete` | `KageToolErrorRule` | `-` lines in edit rows and approvals |
 

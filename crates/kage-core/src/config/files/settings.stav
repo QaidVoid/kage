@@ -9,6 +9,7 @@ struct Ui {
     theme_dark: Option<Str>
     theme_light: Option<Str>
     mouse: Option<Bool>
+    motion: Option<Bool>
     editor: Option<Str>
     input_min_lines: Option<Int>
     input_max_lines: Option<Int>

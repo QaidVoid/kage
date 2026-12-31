@@ -16,12 +16,12 @@ use std::time::{Duration, Instant};
 /// still trips it.
 const TIME_BUDGET: Duration = Duration::from_millis(300);
 
-/// Peak resident memory (`VmHWM`) ceiling for one refresh. Release
-/// runs of the frozen fixture measured peaks of 6,396 to 8,384 KiB;
-/// the budget sits roughly twice the observed peak because CI
-/// runners and allocators differ, so no machine's peak sits exactly
-/// on the line a catalog format change has to squeeze under.
-const MEMORY_BUDGET_KIB: u64 = 16 * 1024;
+/// Ceiling for the peak memory of one refresh, without the files it maps.
+/// Release runs of the frozen fixture measured peaks of 1,400 to 2,328
+/// KiB; the budget sits roughly twice above them because CI runners and
+/// allocators differ, so no machine's peak sits exactly on the line a
+/// catalog format change has to squeeze under.
+const MEMORY_BUDGET_KIB: u64 = 5 * 1024;
 
 /// Byte length of the frozen fixture: a different catalog must fail
 /// the test loudly instead of quietly re-baselining the budgets.
@@ -44,23 +44,26 @@ fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/catalog.json")
 }
 
-/// Peak resident memory of `pid`, the `VmHWM` line of its status file,
-/// in KiB. `None` once the process is gone, since an exited process
-/// has no memory to report.
-fn vm_hwm_kib(pid: u32) -> Option<u64> {
-    std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("VmHWM:"))
-        .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
+/// Peak resident memory of `pid` without the files it maps, in KiB: the
+/// `VmHWM` line of its status file less the `RssFile` line. How much of the
+/// program file counts as resident depends on the page cache, and differs
+/// by megabytes between two copies of one binary. `None` once the process
+/// is gone, since an exited process has no memory to report.
+fn own_peak_kib(pid: u32) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let kib = |name: &str| -> Option<u64> {
+        let value = status.lines().find_map(|line| line.strip_prefix(name))?;
+        value.trim().trim_end_matches("kB").trim().parse().ok()
+    };
+    Some(kib("VmHWM:")?.saturating_sub(kib("RssFile:")?))
 }
 
 /// One `kage models refresh` of the frozen catalog in a fresh isolated
 /// environment, run to exit with its peak memory polled while it
-/// lives, each successful read kept since `VmHWM` only grows. Asserts
+/// lives. Asserts
 /// the child succeeded and reported the frozen catalog's model count.
 /// Returns the child's wall-clock time from spawn to exit and its
-/// peak resident memory in KiB.
+/// peak memory in KiB, without mapped files.
 fn measure_refresh() -> (Duration, u64) {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config/kage");
@@ -89,9 +92,7 @@ fn measure_refresh() -> (Duration, u64) {
         .unwrap();
     let mut peak = None;
     let status = loop {
-        if let Some(hwm) = vm_hwm_kib(child.id()) {
-            peak = Some(hwm);
-        }
+        peak = peak.max(own_peak_kib(child.id()));
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }

@@ -319,6 +319,17 @@ pub fn check_inputs(
     check_inputs_in_project(inputs, command_ids, None)
 }
 
+/// The text of a theme file with the fields of `theme`, which are those
+/// of the theme schema.
+///
+/// # Errors
+///
+/// Names the field that the schema does not have or that has the wrong
+/// type.
+pub fn render_theme(theme: &serde_json::Value) -> Result<String, String> {
+    kage_core::data::render(THEME_SCHEMA, theme)
+}
+
 /// Check the theme `name` in the file at `path`, which may be a link.
 ///
 /// # Errors

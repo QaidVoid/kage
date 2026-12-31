@@ -592,7 +592,7 @@ pub(crate) enum PluginAction {
         name: String,
     },
     /// Grant a plugin capabilities in `plugins.capabilities`. Without
-    /// names, grants everything a package's plugin.toml declares.
+    /// names, grants everything a package's kage.plugin.stav declares.
     Grant {
         /// Plugin name.
         name: String,

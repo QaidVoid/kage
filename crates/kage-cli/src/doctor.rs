@@ -367,16 +367,19 @@ fn check_config(workdir: &Path) -> Check {
                 .chain(project_exists.then_some(&project))
                 .map(|path| path.display().to_string())
                 .collect();
-            let hint = if files.is_empty() {
-                "check the KAGE_* environment variables".to_owned()
+            let moved = |path: &Path| kage_core::config::files::check_migrated(path).is_err();
+            let hint = if user.as_deref().is_some_and(moved) || moved(&project) {
+                None
+            } else if files.is_empty() {
+                Some("check the KAGE_* environment variables".to_owned())
             } else {
-                format!("fix the error in {}", files.join(" or "))
+                Some(format!("fix the error in {}", files.join(" or ")))
             };
             Check {
                 name: "config",
                 status: Status::Fail,
                 body: err.to_string(),
-                hint: Some(hint),
+                hint,
             }
         }
     }

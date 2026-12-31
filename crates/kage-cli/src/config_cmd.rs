@@ -30,7 +30,7 @@ pub(crate) fn run(action: ConfigAction) -> ExitCode {
     }
 }
 
-/// A file an older kage kept in JSON, and how to convert it.
+/// A file of an older kage, and how to convert it.
 struct OldFile {
     old: PathBuf,
     new: PathBuf,
@@ -147,7 +147,7 @@ fn migrate() -> ExitCode {
             }
         }
     }
-    for OldFile { old, new, convert } in old_files() {
+    for OldFile { old, new, convert } in old_files().into_iter().chain(old_themes()) {
         found = true;
         match convert(&old, &new) {
             Ok(()) => println!(
@@ -164,11 +164,80 @@ fn migrate() -> ExitCode {
     if !found {
         println!("nothing to convert");
     }
+    let lua = lua_leftovers();
+    if !lua.is_empty() {
+        println!("Lua no longer loads. To keep these, write them anew as Stav packages:");
+        for path in lua {
+            println!("  {}", path.display());
+        }
+    }
+    #[cfg(unix)]
+    if let Some(version) = crate::shared_host::other_version() {
+        println!(
+            "a shared host of kage {version} still runs and saves to the old files. Stop it with `kage host stop`"
+        );
+    }
     if failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// The TOML themes of an older kage that have no Stav file yet.
+fn old_themes() -> Vec<OldFile> {
+    let entries = crate::themes_dir().and_then(|dir| dir.read_dir().map_err(|e| e.to_string()));
+    let mut themes: Vec<OldFile> = entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|old| old.extension().is_some_and(|ext| ext == "toml"))
+        .map(|old| OldFile {
+            new: old.with_extension("theme.stav"),
+            old,
+            convert: convert_theme,
+        })
+        .filter(|theme| !theme.new.exists())
+        .collect();
+    themes.sort_by(|a, b| a.old.cmp(&b.old));
+    themes
+}
+
+fn convert_theme(old: &Path, new: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(old).map_err(|err| err.to_string())?;
+    let theme: Value = toml::from_str(&text).map_err(|err| err.message().to_owned())?;
+    let body = kage_plugin::typed_input::render_theme(&theme)?;
+    let name = old.file_stem().unwrap_or_default().to_string_lossy();
+    kage_core::fsutil::atomic_write(new, body.as_bytes()).map_err(|err| err.to_string())?;
+    kage_plugin::typed_input::check_theme(new, &name)
+        .map(drop)
+        .map_err(|err| {
+            let _ = std::fs::remove_file(new);
+            err.to_string()
+        })
+}
+
+/// The Lua files of an older kage: `init.lua` and `lua/` beside the
+/// settings, and the scripts and packages of the plugins directory.
+fn lua_leftovers() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if let Ok(config) = crate::paths::config_dir() {
+        found.extend([config.join("init.lua"), config.join("lua")]);
+        found.retain(|path| path.exists());
+    }
+    let plugins = crate::plugins_dir().and_then(|dir| dir.read_dir().map_err(|e| e.to_string()));
+    let entries = plugins.into_iter().flatten().flatten();
+    let mut plugins: Vec<PathBuf> = entries
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().is_some_and(|ext| ext == "lua")
+                || (path.join("init.lua").exists() && !kage_plugin::package::is_package(path))
+        })
+        .collect();
+    plugins.sort();
+    found.extend(plugins);
+    found
 }
 
 /// Write the settings of the TOML file `old` to the new Stav file

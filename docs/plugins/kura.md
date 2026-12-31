@@ -1,7 +1,7 @@
 # kura
 
 **kura** (蔵, storehouse) is kage's plugin registry. It holds reviewed
-[packages](/plugins/#what-a-package-contains), and `kage plugin`
+[packages](/plugins/#files), and `kage plugin`
 installs them by name.
 The packages live in
 [QaidVoid/kage-kura](https://github.com/QaidVoid/kage-kura), which is

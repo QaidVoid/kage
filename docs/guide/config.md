@@ -41,7 +41,9 @@ Comments are not carried over.
 
 The same command converts what an older kage saved in JSON: your
 credentials, MCP logins, trusted projects and state. Until you run it,
-kage stops with a message that names those files.
+kage stops with a message that names those files. It also converts your
+own TOML themes. At the end it lists the Lua files that no longer load,
+and says when the shared host of the older kage still runs.
 
 ## all settings
 

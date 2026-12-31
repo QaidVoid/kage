@@ -187,7 +187,11 @@ fn migrate_converts_the_old_files_and_names_what_it_left_out() {
     let sandbox = Sandbox::new();
     let user = sandbox.path("config/kage/config.toml");
     let project = sandbox.path("project/.kage/config.toml");
+    let theme = sandbox.path("config/kage/themes/night.toml");
+    let plugin = sandbox.path("config/kage/plugins/old.lua");
     for (path, text) in [
+        (&theme, "[colors]\nbg = \"#11131a\"\n"),
+        (&plugin, "kage.notify('hi')\n"),
         (
             &user,
             r#"[ui]
@@ -232,6 +236,7 @@ web = ["net", "tools"]
         "tools.write.timeout",
         "providers.custom.relay.models.colour",
         "plugins.capabilities.web: net",
+        "plugins/old.lua",
     ] {
         assert!(stdout.contains(left_out), "{left_out}: {stdout}");
     }
@@ -249,6 +254,9 @@ web = ["net", "tools"]
     assert_eq!(config.plugins.capabilities["web"], ["tools"]);
     let config = Config::load(&sandbox.path("project/.kage/kage.config.stav")).unwrap();
     assert!(!config.ui.mouse);
+
+    let night = std::fs::read_to_string(theme.with_extension("theme.stav")).unwrap();
+    assert!(night.contains("#11131a"), "{night}");
 
     let converted = std::fs::read(sandbox.path("config/kage/kage.config.stav")).unwrap();
     std::fs::write(&user, "[ui]\nmouse = false\n").unwrap();

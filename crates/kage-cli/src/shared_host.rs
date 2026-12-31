@@ -163,6 +163,13 @@ fn serve(
     Ok(())
 }
 
+/// The version of the running shared host, when it is not this one.
+pub(crate) fn other_version() -> Option<String> {
+    let dir = crate::paths::runtime_dir().ok()?;
+    let version = lock_held(&dir).then(|| read_record(&dir))??.version;
+    (version != kage_core::build::version()).then_some(version)
+}
+
 /// Entry point for `kage host status`.
 pub(crate) fn status() -> ExitCode {
     let dir = match crate::paths::runtime_dir() {

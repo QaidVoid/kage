@@ -900,6 +900,7 @@ mod tests {
     use kage_client::Frame;
     use serde_json::json;
     use smudge::core::app::AppConfig;
+    use smudge::text::TextDocument;
 
     use super::*;
 
@@ -963,5 +964,37 @@ mod tests {
             nodes.iter().any(|it| shown(&it.label) || shown(&it.value)),
             "the message waits for the next answer"
         );
+    }
+
+    #[test]
+    fn a_second_prompt_waits_in_the_composer_while_a_session_opens() {
+        let (mut app, state) = idle_session();
+        state.store.borrow_mut().show_welcome();
+        state.refresh();
+        app.frame();
+        let _ = state.store.borrow_mut().take_outgoing();
+        let send = composer::submit_handler(&state);
+        for text in ["the first", "the second"] {
+            state.composer_text.set(TextDocument::from(text));
+            send(false);
+            app.frame();
+        }
+        assert_eq!(state.draft.get().text, "the second");
+
+        let sent = state.store.borrow_mut().take_outgoing();
+        let [Frame::Request { id, method, .. }] = &sent[..] else {
+            panic!("only the open went out: {sent:?}");
+        };
+        assert_eq!(method, "session/new");
+        state.store.borrow_mut().absorb(Frame::Success {
+            id: id.clone(),
+            result: json!({ "sessionId": "two" }),
+        });
+        state.refresh();
+        for _ in 0..3 {
+            app.frame();
+        }
+        assert_eq!(state.store.borrow().active_id(), Some("two"));
+        assert_eq!(state.draft.get().text, "the second");
     }
 }

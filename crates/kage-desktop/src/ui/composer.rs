@@ -859,10 +859,10 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     let welcome = state.welcome_open.clone();
     // Sends the draft, or steers the running turn when `steer` is set and
     // the agent advertises it. A package's or a built-in slash command runs
-    // instead of prompting; the text stays when the command needed a session
-    // that is missing or got arguments it does not take. A session another kage
-    // process records takes nothing, and the text stays. A command takes its
-    // pastes as text.
+    // instead of prompting, and takes its pastes as text. The text stays when
+    // nothing took it: while a session opens for an earlier prompt, when a
+    // command needs a session that is missing or got arguments it does not
+    // take, and when another kage process records the session.
     move |steer: bool| {
         let mut prompt = draft.get();
         if names_command(&store.borrow(), &prompt.text) {
@@ -952,8 +952,16 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
                     .active_session()
                     .is_some_and(|session| session.running || session.in_turn);
                 let steer_ok = store.state().steer_available();
-                if store.active_id().is_none() && !store.pending_prompt() {
-                    store.open_with_prompt(prompt);
+                if store.active_id().is_none() {
+                    if store.pending_prompt() {
+                        store.note(
+                            NoticeTone::Info,
+                            "Your session is still opening. Send this once it is open.",
+                        );
+                        cleared = false;
+                    } else {
+                        store.open_with_prompt(prompt);
+                    }
                 } else if steer && running && steer_ok {
                     // An external session cannot steer, so the text
                     // queues as a plain prompt instead.

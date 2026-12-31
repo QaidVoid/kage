@@ -1574,7 +1574,9 @@ impl Store {
     /// the initialize, so an id the old link used is never handed out
     /// again.
     pub fn handshake(&mut self, replay_sessions: bool) {
-        self.opening = None;
+        if self.opening.take().is_some() {
+            self.returned_prompt = self.pending_prompt.take();
+        }
         self.opening_external = false;
         self.loads.clear();
         self.reloads.clear();
@@ -3846,9 +3848,15 @@ mod tests {
             id: RequestId::Number(dead),
             result: serde_json::json!({}),
         });
-        assert!(
-            store.pending_prompt(),
+        assert_eq!(
+            store.active_id(),
+            Some("s1"),
             "the dead new session is not the replay's load"
+        );
+        assert_eq!(
+            store.take_returned_prompt(),
+            Some("draft".into()),
+            "the prompt of the dead session goes back to the composer"
         );
     }
 

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use kage_desktop::store::Store;
 use kage_desktop::ui::brand::MARK_BYTES;
 use kage_desktop::ui::overlays::{
-    SUGGESTIONS, WELCOME_HINT, WELCOME_HINT_KEYS, WELCOME_HINT_TEXT, WELCOME_MARK_PX,
-    WELCOME_WORDMARK, WELCOME_WORDMARK_PX, suggestion_tag, welcome_pane,
+    SUGGESTIONS, WELCOME_MARK_PX, WELCOME_WORDMARK, WELCOME_WORDMARK_PX, suggestion_tag,
+    welcome_pane,
 };
 use kage_desktop::ui::{bridge::AppState, fonts, theme};
 use smudge::core::app::{App, AppConfig, RepaintMode};
@@ -54,13 +54,6 @@ fn the_tag_chips_read_swarm_and_plan() {
 fn the_wordmark_is_kage_at_the_target_size() {
     assert_eq!(WELCOME_WORDMARK, "kage");
     assert_eq!(WELCOME_WORDMARK_PX, 60.0);
-}
-
-#[test]
-fn the_hint_strip_names_the_ctrl_k_command() {
-    assert_eq!(WELCOME_HINT_KEYS, "Ctrl K");
-    assert_eq!(WELCOME_HINT_TEXT, "commands and sessions");
-    assert_eq!(WELCOME_HINT, "Ctrl K commands and sessions");
 }
 
 #[test]

@@ -562,6 +562,23 @@ fn capture_all_states() {
         state.refresh_settings();
         settle(&mut app);
         snap(&mut app, name);
+        if index == 7 {
+            let toggle = center(bounds_of(&app, "Toggle sidebar, Ctrl \\"));
+            click(&mut app, toggle);
+            app.handle_event(InputEvent::Key(KeyEvent {
+                key: Key::Character("b".to_owned()),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                },
+                text: None,
+            }));
+            settle(&mut app);
+            snap(&mut app, "18b-settings-new-key");
+            state.recording.set(None);
+        }
         if index == 2 {
             let add = center(bounds_of(&app, "Add provider"));
             click(&mut app, add);

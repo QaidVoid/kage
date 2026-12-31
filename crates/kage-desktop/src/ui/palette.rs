@@ -26,6 +26,7 @@ use smudge::prelude::*;
 use super::brand;
 use super::bridge::{AppState, PaletteAction, PaletteCommand, palette_commands};
 use super::composer::{CommandOrigin, SlashCommand, slash_commands};
+use crate::shortcuts::Shortcuts;
 use crate::store::Store;
 
 /// The width of the palette card.
@@ -111,12 +112,13 @@ impl PaletteRow {
         }
     }
 
-    /// The keycap text at the row's end, when it has one.
+    /// The keycap text at the row's end, when one of `keys` runs it.
     #[must_use]
-    pub fn keys(&self) -> Option<&'static str> {
+    pub fn keys(&self, keys: &Shortcuts) -> Option<String> {
         match self {
-            Self::Command(command) => command.keys,
-            Self::Slash { .. } | Self::Session { .. } => None,
+            Self::Command(command) => keys.label(command.action.binding()),
+            Self::Slash { name, .. } => keys.label(name),
+            Self::Session { .. } => None,
         }
     }
 
@@ -298,59 +300,64 @@ pub fn session_rows(store: &Store) -> Vec<(String, String, bool)> {
     rows
 }
 
+/// Runs one app command.
+pub(super) fn run_action(state: &Rc<AppState>, action: PaletteAction) {
+    match action {
+        PaletteAction::NewSession => super::sidebar::open_new_session(state, None),
+        PaletteAction::Swarm => {
+            let on = !state.store.borrow().swarm_on();
+            let asks = on && state.store.borrow().prefs().confirm_swarm;
+            if asks {
+                state.swarm_dialog_open.set(true);
+            } else {
+                state
+                    .store
+                    .borrow_mut()
+                    .set_option("swarm", if on { "on" } else { "off" });
+            }
+        }
+        PaletteAction::Plan => {
+            let mut store = state.store.borrow_mut();
+            if store.plan_on() {
+                store.exit_plan();
+            } else {
+                store.enter_plan();
+            }
+        }
+        PaletteAction::Goal => {
+            // The dialog edits the goal; it is not a clear shortcut.
+            state.goal_dialog_open.set(true);
+        }
+        PaletteAction::Workbench => {
+            let open = !state.workbench_open.get();
+            state.workbench_open.set(open);
+        }
+        PaletteAction::Sidebar => {
+            let open = !state.sidebar_open.get();
+            state.sidebar_open.set(open);
+        }
+        PaletteAction::Agents => {
+            state.workbench_open.set(true);
+            state.workbench_tab.set(2);
+        }
+        PaletteAction::Changes => {
+            state.workbench_open.set(true);
+            state.workbench_tab.set(0);
+        }
+        PaletteAction::Settings => state.open_settings(),
+        PaletteAction::Theme => {
+            // The theme cards live on the General page of settings.
+            state.settings_section.set(0);
+            state.open_settings();
+        }
+    }
+}
+
 /// Runs one palette row against `state`, closing the palette first.
 fn run_row(state: &Rc<AppState>, row: &PaletteRow, session_rows: &[(String, String, bool)]) {
     state.palette_open.set(false);
     match row {
-        PaletteRow::Command(command) => match command.action {
-            PaletteAction::NewSession => super::sidebar::open_new_session(state, None),
-            PaletteAction::Swarm => {
-                let on = !state.store.borrow().swarm_on();
-                let asks = on && state.store.borrow().prefs().confirm_swarm;
-                if asks {
-                    state.swarm_dialog_open.set(true);
-                } else {
-                    state
-                        .store
-                        .borrow_mut()
-                        .set_option("swarm", if on { "on" } else { "off" });
-                }
-            }
-            PaletteAction::Plan => {
-                let mut store = state.store.borrow_mut();
-                if store.plan_on() {
-                    store.exit_plan();
-                } else {
-                    store.enter_plan();
-                }
-            }
-            PaletteAction::Goal => {
-                // The dialog edits the goal; it is not a clear shortcut.
-                state.goal_dialog_open.set(true);
-            }
-            PaletteAction::Workbench => {
-                let open = !state.workbench_open.get();
-                state.workbench_open.set(open);
-            }
-            PaletteAction::Sidebar => {
-                let open = !state.sidebar_open.get();
-                state.sidebar_open.set(open);
-            }
-            PaletteAction::Agents => {
-                state.workbench_open.set(true);
-                state.workbench_tab.set(2);
-            }
-            PaletteAction::Changes => {
-                state.workbench_open.set(true);
-                state.workbench_tab.set(0);
-            }
-            PaletteAction::Settings => state.open_settings(),
-            PaletteAction::Theme => {
-                // The theme cards live on the General page of settings.
-                state.settings_section.set(0);
-                state.open_settings();
-            }
-        },
+        PaletteRow::Command(command) => run_action(state, command.action),
         PaletteRow::Slash { name, .. } => {
             state.composer_text.set(smudge::text::TextDocument::from(
                 format!("/{name} ").as_str(),
@@ -388,8 +395,7 @@ fn icon(name: &'static str, tint: ColorToken, side: f32) -> impl IntoElement {
         .child(make())
 }
 
-/// A small bordered key cap. Shortcuts arrive as `Ctrl+N` and draw as
-/// `Ctrl N`.
+/// A small bordered key cap.
 fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
     panel()
         .padding_xy(Size {
@@ -489,8 +495,8 @@ fn palette_row(
             14.0,
         ))
         .child(text);
-    if let Some(keys) = entry_row.keys() {
-        entry = entry.child(keycap(keys.replace('+', " ")));
+    if let Some(keys) = app.keys.with(|keys| entry_row.keys(keys)) {
+        entry = entry.child(keycap(keys));
     } else if let Some(kind) = entry_row.badge() {
         entry = entry.child(badge(kind));
     }

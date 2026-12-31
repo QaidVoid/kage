@@ -156,6 +156,8 @@ pub struct PluginUi {
     pub generation: u64,
     /// Every key mapping, in table order, as the wire carried it.
     pub keymap: Vec<Value>,
+    /// The keys of the desktop app, as the wire carried them.
+    pub desktop_keymap: Vec<Value>,
     /// The highlight table, as the wire carried it.
     pub highlights: Value,
     /// Every engine and UI option by name, with its current value.

@@ -989,6 +989,16 @@ impl Registry {
         self.commands.values()
     }
 
+    /// The names that run `command`, the shortest first.
+    pub fn names<'a>(&'a self, command: &'a CommandEntry) -> impl Iterator<Item = &'a str> {
+        command
+            .local_name()
+            .into_iter()
+            .chain([command.id.as_str()])
+            .chain(command.aliases.iter().map(String::as_str))
+            .filter(|name| self.command(name).is_some_and(|c| c.id == command.id))
+    }
+
     /// Every action, in name order.
     pub fn actions(&self) -> impl Iterator<Item = &ActionEntry> {
         self.actions.values()

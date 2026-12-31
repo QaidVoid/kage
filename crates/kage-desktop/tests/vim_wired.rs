@@ -170,7 +170,7 @@ fn the_q_command_closes_the_session() {
 
 #[test]
 fn help_lines_show_shortcuts_and_vim_commands() {
-    let lines = help_lines();
+    let lines = help_lines(&kage_desktop::shortcuts::Shortcuts::default());
     let page = lines.join("\n");
     assert!(page.contains("Ctrl N"), "the shortcut table is on the page");
     assert!(page.contains("j k"), "the vim motion table is on the page");

@@ -731,6 +731,11 @@ pub struct UiSnapshot {
     /// owner }`, where `rhs` is `{ kind: "action", name, arg? }`,
     /// `{ kind: "command", line }` or `{ kind: "nop" }`.
     pub keymap: Vec<serde_json::Value>,
+    /// The keys of the desktop app, in the shape of `keymap`. Each is a
+    /// single key press that the app can run. A host that does not know
+    /// them leaves this out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub desktop_keymap: Vec<serde_json::Value>,
     /// The highlight table: `{ base, overrides, theme, transparent }`,
     /// each group `{ fg?, bg?, bold, italic, underline, dim, reverse,
     /// link? }`.
@@ -858,6 +863,9 @@ pub struct UiUpdate {
     /// The whole keymap, when it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keymap: Option<Vec<serde_json::Value>>,
+    /// The whole keymap of the desktop app, when it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_keymap: Option<Vec<serde_json::Value>>,
     /// The highlight table, when it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlights: Option<serde_json::Value>,

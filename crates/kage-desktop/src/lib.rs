@@ -18,6 +18,7 @@ pub mod gate;
 mod modes;
 mod package_dialog;
 pub mod prefs;
+pub mod shortcuts;
 pub mod store;
 pub mod theme;
 pub mod themes;

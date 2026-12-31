@@ -7,13 +7,14 @@ use super::kage_palette;
 use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::prelude::*;
 
-use super::bridge::{AppState, shortcut_for_event};
+use super::bridge::AppState;
 use super::composer::{EscStep, composer, esc_step, submit_handler};
 use super::controls::{
     WORKBENCH_WIDTH, settings_modal, wb_pane, workbench_overlay, workbench_overlays,
 };
 use super::dialogs;
 use super::find;
+use super::keyboard;
 use super::overlays;
 use super::palette::palette;
 use super::topbar::{search_panel, topbar};
@@ -243,6 +244,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         }
     };
     let capture_layer_open = layer_open.clone();
+    let key_state = Rc::clone(state);
     let capture = move |event: &KeyEvent| {
         if !event.pressed {
             return Handled::No;
@@ -341,17 +343,13 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
             }
         }
 
-        let shortcut = if cfg!(target_os = "macos") && event.modifiers.meta {
-            let mut command_key = event.clone();
-            command_key.modifiers.control = true;
-            shortcut_for_event(&command_key, settings_open, palette_open)
-        } else {
-            shortcut_for_event(event, settings_open, palette_open)
-        };
-        let Some(command) = shortcut else {
+        let command = key_state
+            .keys
+            .read(|keys| keys.pressed(event).map(str::to_owned));
+        let Some(command) = command else {
             return Handled::No;
         };
-        shortcuts.run(command);
+        keyboard::run(&key_state, &command);
         Handled::Yes
     };
 

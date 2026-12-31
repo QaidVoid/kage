@@ -19,6 +19,7 @@ use kage_acp::acp::{
     NoticeTone, UiCommand, UiCommandArg, UiDialogRequest, UiNotice, UiSnapshot, UiUpdate,
 };
 use kage_acp::agent::AgentPeer;
+use kage_core::keymap::Keymap;
 use kage_core::options::{OPTIONS, option_to_json};
 use kage_core::sync::lock;
 use kage_plugin::registry::{ArgKind, ArgSpec};
@@ -166,6 +167,7 @@ fn changes(
         attach_id,
         generation: fresh.generation,
         keymap: changed(&sent.keymap, &fresh.keymap),
+        desktop_keymap: changed(&sent.desktop_keymap, &fresh.desktop_keymap),
         highlights: changed(&sent.highlights, &fresh.highlights),
         options: changed(&sent.options, &fresh.options),
         option_sources: changed(&sent.option_sources, &fresh.option_sources),
@@ -221,13 +223,18 @@ fn slots(runtime: &PluginRuntime) -> BTreeMap<String, serde_json::Value> {
         .collect()
 }
 
-/// What `runtime` declares for a client to draw, as it stands now.
-pub(super) fn snapshot(runtime: &PluginRuntime) -> UiSnapshot {
-    let keymap = lock(&runtime.keymap())
+fn mappings(keymap: &Keymap) -> Vec<serde_json::Value> {
+    keymap
         .to_data()
         .iter()
         .filter_map(|mapping| serde_json::to_value(mapping).ok())
-        .collect();
+        .collect()
+}
+
+/// What `runtime` declares for a client to draw, as it stands now.
+pub(super) fn snapshot(runtime: &PluginRuntime) -> UiSnapshot {
+    let keymap = mappings(&lock(&runtime.keymap()));
+    let desktop_keymap = mappings(runtime.desktop_keymap());
     let highlights = serde_json::to_value(&*lock(&runtime.highlights())).unwrap_or_default();
     let (options, option_sources) = {
         let store = runtime.options();
@@ -251,6 +258,7 @@ pub(super) fn snapshot(runtime: &PluginRuntime) -> UiSnapshot {
     UiSnapshot {
         generation: 0,
         keymap,
+        desktop_keymap,
         highlights,
         options,
         option_sources,
@@ -271,13 +279,7 @@ fn commands(runtime: &PluginRuntime) -> Vec<UiCommand> {
         .filter(|command| command.provenance.layer > 0);
     packaged
         .map(|command| {
-            let mut names = command
-                .local_name()
-                .into_iter()
-                .chain([command.id.as_str()])
-                .chain(command.aliases.iter().map(String::as_str))
-                .filter(|name| registry.command(name).is_some_and(|c| c.id == command.id))
-                .map(str::to_owned);
+            let mut names = registry.names(command).map(str::to_owned);
             let name = names.next().unwrap_or_default();
             UiCommand {
                 overrides: command.replaces && command.local_name() == Some(name.as_str()),

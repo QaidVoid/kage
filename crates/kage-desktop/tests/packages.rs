@@ -137,11 +137,22 @@ impl Desktop {
     }
 
     fn press(&mut self, key: Key) {
+        self.press_with(key, false);
+    }
+
+    fn control(&mut self, letter: &str) {
+        self.press_with(Key::Character(letter.to_owned()), true);
+    }
+
+    fn press_with(&mut self, key: Key, control: bool) {
         self.app.handle_event(InputEvent::Key(KeyEvent {
             key,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::default(),
+            modifiers: Modifiers {
+                control,
+                ..Modifiers::default()
+            },
             text: None,
         }));
         self.settle();
@@ -491,5 +502,59 @@ fn a_restore_that_needs_a_decision_names_the_changed_files() {
             NoticeTone::Error,
             "there is no restore to take back".to_owned()
         )]
+    );
+}
+
+#[test]
+fn a_package_command_takes_a_key_by_pressing_it_on_the_keyboard_page() {
+    let mut desktop = Desktop::with_commands(&greet());
+    desktop.state.settings_section.set(7);
+    desktop.state.open_settings();
+    desktop.settle();
+    let position = Point { x: 700.0, y: 500.0 };
+    desktop
+        .app
+        .handle_event(InputEvent::PointerMoved { position });
+    let delta = Point { x: 0.0, y: 300.0 };
+    desktop.app.handle_event(InputEvent::Wheel { delta });
+    desktop.settle();
+
+    desktop.click("/greet, no key");
+    desktop.control("b");
+    let taken = "Ctrl B is taken: Toggle workbench. Saving replaces it.";
+    assert!(desktop.shows(taken));
+    desktop.press(Key::Escape);
+    assert!(desktop.shows("/greet, no key"), "Esc cancels");
+    assert!(desktop.state.settings_open.get());
+
+    desktop.click("/greet, no key");
+    desktop.type_text("x");
+    desktop.press(Key::Enter);
+    assert!(!desktop.shows("/greet, X"), "a letter is typed text");
+    desktop.control("b");
+    desktop.press(Key::Enter);
+    let (_, saved) = desktop.asked("_kage/config/set");
+    assert_eq!(saved["path"], json!(["keybindings", "bindings", "<C-b>"]));
+    assert_eq!(saved["value"], "greet");
+    assert!(desktop.shows("/greet, Ctrl B"));
+    assert!(desktop.shows("Toggle workbench, no key"));
+
+    desktop.press(Key::Escape);
+    let open = desktop.state.workbench_open.get();
+    desktop.control("b");
+    let (_, run) = desktop.asked("_kage/ui/command");
+    assert_eq!(run["name"], "greet");
+    assert_eq!(desktop.state.workbench_open.get(), open);
+
+    let (id, _) = desktop.asked("_kage/config/set");
+    desktop.receive(Frame::Failure {
+        id,
+        error: RpcError::new(-32603, "disk full"),
+    });
+    desktop.control("b");
+    assert_ne!(
+        desktop.state.workbench_open.get(),
+        open,
+        "a key that was not saved goes back"
     );
 }

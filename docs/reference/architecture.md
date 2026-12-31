@@ -589,6 +589,8 @@ session loads a package yet (see
 
 The keymap starts with the built-in keys from one table in
 `kage-plugin`, and `keybindings` from `kage.config.stav` maps over them.
+The desktop and browser clients get a second, smaller table with the
+single keys they can run, built from the same bindings.
 The options start from the merged configuration, and the theme they
 name gives the base highlight groups. The slots hold the built-in
 layout of the header, the working row, the input rule, the footer and

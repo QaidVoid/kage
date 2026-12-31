@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use kage_core::SessionId;
 use kage_core::config::KeybindingsConfig;
 use kage_core::highlight::HlSpec;
+use kage_core::keymap::Keymap;
 use kage_core::options::{OptionSource, OptionValue};
 use kage_core::sync::lock;
 
@@ -39,6 +40,7 @@ pub struct PluginRuntime {
     notices: Notices,
     options: Options,
     keymap: SharedKeymap,
+    desktop_keymap: Keymap,
     keymap_errors: Vec<String>,
     slots: Slots,
     registry: SharedRegistry,
@@ -193,9 +195,11 @@ impl PluginRuntimeBuilder {
                 })
                 .ok()
         };
-        let (keymap, keymap_errors) = {
+        let (keymap, keymap_errors, desktop_keymap) = {
             let registry = lock(&registry);
-            keymap::build(&self.keybindings, &leader, &registry)
+            let (keymap, errors) = keymap::build(&self.keybindings, &leader, &registry);
+            let desktop = keymap::build_desktop(&self.keybindings, &leader, &registry);
+            (keymap, errors, desktop)
         };
         for error in &keymap_errors {
             lock(&sink).log(crate::api::LogLevel::Error, error);
@@ -205,6 +209,7 @@ impl PluginRuntimeBuilder {
             notices,
             options,
             keymap: Arc::new(Mutex::new(keymap)),
+            desktop_keymap,
             keymap_errors,
             slots: self.slots,
             registry,
@@ -299,6 +304,14 @@ impl PluginRuntime {
     #[must_use]
     pub fn keymap(&self) -> SharedKeymap {
         Arc::clone(&self.keymap)
+    }
+
+    /// The keys of the desktop app: its built-in keys, then those of the
+    /// packages, then `keybindings`. It holds only single keys that the
+    /// app can run.
+    #[must_use]
+    pub fn desktop_keymap(&self) -> &Keymap {
+        &self.desktop_keymap
     }
 
     /// One message per `keybindings` entry that could not be applied.
@@ -437,6 +450,8 @@ impl PluginRuntime {
 
 #[cfg(test)]
 mod tests {
+    use kage_core::keymap::{OWNER_CONFIG, OWNER_DEFAULTS, RhsData};
+
     use super::*;
     use crate::testing::recording_sink;
 
@@ -461,6 +476,56 @@ mod tests {
         let keys = lock(&runtime.keymap()).to_data();
         assert!(keys.iter().any(|mapping| mapping.lhs == "<F10>"));
         assert!(keys.iter().any(|mapping| mapping.lhs == "<C-p>"));
+    }
+
+    #[test]
+    fn the_desktop_and_the_terminal_each_take_the_bindings_they_can_run() {
+        let mut keybindings = KeybindingsConfig::default();
+        for (keys, value) in [
+            ("ctrl+j", "action:OpenCommandPalette"),
+            ("ctrl+o", "action:ToggleSidebar"),
+            ("ctrl+b", "action:FoldAll"),
+            ("ctrl+f", "<Nop>"),
+            ("<C-x>n", "new"),
+            ("x", "quit"),
+        ] {
+            keybindings
+                .bindings
+                .insert(keys.to_owned(), value.to_owned());
+        }
+        let runtime = PluginRuntime::builder().keybindings(keybindings).build();
+        let shown = |keymap: &Keymap, lhs: &str| {
+            let keys = keymap.to_data();
+            let found = keys.iter().find(|mapping| mapping.lhs == lhs);
+            found.map(|mapping| (mapping.rhs.clone(), mapping.owner.clone()))
+        };
+        let action = |name: &str, owner: &str| {
+            let name = name.to_owned();
+            Some((RhsData::Action { name, arg: None }, owner.to_owned()))
+        };
+
+        let desktop = runtime.desktop_keymap();
+        let palette = action("OpenCommandPalette", OWNER_CONFIG);
+        assert_eq!(shown(desktop, "<C-j>"), palette);
+        assert_eq!(shown(desktop, "<C-k>"), None, "your key replaces it");
+        assert_eq!(
+            shown(desktop, "<C-b>"),
+            action("ToggleWorkbench", OWNER_DEFAULTS)
+        );
+        assert_eq!(
+            shown(desktop, "<C-f>"),
+            action("BeginSearch", OWNER_DEFAULTS)
+        );
+        assert_eq!(shown(desktop, "x"), None, "it is typed into the prompt");
+
+        let terminal = runtime.keymap();
+        let terminal = lock(&terminal);
+        assert_eq!(shown(&terminal, "<C-j>"), palette);
+        assert_eq!(
+            shown(&terminal, "<C-o>"),
+            action("ToggleFold", OWNER_DEFAULTS)
+        );
+        assert!(runtime.keymap_errors().is_empty());
     }
 
     #[test]

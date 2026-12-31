@@ -9,11 +9,11 @@ use kage_desktop::ui::brand::icon_path;
 use kage_desktop::ui::bridge::OptionRow;
 use kage_desktop::ui::settings::{
     ENGINE_OPTION_GROUPS, GENERAL_TOGGLES, KEY_CAP_RADIUS, LAMP_DOT_SIZE, MODE_CARD_WIDTH,
-    SHORTCUTS, SUBGROUP_TEXT_SIZE, SYSTEM_THEME_CHOICES, SYSTEM_THEME_NAMES, Section,
-    THEME_SWATCHES, choice_label, is_unlisted_option, option_label, registry_filter_matches,
-    set_toggle_value, stepper_display, stepper_edit_text, stepper_is_fraction, stepper_json,
-    stepper_parse, stepper_step, theme_choice, theme_choice_for_name, theme_choices, theme_index,
-    theme_names, toggle_description, toggle_value,
+    SUBGROUP_TEXT_SIZE, SYSTEM_THEME_CHOICES, SYSTEM_THEME_NAMES, Section, THEME_SWATCHES,
+    choice_label, is_unlisted_option, option_label, registry_filter_matches, set_toggle_value,
+    stepper_display, stepper_edit_text, stepper_is_fraction, stepper_json, stepper_parse,
+    stepper_step, theme_choice, theme_choice_for_name, theme_choices, theme_index, theme_names,
+    toggle_description, toggle_value,
 };
 use kage_desktop::ui::topbar::{
     RenameOutcome, SESSION_MENU_ACTIONS, action_icon, action_label, rename_key,
@@ -262,19 +262,6 @@ fn unreadable_preferences_fall_back_to_defaults() {
     assert_eq!(prefs, Prefs::default());
     assert_eq!(prefs.theme, ThemeChoice::System);
     assert!(prefs.enter_sends);
-}
-
-#[test]
-fn shortcut_table_has_unique_labels() {
-    let mut labels: Vec<&str> = SHORTCUTS.iter().map(|shortcut| shortcut.label).collect();
-    labels.sort_unstable();
-    let before = labels.len();
-    labels.dedup();
-    assert_eq!(
-        labels.len(),
-        before,
-        "every shortcut row has a unique label"
-    );
 }
 
 #[test]

@@ -9,7 +9,6 @@ use kage_client::wire::{ToolCallStatus, ToolKind};
 use kage_desktop::ui::brand::{MARK_BYTES, icon_bytes, icon_path};
 use kage_desktop::ui::composer::{COMPOSER_BORDER_FOCUS, COMPOSER_BORDER_IDLE, COMPOSER_MAX_WIDTH};
 use kage_desktop::ui::kage_palette;
-use kage_desktop::ui::sidebar::{NEW_KEYCAP, SEARCH_KEYCAP};
 use kage_desktop::ui::topbar::{CRUMB_SEPARATOR, TOPBAR_HEIGHT, breadcrumb};
 use kage_desktop::ui::transcript::{thinking_label, tool_card_title, tool_icon_name};
 
@@ -109,12 +108,6 @@ fn tool_row_titles_name_verbs_and_targets() {
         thinking_label(Some(Duration::from_secs(1))),
         "Thought for 1s"
     );
-}
-
-#[test]
-fn keycaps_name_the_two_shortcuts() {
-    assert_eq!(NEW_KEYCAP, "Ctrl+N");
-    assert_eq!(SEARCH_KEYCAP, "Ctrl+K");
 }
 
 #[test]

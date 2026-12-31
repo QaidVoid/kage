@@ -27,7 +27,7 @@ use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
 
 use super::brand;
-use super::bridge::AppState;
+use super::bridge::{AppState, PaletteAction};
 use super::controls::icon;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_ACCENT_SOFT, KAGE_DANGER, KAGE_DANGER_SOFT, KAGE_DONE,
@@ -35,6 +35,7 @@ use super::kage_palette::{
     KAGE_LINE_STRONG, KAGE_MUTED, KAGE_OK, KAGE_OK_SOFT, KAGE_SELECTED, KAGE_SELECTED_HOVER,
     KAGE_SIDEBAR, KAGE_WARN,
 };
+use super::keyboard::live_cap;
 use crate::store::plan_review;
 
 /// The brand row's version, stamped from the package Cargo manifest.
@@ -72,12 +73,6 @@ pub const LIST_MENU_GLYPH: &str = "\u{2261}";
 
 /// The add glyph kept for the accessibility label of the plus icon.
 pub const ADD_GLYPH: &str = "+";
-
-/// The New session action's keycap.
-pub const NEW_KEYCAP: &str = "Ctrl+N";
-
-/// The Search action's keycap.
-pub const SEARCH_KEYCAP: &str = "Ctrl+K";
 
 /// The section header above the project groups.
 pub const SECTION_TITLE: &str = "SESSIONS";
@@ -472,7 +467,7 @@ pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
 
 /// A small bordered label used for the shortcut keycaps, each `+` drawn
 /// as a space the way the keys read.
-fn keycap(text: &'static str) -> impl IntoElement {
+fn keycap(text: String) -> impl IntoElement {
     row()
         .padding_xy(Size {
             width: 5.0,
@@ -482,7 +477,7 @@ fn keycap(text: &'static str) -> impl IntoElement {
         .border_color(KAGE_LINE)
         .corner_radius(RadiusToken::SMALL)
         .child(
-            label(text.replace('+', " "))
+            label(text)
                 .family(FontFamily::from(GenericFamily::Monospace))
                 .text_size(10.0)
                 .text_color(KAGE_FAINT),
@@ -913,7 +908,7 @@ fn group_header(
 /// An action row: a leading real icon, its label, and a keycap on the right.
 fn action_row(
     text: &'static str,
-    key: &'static str,
+    key: impl IntoElement,
     name: &'static str,
     on_press: impl FnMut() + 'static,
 ) -> impl IntoElement {
@@ -938,7 +933,7 @@ fn action_row(
                 .child(icon(name, 16.0, || KAGE_INK))
                 .child(label(text).text_size(14.0).text_color(KAGE_INK))
                 .child(spacer().grow(1.0))
-                .child(keycap(key)),
+                .child(key),
         )
         .cursor(Cursor::Pointer)
         .on_press(on_press)
@@ -1069,14 +1064,16 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                     height: 1.0,
                 })
                 .child({
+                    let key = live_cap(&state.keys, PaletteAction::NewSession.binding(), keycap);
                     let state = Rc::clone(state);
-                    action_row("New session", NEW_KEYCAP, "square-pen", move || {
+                    action_row("New session", key, "square-pen", move || {
                         open_new_session(&state, None);
                     })
                 })
                 .child({
                     let shortcuts = state.shortcuts();
-                    action_row("Search", SEARCH_KEYCAP, "search", move || {
+                    let key = live_cap(&state.keys, "action:OpenCommandPalette", keycap);
+                    action_row("Search", key, "search", move || {
                         shortcuts.run("palette");
                     })
                 }),

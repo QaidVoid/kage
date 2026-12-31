@@ -81,8 +81,38 @@ dismisses them as well.
 While you type, the list over the composer shows what packages offer to
 [complete](/plugins/#completing-input). Click a row to take it.
 
-The key bindings, slots and highlight styles of packages apply to the
-terminal UI only.
+The slots and highlight styles of packages apply to the terminal UI
+only.
+
+## keyboard shortcuts
+
+The Keyboard page of the settings lists every command with its key. Select
+one and press the new key. The page says what the key does now, and Enter
+or **Save** replaces it. Esc changes nothing. **Reset** brings back the key
+the command had.
+
+| Key | Command |
+| --- | --- |
+| Ctrl+N | New session |
+| Ctrl+K | Commands and sessions |
+| Ctrl+F | Find in chat |
+| Ctrl+\\ | Toggle sidebar |
+| Ctrl+B | Toggle workbench |
+| Ctrl+Shift+Tab | Next permission mode |
+| Ctrl+, | Settings |
+| Ctrl+Q | Quit |
+
+Plan mode, swarm mode, the goal, the agents, the changes, the theme and
+the commands of your packages can have a key too. A shortcut is one key
+press with Ctrl or Alt, or a function key. On a Mac, Command works like
+Ctrl. A browser keeps some keys, such as Ctrl+N, for itself, so give those
+commands another key there.
+
+Your shortcuts are saved with your other
+[key bindings](/guide/keybindings#changing-keys), so the terminal uses
+them for the commands it has as well. In `kage.config.stav` the app also
+knows `action:ToggleSidebar`, `action:ToggleWorkbench` and
+`action:ReviewChanges`. It ignores key sequences and `<Nop>`.
 
 ## settings
 
@@ -97,7 +127,7 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 | Permissions | The permission mode and the allow, ask and deny rules |
 | Plugins | The installed plugins, and installing one |
 | Connection | How the client reaches the engine, and the `kage` binary the desktop app runs |
-| Keyboard | Every shortcut, with the vim keys when vim mode is on |
+| Keyboard | Every [shortcut](#keyboard-shortcuts), to change by pressing the new key, and the vim keys |
 | Archived Sessions | Sessions archived from their menu, to restore |
 | About | The client and engine versions, the protocol, and the release check |
 

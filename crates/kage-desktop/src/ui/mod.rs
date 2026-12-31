@@ -25,6 +25,7 @@ pub mod find;
 pub mod fonts;
 pub mod images;
 pub mod kage_palette;
+pub mod keyboard;
 pub mod minimap;
 pub mod overlays;
 pub mod palette;

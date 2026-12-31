@@ -5,12 +5,11 @@ use kage_client::Frame;
 use kage_desktop::store::Store;
 use kage_desktop::transport::{Event, State};
 use kage_desktop::ui::bridge::{
-    apply_event_to_store, command_for_shortcut, session_titles_from_store, shortcut_for_event,
-    snapshot_from_event, transcript_lines_from_store,
+    apply_event_to_store, session_titles_from_store, snapshot_from_event,
+    transcript_lines_from_store,
 };
 use kage_desktop::ui::theme::{SURFACE_KAGE, theme_for};
 use kage_desktop::ui::{parse_args, run_commands};
-use smudge::core::input::{Key, KeyEvent, Modifiers};
 use smudge::core::theme::{ColorToken, Theme};
 use std::time::Duration;
 
@@ -69,26 +68,6 @@ fn a_new_session_queues_an_open_before_any_title_exists() {
 }
 
 #[test]
-fn the_four_shortcuts_map_to_their_commands() {
-    assert_eq!(command_for_shortcut("Ctrl+N", false), Some("new"));
-    assert_eq!(command_for_shortcut("Ctrl+F", false), Some("find"));
-    assert_eq!(command_for_shortcut("Ctrl+,", false), Some("settings"));
-    assert_eq!(command_for_shortcut("Escape", true), Some("close"));
-}
-
-#[test]
-fn escape_without_settings_and_unknown_keys_do_nothing() {
-    assert_eq!(command_for_shortcut("Escape", false), None);
-    // Ctrl+Q quits, as the egui shell's binding did.
-    assert_eq!(command_for_shortcut("Ctrl+Q", true), Some("quit"));
-    assert_eq!(
-        command_for_shortcut("Ctrl+Shift+Tab", true),
-        Some("cycle-mode")
-    );
-    assert_eq!(command_for_shortcut("", false), None);
-}
-
-#[test]
 fn both_themes_define_the_kage_and_builtin_tokens() {
     for dark in [true, false] {
         let theme: Theme = theme_for(dark);
@@ -144,32 +123,6 @@ fn a_state_event_reaches_the_store() {
     assert!(!store.connect().is_connected());
     apply_event_to_store(&mut store, &Event::State(State::Connected));
     assert!(store.connect().is_connected());
-}
-
-#[test]
-fn a_key_event_maps_to_a_shortcut() {
-    let event = KeyEvent {
-        key: Key::Character("N".to_owned()),
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers {
-            control: true,
-            ..Modifiers::default()
-        },
-        text: None,
-    };
-    assert_eq!(shortcut_for_event(&event, false, false), Some("new"));
-
-    let escape = KeyEvent {
-        key: Key::Escape,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers::default(),
-        text: None,
-    };
-    assert_eq!(shortcut_for_event(&escape, true, false), Some("close"));
-    assert_eq!(shortcut_for_event(&escape, false, true), Some("close"));
-    assert_eq!(shortcut_for_event(&escape, false, false), None);
 }
 
 #[test]

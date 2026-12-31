@@ -208,7 +208,7 @@ impl KeysOverlay {
         let Some(first) = pressed.first() else {
             return Ok("Press the new key. Press more keys for a sequence.".to_owned());
         };
-        if typed(*first) {
+        if first.edits_text() {
             return Err(format!(
                 "{} is typed into the prompt. Start with ctrl, alt or a function key.",
                 key_labels(&[*first])
@@ -506,21 +506,6 @@ fn sentence(text: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
-    }
-}
-
-/// Whether `key` alone writes or edits text in the prompt.
-fn typed(key: Key) -> bool {
-    let held = [Mods::CTRL, Mods::ALT, Mods::SUPER];
-    if held.into_iter().any(|m| key.mods().contains(m)) {
-        return false;
-    }
-    match key.code() {
-        Code::Char(_) | Code::Enter | Code::Esc | Code::Backspace | Code::Delete => true,
-        Code::Up | Code::Down | Code::Left | Code::Right | Code::Home | Code::End => {
-            !key.mods().contains(Mods::SHIFT)
-        }
-        _ => false,
     }
 }
 

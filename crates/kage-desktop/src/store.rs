@@ -21,12 +21,14 @@ use kage_client::{
     Change, Client, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
     TranscriptItem,
 };
+use kage_core::keymap::Key;
 use kage_core::permissions::PermissionMode;
 
 use crate::gate::{self, Report};
 use crate::modes::{PLAN_MODE, active_mode, next_mode_value};
 use crate::package_dialog::PackageDialog;
 use crate::prefs::{HostPrefs, Prefs, PrefsChange};
+use crate::shortcuts::Shortcuts;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::timing::{SessionTimes, Timings};
@@ -328,6 +330,12 @@ pub struct Store {
     /// Config writes by request id: `None` while in flight, then
     /// whether the engine took the write.
     writes: HashMap<u64, Option<Result<(), String>>>,
+    /// The writes of new shortcuts the engine has not answered.
+    shortcut_writes: HashSet<u64>,
+    /// The keys as the host last sent them.
+    shortcuts: Shortcuts,
+    /// Moves when [`Store::shortcuts`] is worth reading again.
+    shortcuts_rev: u64,
     /// Provider, MCP and agent tests by request id: `None` while in
     /// flight, then the result, a failed one when the engine refused.
     tests: HashMap<u64, Option<kage_client::wire::ConfigTestResult>>,
@@ -424,6 +432,9 @@ impl Store {
             boot_config_asked: false,
             options_error: None,
             writes: HashMap::new(),
+            shortcut_writes: HashSet::new(),
+            shortcuts: Shortcuts::default(),
+            shortcuts_rev: 0,
             tests: HashMap::new(),
             directories: HashMap::new(),
             folders: HashMap::new(),
@@ -1162,7 +1173,9 @@ impl Store {
             match change {
                 Change::Forked { from, to } => self.open_fork(from, to),
                 Change::Undone { prompt, .. } => self.settle_rewind(prompt),
+                Change::Ui => self.read_shortcuts(),
                 Change::Config { request, config } => {
+                    self.shortcut_writes.remove(request);
                     self.config = Some(config.clone());
                     if let Some(outcome) = self.writes.get_mut(request) {
                         *outcome = Some(Ok(()));
@@ -1187,6 +1200,13 @@ impl Store {
                 Change::Failed { request, error } => {
                     self.settle_completion(*request, &[]);
                     self.prefs_answered(*request, Some(&error.message));
+                    if self.shortcut_writes.remove(request) {
+                        self.shortcuts_rev += 1;
+                        self.note(
+                            NoticeTone::Error,
+                            format!("The shortcut was not saved: {}", error.message),
+                        );
+                    }
                     if asked {
                         self.note(NoticeTone::Error, error.message.clone());
                     }
@@ -1987,6 +2007,36 @@ impl Store {
         let id = self.client.config_set(self.active.as_deref(), path, value);
         self.writes.insert(id, None);
         id
+    }
+
+    /// The keys as the host last sent them, or the built-in ones.
+    #[must_use]
+    pub fn shortcuts(&self) -> &Shortcuts {
+        &self.shortcuts
+    }
+
+    /// Moves when the host sent other keys, or refused to save some.
+    #[must_use]
+    pub fn shortcuts_rev(&self) -> u64 {
+        self.shortcuts_rev
+    }
+
+    fn read_shortcuts(&mut self) {
+        let sent = self.package_ui().and_then(Shortcuts::from_host);
+        if let Some(sent) = sent.filter(|sent| *sent != self.shortcuts) {
+            self.shortcuts = sent;
+            self.shortcuts_rev += 1;
+        }
+    }
+
+    /// Saves changes of the user's key bindings: each key with what it
+    /// runs from now on, or `None` to free it.
+    pub fn save_shortcuts(&mut self, edits: &[(Key, Option<String>)]) {
+        for (key, rhs) in edits {
+            let path = ["keybindings", "bindings", &key.to_string()];
+            let id = self.config_set(&path, rhs.clone().map(serde_json::Value::from));
+            self.shortcut_writes.insert(id);
+        }
     }
 
     /// Whether config write `id` landed, once the engine answered: the

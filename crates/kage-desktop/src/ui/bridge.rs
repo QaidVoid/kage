@@ -13,7 +13,6 @@ use std::rc::Rc;
 
 use smudge::core::channel::UiSender;
 use smudge::core::element::FocusTarget;
-use smudge::core::input::{Key, KeyEvent, Modifiers};
 use smudge::markdown::MarkdownSource;
 use smudge::prelude::*;
 use smudge::widgets::Toasts;
@@ -23,10 +22,12 @@ use kage_client::wire::NoticeTone;
 
 use crate::gate::Report;
 use crate::package_dialog::PackageDialog;
+use crate::shortcuts::Shortcuts;
 use crate::store::{FoldersRead, Store};
 use crate::transport::{Event, State, Transport};
 use crate::ui::detail::DetailState;
 use crate::ui::find;
+use crate::ui::keyboard::Recording;
 use crate::ui::overlays::{FADE, GateBanner, Splash, TOAST_LIMIT};
 use crate::ui::vim::{self, Command, Outcome, Vim};
 
@@ -319,6 +320,11 @@ pub struct AppState {
     /// changes. A view that reads store data with no signal of its own
     /// tracks this to redraw.
     pub engine_tick: RwSignal<u64>,
+    /// The keys of the shell.
+    pub keys: RwSignal<Shortcuts>,
+    keys_seen: Cell<u64>,
+    /// The command whose new key the Keyboard page waits for.
+    pub recording: RwSignal<Option<Recording>>,
     /// The plugin directory the engine uses.
     pub plugin_dir: RwSignal<Option<String>>,
     /// Whether the engine's config snapshot has arrived yet.
@@ -416,6 +422,8 @@ impl AppState {
         let welcome_open = active_session.is_none();
         let project_name = project_name_from(store.session_dir());
         let projects = store.projects();
+        let shortcuts = store.shortcuts().clone();
+        let shortcuts_rev = store.shortcuts_rev();
         let vim_cursor = RwSignal::new(None);
         let workbench_open = RwSignal::new(false);
         let workbench_tab = RwSignal::new(0);
@@ -482,6 +490,9 @@ impl AppState {
             tool_rules: RwSignal::new(Vec::new()),
             plugins: RwSignal::new(Vec::new()),
             engine_tick: RwSignal::new(0),
+            keys: RwSignal::new(shortcuts),
+            keys_seen: Cell::new(shortcuts_rev),
+            recording: RwSignal::new(None),
             plugin_dir: RwSignal::new(None),
             config_ready: RwSignal::new(false),
             connect: RwSignal::new(connect),
@@ -748,9 +759,18 @@ impl AppState {
 
     /// Refreshes the sidebar, transcript and settings from the store.
     pub fn refresh_all(&self) {
+        self.refresh_keys();
         self.refresh();
         self.refresh_settings();
         self.poll_folder_browser();
+    }
+
+    fn refresh_keys(&self) {
+        let store = self.store.borrow();
+        let rev = store.shortcuts_rev();
+        if self.keys_seen.replace(rev) != rev {
+            self.keys.set(store.shortcuts().clone());
+        }
     }
 
     /// Refreshes the sidebar and transcript from the store. Called after a
@@ -1114,6 +1134,37 @@ pub enum PaletteAction {
 }
 
 impl PaletteAction {
+    /// Every action, in the order of the palette.
+    pub const ALL: [Self; 10] = [
+        Self::NewSession,
+        Self::Swarm,
+        Self::Plan,
+        Self::Goal,
+        Self::Workbench,
+        Self::Sidebar,
+        Self::Agents,
+        Self::Changes,
+        Self::Settings,
+        Self::Theme,
+    ];
+
+    /// What a key binding to this action says.
+    #[must_use]
+    pub fn binding(self) -> &'static str {
+        match self {
+            Self::NewSession => "new",
+            Self::Swarm => "swarm",
+            Self::Plan => "action:TogglePlanMode",
+            Self::Goal => "goal",
+            Self::Workbench => "action:ToggleWorkbench",
+            Self::Sidebar => "action:ToggleSidebar",
+            Self::Agents => "action:OpenAgents",
+            Self::Changes => "action:ReviewChanges",
+            Self::Settings => "settings",
+            Self::Theme => "theme",
+        }
+    }
+
     /// The built-in slash command that does the same, which a package's
     /// override replaces along with this action.
     #[must_use]
@@ -1128,15 +1179,13 @@ impl PaletteAction {
     }
 }
 
-/// One command palette action row: what runs, its text and its shortcut.
+/// One command palette action row: what runs and its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaletteCommand {
     /// What running the row does.
     pub action: PaletteAction,
     /// The text the row shows.
     pub label: &'static str,
-    /// The row's keycap text, when it has one.
-    pub keys: Option<&'static str>,
 }
 
 /// The app commands the palette lists, in display order.
@@ -1148,7 +1197,6 @@ pub fn palette_commands(session: bool, plan_on: bool, swarm_on: bool) -> Vec<Pal
     let mut rows = vec![PaletteCommand {
         action: PaletteAction::NewSession,
         label: "New session",
-        keys: Some("Ctrl+N"),
     }];
     if session {
         rows.push(PaletteCommand {
@@ -1158,7 +1206,6 @@ pub fn palette_commands(session: bool, plan_on: bool, swarm_on: bool) -> Vec<Pal
             } else {
                 "Turn swarm mode on"
             },
-            keys: None,
         });
         rows.push(PaletteCommand {
             action: PaletteAction::Plan,
@@ -1167,24 +1214,20 @@ pub fn palette_commands(session: bool, plan_on: bool, swarm_on: bool) -> Vec<Pal
             } else {
                 "Turn plan mode on"
             },
-            keys: None,
         });
         rows.push(PaletteCommand {
             action: PaletteAction::Goal,
             label: "Set goal",
-            keys: None,
         });
     }
     rows.extend([
         PaletteCommand {
             action: PaletteAction::Workbench,
             label: "Toggle workbench",
-            keys: Some("Ctrl+B"),
         },
         PaletteCommand {
             action: PaletteAction::Sidebar,
             label: "Toggle sidebar",
-            keys: Some("Ctrl+\\"),
         },
     ]);
     if session {
@@ -1192,12 +1235,10 @@ pub fn palette_commands(session: bool, plan_on: bool, swarm_on: bool) -> Vec<Pal
             PaletteCommand {
                 action: PaletteAction::Agents,
                 label: "Show agents",
-                keys: None,
             },
             PaletteCommand {
                 action: PaletteAction::Changes,
                 label: "Review changes",
-                keys: None,
             },
         ]);
     }
@@ -1205,90 +1246,13 @@ pub fn palette_commands(session: bool, plan_on: bool, swarm_on: bool) -> Vec<Pal
         PaletteCommand {
             action: PaletteAction::Settings,
             label: "Settings",
-            keys: Some("Ctrl+,"),
         },
         PaletteCommand {
             action: PaletteAction::Theme,
             label: "Change theme",
-            keys: None,
         },
     ]);
     rows
-}
-
-/// Names a pressed key the way [`command_for_shortcut`] reads it.
-///
-/// Ctrl+N, Ctrl+K, Ctrl+B, Ctrl+\ and Ctrl+, are named with the `Ctrl+`
-/// prefix on every platform; Escape has none. Smudge has no named
-/// backslash key, so the platform reports it as `Key::Character("\\")`.
-/// A key that is not one of ours returns `None`, so the helper doubles as
-/// the capture handler's filter.
-#[must_use]
-pub fn shortcut_for_event(
-    event: &KeyEvent,
-    settings_open: bool,
-    palette_open: bool,
-) -> Option<&'static str> {
-    if !event.pressed || event.repeat {
-        return None;
-    }
-    match (&event.key, event.modifiers) {
-        (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("n") => {
-            Some("new")
-        }
-        (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("f") => {
-            Some("find")
-        }
-        (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("k") => {
-            Some("palette")
-        }
-        (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("b") => {
-            Some("workbench")
-        }
-        (Key::Character(c), Modifiers { control: true, .. }) if c == "\\" => Some("sidebar"),
-        (Key::Character(c), Modifiers { control: true, .. }) if c == "," => Some("settings"),
-        (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("q") => {
-            Some("quit")
-        }
-        (
-            Key::Tab,
-            Modifiers {
-                control: true,
-                shift: true,
-                ..
-            },
-        ) => Some("cycle-mode"),
-        (
-            Key::Escape,
-            Modifiers {
-                control: false,
-                alt: false,
-                meta: false,
-                ..
-            },
-        ) if settings_open || palette_open => Some("close"),
-        _ => None,
-    }
-}
-
-/// The command a shortcut key runs, or `None` when it is not one of ours.
-///
-/// `settings_open` decides what Escape closes: the settings dialog when it
-/// is up, otherwise the welcome pane's transient state.
-#[must_use]
-pub fn command_for_shortcut(key: &str, settings_open: bool) -> Option<&'static str> {
-    match key {
-        "Ctrl+N" => Some("new"),
-        "Ctrl+F" => Some("find"),
-        "Ctrl+K" => Some("palette"),
-        "Ctrl+B" => Some("workbench"),
-        "Ctrl+\\" => Some("sidebar"),
-        "Ctrl+," => Some("settings"),
-        "Ctrl+Q" => Some("quit"),
-        "Ctrl+Shift+Tab" => Some("cycle-mode"),
-        "Escape" if settings_open => Some("close"),
-        _ => None,
-    }
 }
 
 /// The signal handles a settings dialog needs, owned so the handlers can
@@ -1328,6 +1292,10 @@ pub struct SettingsState {
     pub system_dark_theme: RwSignal<usize>,
     /// The theme System draws on a light desktop.
     pub system_light_theme: RwSignal<usize>,
+    /// The keys of the shell.
+    pub keys: RwSignal<Shortcuts>,
+    /// The command whose new key the Keyboard page waits for.
+    pub recording: RwSignal<Option<Recording>>,
 }
 
 /// The signal handles a workbench body needs, owned so a body can be
@@ -1441,6 +1409,8 @@ impl AppState {
             permission_mode: self.permission_mode.clone(),
             tool_rules: self.tool_rules.clone(),
             plugins: self.plugins.clone(),
+            keys: self.keys.clone(),
+            recording: self.recording.clone(),
             engine_tick: self.engine_tick.clone(),
             plugin_dir: self.plugin_dir.clone(),
             config_ready: self.config_ready.clone(),

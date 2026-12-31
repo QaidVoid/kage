@@ -8,6 +8,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use kage_core::keymap::DESKTOP_COMMANDS;
 use smudge::core::element::Placement;
 use smudge::core::input::Handled;
 use smudge::core::window::Cursor;
@@ -16,10 +17,12 @@ use smudge::widgets::toast_host_at;
 use web_time::Instant;
 
 use crate::gate::Report;
+use crate::shortcuts::Shortcuts;
 use crate::transport::State;
 use crate::ui::brand;
 use crate::ui::bridge::{AppState, project_name_from};
 use crate::ui::find;
+use crate::ui::keyboard::live_cap;
 use crate::ui::settings;
 use crate::ui::vim;
 
@@ -162,14 +165,8 @@ pub const WELCOME_WORDMARK_PX: f32 = 60.0;
 /// The mark's height, as the egui welcome drew it.
 pub const WELCOME_MARK_PX: f32 = 76.0;
 
-/// The key cap the welcome hint shows.
-pub const WELCOME_HINT_KEYS: &str = "Ctrl K";
-
-/// What the welcome hint says the key cap opens.
+/// What the welcome hint says its key cap opens.
 pub const WELCOME_HINT_TEXT: &str = "commands and sessions";
-
-/// The whole welcome hint, key cap and words, for the accessible label.
-pub const WELCOME_HINT: &str = "Ctrl K commands and sessions";
 
 /// The chip a suggestion card trails, from the option it holds.
 ///
@@ -208,20 +205,22 @@ pub const VIM_COMMANDS: [(&str, &str); 12] = [
     (":vim on|off", "Turn vim mode on or off"),
 ];
 
-/// The help page's lines: the shortcut table, the vim keys and the `:`
-/// commands, read from the same tables the settings dialog shows.
+/// The help page's lines: what `keys` run, the vim keys and the `:`
+/// commands.
 ///
 /// The overlay renders these as text, and a headless test can check the
 /// page without building a window.
 #[must_use]
-pub fn help_lines() -> Vec<String> {
+pub fn help_lines(keys: &Shortcuts) -> Vec<String> {
     let mut lines = vec!["Shortcuts".to_owned()];
-    for row in &settings::SHORTCUTS {
-        lines.push(format!("{}  {}", row.keys, row.label));
+    for command in DESKTOP_COMMANDS {
+        if let Some(key) = keys.label(command.rhs) {
+            lines.push(format!("{key}  {}", command.label));
+        }
     }
     lines.push(String::new());
     lines.push("Vim keys".to_owned());
-    for row in &settings::VIM_SHORTCUTS {
+    for row in &settings::VIM_ROWS {
         lines.push(format!("{}  {}", row.keys, row.label));
     }
     lines.push(String::new());
@@ -647,6 +646,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
             let picker_asked = app.folder_browser_asked.clone();
 
             let welcome_focus = app.composer_focus.clone();
+            let hint_keys = app.keys.clone();
 
             let toggle = {
                 let project_open = project_open.clone();
@@ -894,7 +894,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                     width: 6.0,
                     height: 0.0,
                 })
-                .child(
+                .child(live_cap(&hint_keys, "action:OpenCommandPalette", |keys| {
                     panel()
                         .padding_xy(Size {
                             width: 6.0,
@@ -905,17 +905,16 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                         .border_color(ColorToken::BORDER)
                         .corner_radius(5.0)
                         .child(
-                            label(WELCOME_HINT_KEYS)
+                            label(keys)
                                 .text_size(10.0)
                                 .text_color(ColorToken::TEXT_MUTED),
-                        ),
-                )
+                        )
+                }))
                 .child(
                     label(WELCOME_HINT_TEXT)
                         .text_size(11.0)
                         .text_color(ColorToken::TEXT_MUTED),
-                )
-                .accessible_label(WELCOME_HINT);
+                );
 
             let content = column()
                 .width(pct(100.0))
@@ -1161,13 +1160,14 @@ pub fn dialog<E: IntoElement + 'static>(
 pub fn help_overlay(state: &AppState) -> impl IntoElement {
     let open = state.help_open.clone();
     let close = open.clone();
+    let keys = state.keys.clone();
     modal(open, move || {
         let close = close.clone();
         let mut lines = column().gap(Size {
             width: 0.0,
             height: 2.0,
         });
-        for line in help_lines() {
+        for line in keys.with(help_lines) {
             let color = if line.is_empty() {
                 ColorToken::TEXT_MUTED
             } else {

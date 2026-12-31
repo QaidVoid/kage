@@ -3,8 +3,8 @@
 //! need a window or a reactive runtime.
 
 use kage_desktop::ui::sidebar::{
-    ADD_GLYPH, BRAND_GLYPH, FOOTER_DETAIL, FOOTER_NAME, LIST_MENU_GLYPH, NEW_KEYCAP, SEARCH_KEYCAP,
-    SECTION_TITLE, SessionEntry, VERSION, footer_lines, group_name, group_sessions, is_selected,
+    ADD_GLYPH, BRAND_GLYPH, FOOTER_DETAIL, FOOTER_NAME, LIST_MENU_GLYPH, SECTION_TITLE,
+    SessionEntry, VERSION, footer_lines, group_name, group_sessions, is_selected,
 };
 use kage_desktop::ui::topbar::{
     MENU_ACTIONS, MENU_GLYPH, NO_SESSION, SEARCH_PLACEHOLDER, breadcrumb, project_from_cwd,
@@ -47,16 +47,6 @@ fn project_name_uses_the_last_path_component() {
     );
     assert_eq!(project_from_cwd(Some(""), "No project"), "No project");
     assert_eq!(project_from_cwd(None, "No project"), "No project");
-}
-
-#[test]
-fn keycaps_name_the_two_shortcuts() {
-    assert_eq!(NEW_KEYCAP, "Ctrl+N");
-    assert_eq!(SEARCH_KEYCAP, "Ctrl+K");
-    assert!(NEW_KEYCAP.ends_with('N'));
-    assert!(SEARCH_KEYCAP.ends_with('K'));
-    assert!(NEW_KEYCAP.contains('+'));
-    assert!(SEARCH_KEYCAP.contains('+'));
 }
 
 #[test]

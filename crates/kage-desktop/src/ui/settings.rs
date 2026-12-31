@@ -833,80 +833,44 @@ pub fn set_toggle_value(prefs: &mut Prefs, label: &str, on: bool) {
     }
 }
 
-/// One row of the shortcut table.
+/// One row of a table of keys that cannot change.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shortcut {
+pub struct SettingRow {
     /// What the keys do.
     pub label: &'static str,
     /// The keys, as the key caps read.
     pub keys: &'static str,
 }
 
-/// The shortcuts this shell actually binds, in nav order.
-pub const SHORTCUTS: [Shortcut; 9] = [
-    Shortcut {
-        label: "New session",
-        keys: "Ctrl N",
-    },
-    Shortcut {
-        label: "Find in chat",
-        keys: "Ctrl F",
-    },
-    Shortcut {
-        label: "Settings",
-        keys: "Ctrl ,",
-    },
-    Shortcut {
-        label: "Close the dialog",
-        keys: "Esc",
-    },
-    Shortcut {
-        label: "Send, or steer the running turn",
-        keys: "Enter",
-    },
-    Shortcut {
-        label: "Newline",
-        keys: "Shift Enter",
-    },
-    Shortcut {
-        label: "Interrupt",
-        keys: "Esc Esc",
-    },
-    Shortcut {
-        label: "Answer an approval",
-        keys: "1 2 3",
-    },
-    Shortcut {
-        label: "Clean Vim exit",
-        keys: ":q",
-    },
-];
-
 /// The Vim bindings listed on the Keyboard page.
-pub const VIM_SHORTCUTS: [Shortcut; 6] = [
-    Shortcut {
+pub const VIM_ROWS: [SettingRow; 7] = [
+    SettingRow {
         label: "Leave the composer",
         keys: "Esc",
     },
-    Shortcut {
+    SettingRow {
         label: "Move between rows",
         keys: "j k",
     },
-    Shortcut {
+    SettingRow {
         label: "First or last row",
         keys: "g g / Shift G",
     },
-    Shortcut {
+    SettingRow {
         label: "Open or close a row",
         keys: "z a",
     },
-    Shortcut {
+    SettingRow {
         label: "Find, next, previous",
         keys: "/ n N",
     },
-    Shortcut {
+    SettingRow {
         label: "Command line",
         keys: ":",
+    },
+    SettingRow {
+        label: "Quit",
+        keys: ":q",
     },
 ];
 
@@ -927,7 +891,9 @@ pub fn settings_modal(state: &AppState) -> impl IntoElement {
         let close = close.clone();
         let handles = handles.clone();
         let section = section.clone();
+        let keys = handles.clone();
         row()
+            .on_key_capture(move |event| super::keyboard::record(&keys, event))
             .width(px(960.0))
             .height(px(720.0))
             .max_width(pct(96.0))
@@ -1340,7 +1306,12 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
         )
         .into_any(),
         Section::Connection => connection(store).into_any(),
-        Section::Keyboard => keyboard(store).into_any(),
+        Section::Keyboard => super::keyboard::page(
+            store,
+            &handles.keys,
+            &handles.recording,
+            &handles.engine_tick,
+        ),
         Section::Archived => {
             let tick = handles.engine_tick.clone();
             let key_store = Rc::clone(store);
@@ -1491,7 +1462,7 @@ fn loaded_line(snapshot: &super::settings_data::Snapshot) -> String {
 /// Builds `build` again each time `key` returns a new value. A view that
 /// reads store data with no signal of its own keys on the signals and the
 /// store values it shows, so it redraws when they move.
-fn rebuild_on(
+pub(super) fn rebuild_on(
     key: impl Fn() -> String + 'static,
     build: impl Fn() -> AnyElement + 'static,
 ) -> Element<Slot> {
@@ -1502,7 +1473,7 @@ fn rebuild_on(
 
 /// How a settings form button reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Press {
+pub(super) enum Press {
     /// A quiet outlined button.
     Plain,
     /// The form's main action, on the accent.
@@ -1513,7 +1484,7 @@ enum Press {
 
 /// A 28px pill button for the settings forms, painted in the kage palette
 /// for its `kind`.
-fn form_button(
+pub(super) fn form_button(
     text: impl Into<String>,
     kind: Press,
     on_press: impl FnMut() + 'static,
@@ -1648,7 +1619,7 @@ fn theme_card(swatch: ThemeSwatch, index: usize, theme: RwSignal<usize>) -> impl
 }
 
 /// A titled group has space above it and keeps the heading close to its content.
-fn settings_group(title: &str, content: impl IntoElement) -> Element<Panel> {
+pub(super) fn settings_group(title: &str, content: impl IntoElement) -> Element<Panel> {
     column()
         .padding_edges(Edges {
             top: 22.0,
@@ -1671,7 +1642,7 @@ fn settings_group(title: &str, content: impl IntoElement) -> Element<Panel> {
 }
 
 /// A settings group surface, with the rows' hairlines clipped to its corners.
-fn settings_box() -> Element<Panel> {
+pub(super) fn settings_box() -> Element<Panel> {
     column()
         .width(pct(100.0))
         .background(ColorToken::SURFACE)
@@ -2342,7 +2313,7 @@ fn step_button(
 }
 
 /// A monospace value, as paths, keys and numbers read.
-fn mono_text(text: impl Into<Value<String>>, size: f32) -> Element<Label> {
+pub(super) fn mono_text(text: impl Into<Value<String>>, size: f32) -> Element<Label> {
     label(text)
         .text_size(size)
         .family(FontFamily::from(GenericFamily::Monospace))
@@ -6022,87 +5993,6 @@ fn connection(store: &Rc<StoreCell>) -> AnyElement {
         )
         .into_any()
 }
-/// Keyboard: boxed bindings, with keycaps aligned opposite each action.
-fn keyboard(store: &Rc<StoreCell>) -> AnyElement {
-    let store = store.borrow();
-    let enter_sends = store.prefs().enter_sends;
-    let vim = store.prefs().vim;
-    let composer = [
-        Shortcut {
-            label: "Send",
-            keys: if enter_sends { "Enter" } else { "Ctrl Enter" },
-        },
-        Shortcut {
-            label: "Newline",
-            keys: if enter_sends { "Shift Enter" } else { "Enter" },
-        },
-        Shortcut {
-            label: "Queue while running",
-            keys: if enter_sends { "Enter" } else { "Ctrl Enter" },
-        },
-    ];
-    column()
-        .child(settings_group("Shortcuts", shortcut_rows(&SHORTCUTS)))
-        .child(settings_group("Composer", shortcut_rows(&composer)))
-        .child(settings_group(
-            if vim {
-                "Vim mode (on)"
-            } else {
-                "Vim mode (off; turn it on under General)"
-            },
-            shortcut_rows(&VIM_SHORTCUTS),
-        ))
-        .into_any()
-}
-
-/// One table of bindings, with the keys in individual caps.
-fn shortcut_rows(rows: &[Shortcut]) -> impl IntoElement {
-    let mut table = settings_box();
-    for binding in rows {
-        let mut caps = row().wrap(true).justify_content(Justify::End).gap(Size {
-            width: 4.0,
-            height: 4.0,
-        });
-        for key in binding.keys.split_ascii_whitespace() {
-            caps = caps.child(
-                panel()
-                    .padding_xy(Size {
-                        width: 6.0,
-                        height: 1.0,
-                    })
-                    .background(KAGE_FILL)
-                    .border(1.0)
-                    .border_color(KAGE_SUBTLE)
-                    .corner_radius(KEY_CAP_RADIUS)
-                    .child(mono_text(key, 10.5).text_color(KAGE_MUTED)),
-            );
-        }
-        table = table.child(
-            row()
-                .min_height(px(38.0))
-                .padding_xy(Size {
-                    width: 16.0,
-                    height: 8.0,
-                })
-                .border_edges(Edges {
-                    top: 1.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                })
-                .border_color(KAGE_SUBTLE)
-                .gap(Size {
-                    width: 12.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .child(label(binding.label).text_size(13.0).grow(1.0))
-                .child(caps.max_width(pct(55.0))),
-        );
-    }
-    table
-}
-
 /// Archived Sessions: every archived id with a Restore button.
 fn archived(store: &Rc<StoreCell>) -> AnyElement {
     let ids: Vec<String> = store.borrow().prefs().archived.iter().cloned().collect();

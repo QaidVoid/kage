@@ -237,6 +237,30 @@ impl Key {
     pub fn mods(self) -> Mods {
         self.mods
     }
+
+    /// Whether this key alone writes or edits text in the prompt, so it
+    /// cannot start a binding there.
+    #[must_use]
+    pub fn edits_text(self) -> bool {
+        let held = [Mods::CTRL, Mods::ALT, Mods::SUPER];
+        if held.into_iter().any(|held| self.mods.contains(held)) {
+            return false;
+        }
+        match self.code {
+            KeyCode::Char(_)
+            | KeyCode::Enter
+            | KeyCode::Esc
+            | KeyCode::Backspace
+            | KeyCode::Delete => true,
+            KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Home
+            | KeyCode::End => !self.mods.contains(Mods::SHIFT),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Key {
@@ -513,10 +537,92 @@ pub const ACTIONS: &[ActionDef] = &[
     ),
 ];
 
-/// Look up an action by name.
+/// The actions only the desktop app has. The terminal ignores a key
+/// bound to one.
+pub const DESKTOP_ACTIONS: &[ActionDef] = &[
+    action("ToggleSidebar", "Show or hide the sidebar."),
+    action("ToggleWorkbench", "Show or hide the workbench."),
+    action("ReviewChanges", "Show the files the session changed."),
+];
+
+/// Look up an action by name, those of [`DESKTOP_ACTIONS`] included.
 #[must_use]
 pub fn find_action(name: &str) -> Option<&'static ActionDef> {
-    ACTIONS.iter().find(|a| a.name == name)
+    ACTIONS
+        .iter()
+        .chain(DESKTOP_ACTIONS)
+        .find(|a| a.name == name)
+}
+
+/// Something a key can run in the desktop app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopCommand {
+    /// What a binding to it says, see [`Rhs::parse`].
+    pub rhs: &'static str,
+    /// The name its row shows.
+    pub label: &'static str,
+    /// The key that runs it unless the user picked another.
+    pub key: Option<&'static str>,
+}
+
+const fn desktop(
+    rhs: &'static str,
+    label: &'static str,
+    key: Option<&'static str>,
+) -> DesktopCommand {
+    DesktopCommand { rhs, label, key }
+}
+
+/// Every command of the desktop app a key can run. Most run the same in
+/// the terminal, so one binding serves both.
+pub const DESKTOP_COMMANDS: &[DesktopCommand] = &[
+    desktop("new", "New session", Some("<C-n>")),
+    desktop(
+        "action:OpenCommandPalette",
+        "Commands and sessions",
+        Some("<C-k>"),
+    ),
+    desktop("action:BeginSearch", "Find in chat", Some("<C-f>")),
+    desktop("action:ToggleSidebar", "Toggle sidebar", Some("<C-Bslash>")),
+    desktop("action:ToggleWorkbench", "Toggle workbench", Some("<C-b>")),
+    desktop(
+        "action:CyclePermissionMode",
+        "Next permission mode",
+        Some("<C-S-Tab>"),
+    ),
+    desktop("action:TogglePlanMode", "Toggle plan mode", None),
+    desktop("swarm", "Toggle swarm mode", None),
+    desktop("goal", "Set goal", None),
+    desktop("action:OpenAgents", "Show agents", None),
+    desktop("action:ReviewChanges", "Review changes", None),
+    desktop("theme", "Change theme", None),
+    desktop("settings", "Settings", Some("<C-,>")),
+    desktop("quit", "Quit", Some("<C-q>")),
+];
+
+/// The built-in keys of the desktop app.
+///
+/// # Panics
+///
+/// Panics when a row of [`DESKTOP_COMMANDS`] holds invalid notation or
+/// names no action, which the tests rule out.
+#[must_use]
+pub fn desktop_keymap() -> Keymap {
+    let mut map = Keymap::new();
+    for command in DESKTOP_COMMANDS {
+        let Some(key) = command.key else { continue };
+        map.set(
+            Mode::Global,
+            parse_keys(key, "\\").expect("built-in key notation is valid"),
+            Mapping {
+                rhs: Rhs::parse(command.rhs).expect("built-in keys name a known action"),
+                desc: Some(command.label.to_owned()),
+                group: None,
+                owner: OWNER_DEFAULTS.to_owned(),
+            },
+        );
+    }
+    map
 }
 
 /// What a mapping does.

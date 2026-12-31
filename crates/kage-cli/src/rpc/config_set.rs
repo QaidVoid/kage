@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use kage_core::config::{Config, files};
+use kage_core::keymap::Rhs;
 use kage_jsonrpc::RpcError;
 use serde_json::Value;
 
@@ -29,9 +30,33 @@ const SECTIONS: [&str; 6] = [
 const UI_KEYS: [&str; 2] = ["theme_dark", "theme_light"];
 
 /// Sets the entry at `keys` to `value` for the user whose settings file
-/// is at `path`, or removes it when `value` is `None`.
+/// is at `path`, or removes it when `value` is `None`. An entry of
+/// `keybindings.bindings` also replaces the same keys written another
+/// way.
 pub(crate) fn set(path: &Path, keys: &[String], value: Option<&Value>) -> Result<(), RpcError> {
+    if let [section, table, lhs] = keys
+        && section == "keybindings"
+        && table == "bindings"
+    {
+        return bind(path, lhs, value);
+    }
     update(path, keys, |_| value.cloned())
+}
+
+fn bind(path: &Path, lhs: &str, value: Option<&Value>) -> Result<(), RpcError> {
+    let invalid = |message: String| RpcError::new(-32602, message);
+    let value = match value {
+        None => None,
+        Some(Value::String(value)) => {
+            Rhs::parse(value).map_err(|error| invalid(error.to_string()))?;
+            Some(value.clone())
+        }
+        Some(_) => return Err(invalid("a key runs a command line".to_owned())),
+    };
+    Config::save_bindings(path, &[(lhs.to_owned(), value)]).map_err(|error| match error {
+        kage_core::Error::Io(_) => RpcError::internal(error.to_string()),
+        _ => invalid(error.to_string()),
+    })
 }
 
 /// Like [`set`], with a value made from the one there now. No other
@@ -48,7 +73,8 @@ pub(crate) fn update(
     let ui_key = section == "ui" && keys.len() == 2 && UI_KEYS.contains(&keys[1].as_str());
     if !SECTIONS.contains(&section.as_str()) && !ui_key {
         return Err(invalid(format!(
-            "`{}` cannot be set here; settable are {}, ui.theme_dark and ui.theme_light",
+            "`{}` cannot be set here; settable are {}, ui.theme_dark, ui.theme_light and \
+             single keybindings.bindings entries",
             keys.join("."),
             SECTIONS.join(", ")
         )));
@@ -181,6 +207,20 @@ mod tests {
         assert!(set(&path, &keys("ui"), Some(&json!({}))).is_err());
         set(&path, &keys("ui.theme_dark"), None).unwrap();
         assert_eq!(saved(&path).ui.theme_dark, None);
+    }
+
+    #[test]
+    fn a_key_is_replaced_however_it_was_written_and_must_run_something() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "keybindings.bindings.\"ctrl+j\" = \"help\"\n").unwrap();
+        let entry = |lhs: &str| ["keybindings", "bindings", lhs].map(str::to_owned);
+        set(&path, &entry("<C-j>"), Some(&json!("new"))).unwrap();
+        let bindings = saved(&path).keybindings.bindings;
+        assert_eq!(bindings, [("<C-j>".to_owned(), "new".to_owned())].into());
+        let unknown = set(&path, &entry("<C-j>"), Some(&json!("action:Nothing")));
+        assert_eq!(unknown.unwrap_err().code, -32602);
+        assert!(set(&path, &keys("keybindings.leader"), Some(&json!(","))).is_err());
     }
 
     #[test]

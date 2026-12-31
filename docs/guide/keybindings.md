@@ -473,6 +473,12 @@ Your changes are saved in `kage.managed.stav`, which wins over
 `kage.config.stav`, and work at once. `/keybindings list` prints the
 mapping of every mode with who set it.
 
+The desktop and browser clients change their
+[shortcuts](/guide/desktop#keyboard-shortcuts) the same way and save them
+in the same place. A key for a command that both have, such as the command
+palette, works in both. A key for something only the desktop app has, such
+as its sidebar, leaves the terminal as it is.
+
 ## the keymap
 
 Most keys above are mappings in one keymap table, which kage fills

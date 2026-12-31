@@ -3102,6 +3102,7 @@ fn fresh_plugin_ui(
         cwd,
         generation: snapshot.generation,
         keymap: snapshot.keymap,
+        desktop_keymap: snapshot.desktop_keymap,
         highlights: snapshot.highlights,
         options: snapshot.options,
         option_sources: snapshot.option_sources,
@@ -3128,6 +3129,9 @@ fn apply_update_fields(ui: &mut PluginUi, update: &UiUpdate) {
     ui.generation = update.generation;
     if let Some(keymap) = &update.keymap {
         ui.keymap.clone_from(keymap);
+    }
+    if let Some(keymap) = &update.desktop_keymap {
+        ui.desktop_keymap.clone_from(keymap);
     }
     if let Some(highlights) = &update.highlights {
         ui.highlights.clone_from(highlights);

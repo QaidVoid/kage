@@ -950,7 +950,7 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
             } else {
                 let running = store
                     .active_session()
-                    .is_some_and(|session| session.running || session.in_turn);
+                    .is_some_and(|session| session.in_flight());
                 let steer_ok = store.state().steer_available();
                 if store.active_id().is_none() {
                     if store.pending_prompt() {
@@ -1009,7 +1009,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         }
         let running = data
             .active_session()
-            .is_some_and(|session| session.running || session.in_turn);
+            .is_some_and(|session| session.in_flight());
         let approval = !data.active_asks().is_empty();
         composer_placeholder(running, data.swarm_on(), data.plan_on(), approval)
     };
@@ -1206,7 +1206,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             store
                 .borrow()
                 .active_session()
-                .is_some_and(|session| session.running || session.in_turn)
+                .is_some_and(|session| session.in_flight())
         }
     };
     let button_empty = {
@@ -1514,7 +1514,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         let data = hint_store.borrow();
         let running = data
             .active_session()
-            .is_some_and(|session| session.running || session.in_turn);
+            .is_some_and(|session| session.in_flight());
         let steer_available = data.state().steer_available();
         let enter_sends = data.prefs().enter_sends;
         let armed = hint_armed.get().is_some_and(|at| at.elapsed() < ESC_WINDOW);
@@ -1965,7 +1965,7 @@ pub fn active_chips(
             .map_or(0.0, |session| session.usage.fill());
         let running = data
             .active_session()
-            .is_some_and(|session| session.running || session.in_turn);
+            .is_some_and(|session| session.in_flight());
         compact_visible(fill, running) || data.swarm_on()
     };
     let build_store = Rc::clone(&store);
@@ -1976,7 +1976,7 @@ pub fn active_chips(
             .map_or(0.0, |session| session.usage.fill());
         let running = data
             .active_session()
-            .is_some_and(|session| session.running || session.in_turn);
+            .is_some_and(|session| session.in_flight());
         let swarm = data.swarm_on();
         drop(data);
 
@@ -2143,7 +2143,7 @@ pub fn gauge_view(
         (KAGE_FILL, KAGE_MUTED)
     };
     let compact_store = Rc::clone(store);
-    let running = session.is_some_and(|session| session.running || session.in_turn);
+    let running = session.is_some_and(|session| session.in_flight());
     let mut compact = button("")
         .padding_xy(Size {
             width: 9.0,

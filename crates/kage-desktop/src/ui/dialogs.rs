@@ -696,7 +696,7 @@ fn rewind_modal(
                 let running = {
                     let data = store.borrow();
                     data.active_session()
-                        .is_some_and(|session| session.running || session.in_turn)
+                        .is_some_and(|session| session.in_flight())
                 };
                 if running {
                     toasts.show_toast(

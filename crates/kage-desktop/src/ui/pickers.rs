@@ -331,8 +331,10 @@ pub const STARRED_GROUP: &str = "Starred";
 
 /// The model rows for `query`, in sections.
 ///
-/// The catalog's rows come first, grouped by provider, followed by any
-/// value the model option advertises that the catalog lacks. Before the
+/// The catalog's rows come first, grouped by provider, followed by the
+/// external agents the model option advertises and by its current value
+/// when the catalog lacks it. The option's other values are left out
+/// then, because they name models of a provider that is gone. Before the
 /// catalog arrives, the option's values group by their description, or
 /// by their provider prefix when they have none. While the query is
 /// empty, starred rows move into a leading `Starred` section. Rows of a
@@ -361,7 +363,10 @@ pub fn model_rows(
         }
     }
     for choice in option.map_or(&[][..], |option| &option.options) {
-        if choice.value == "plan" || rows.iter().any(|row| row.id == choice.value) {
+        let gone = catalog.is_some()
+            && !choice.value.starts_with("acp:")
+            && option.is_some_and(|option| option.current_value != choice.value);
+        if gone || choice.value == "plan" || rows.iter().any(|row| row.id == choice.value) {
             continue;
         }
         let provider = choice
@@ -1162,39 +1167,85 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         )
 }
 
+/// One thinking level of the picker's foot.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ThinkingLevel {
+    value: String,
+    label: String,
+    on: bool,
+    /// Whether the current model accepts the level.
+    enabled: bool,
+}
+
+/// The segment that picks `level`.
+fn thinking_segment(store: &Rc<StoreCell>, level: ThinkingLevel) -> impl IntoElement + use<> {
+    let ink = if level.on {
+        KAGE_INK_STRONG
+    } else if level.enabled {
+        KAGE_MUTED
+    } else {
+        KAGE_FAINT
+    };
+    let segment = button("")
+        .grow(1.0)
+        .height(px(24.0))
+        .padding(px(0.0))
+        .justify_content(Justify::Center)
+        .align_items(Align::Center)
+        .background(if level.on { KAGE_RAISED } else { KAGE_FILL })
+        .corner_radius(6.0)
+        .accessible_label(level.label.clone())
+        .accessible_selected(move || level.on)
+        .child(label(level.label).font_size(12.0).text_color(ink));
+    if !level.enabled || level.on {
+        return segment;
+    }
+    let store = Rc::clone(store);
+    segment.cursor(Cursor::Pointer).on_press(move || {
+        store.borrow_mut().set_option("thinking", &level.value);
+    })
+}
+
+/// One row of the model list with what the store says about it now.
+struct ModelLine {
+    choice: ModelPickerRow,
+    header: bool,
+    current: bool,
+    starred: bool,
+}
+
+/// The current value of the composer option `id`, or nothing without one.
+fn current_value(store: &crate::store::Store, id: &str) -> String {
+    store
+        .composer_option(id)
+        .map(|option| option.current_value)
+        .unwrap_or_default()
+}
+
 /// The model picker: the option's values plus the catalog, with a search
-/// field, a provider tile, a star toggle per row and a thinking foot.
+/// field, a provider tile, a star toggle per row and a thinking foot. It
+/// follows the store while it is open, so a star, a thinking level and a
+/// provider added elsewhere show at once.
 pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElement {
     let store = Rc::clone(&state.store);
     let query = state.picker_query.clone();
-    let option = store.borrow().composer_option("model");
-    let catalog = store.borrow().models().map(<[ModelProvider]>::to_vec);
-    let starred: Vec<String> = store
-        .borrow()
-        .prefs()
-        .starred_models
-        .iter()
-        .cloned()
-        .collect();
-    let current = option
-        .as_ref()
-        .map(|option| option.current_value.clone())
-        .unwrap_or_default();
-    let thinking = store.borrow().composer_option("thinking");
-    let level = thinking
-        .as_ref()
-        .map(|option| option.current_value.clone())
-        .unwrap_or_default();
 
     let model_choices = {
         let query = query.clone();
-        let option = option.clone();
-        let catalog = catalog.clone();
-        let starred = starred.clone();
+        let store = Rc::clone(&store);
+        let tick = state.tick.clone();
         move || {
+            tick.get();
+            let data = store.borrow();
+            let catalog = if data.active_external_agent().is_some() {
+                None
+            } else {
+                data.models()
+            };
+            let starred: Vec<String> = data.prefs().starred_models.iter().cloned().collect();
             model_rows(
-                option.as_ref(),
-                catalog.as_deref(),
+                data.composer_option("model").as_ref(),
+                catalog,
                 &starred,
                 &picker_query(&query.get()),
             )
@@ -1204,14 +1255,17 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
     {
         let query = query.clone();
         let choices = model_choices.clone();
-        let current = current.clone();
+        let store = Rc::clone(&store);
         let highlight = highlight.clone();
+        let shown = Memo::new(move || {
+            let ids: Vec<String> = choices().into_iter().map(|row| row.id).collect();
+            (query.get(), ids)
+        });
         RenderEffect::new(move || {
-            let at = if query.get().is_empty() {
-                choices()
-                    .iter()
-                    .position(|row| row.id == current)
-                    .unwrap_or(0)
+            let (query, ids) = shown.get();
+            let current = current_value(&store.borrow(), "model");
+            let at = if query.is_empty() {
+                ids.iter().position(|id| *id == current).unwrap_or(0)
             } else {
                 0
             };
@@ -1258,21 +1312,43 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
     let rows_focus = state.composer_focus.clone();
     let empty_choices = model_choices.clone();
     let foot_choices = model_choices.clone();
-    let foot_current = current.clone();
+    let line_store = Rc::clone(&store);
     let list = for_each(
         move || {
             let mut seen = std::collections::HashSet::new();
-            model_choices()
+            let choices = model_choices();
+            let data = line_store.borrow();
+            let current = current_value(&data, "model");
+            let starred = &data.prefs().starred_models;
+            choices
                 .into_iter()
                 .enumerate()
-                .map(|(index, row)| {
-                    let header = seen.insert(row.group.clone());
-                    (index, row, header)
+                .map(|(index, choice)| {
+                    let line = ModelLine {
+                        header: seen.insert(choice.group.clone()),
+                        current: choice.id == current,
+                        starred: starred.contains(&choice.id),
+                        choice,
+                    };
+                    (index, line)
                 })
                 .collect::<Vec<_>>()
         },
-        |(index, row, header)| (*index, row.id.clone(), *header),
-        move |(index, choice, header)| {
+        |(index, line)| {
+            (
+                *index,
+                line.choice.id.clone(),
+                line.choice.context,
+                (line.header, line.current, line.starred),
+            )
+        },
+        move |(index, line)| {
+            let ModelLine {
+                choice,
+                header,
+                current: is_current,
+                starred: is_starred,
+            } = line;
             let id = choice.id.clone();
             let name = choice.name.clone();
             let mut detail = model_short_id(&id).to_owned();
@@ -1281,8 +1357,6 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             }
             let tile = provider_tile(&choice.provider);
             let provider_header = choice.group.to_uppercase();
-            let is_current = id == current;
-            let is_starred = starred.iter().any(|star| star == &id);
             let cost = choice
                 .cost
                 .map(|(input, output)| format!("${input:.1}/${output:.1}"));
@@ -1346,6 +1420,9 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                         )
                         .child(
                             column()
+                                .grow(1.0)
+                                .shrink(1.0)
+                                .min_width(px(0.0))
                                 .gap(Size {
                                     width: 0.0,
                                     height: 2.0,
@@ -1357,7 +1434,12 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                             height: 0.0,
                                         })
                                         .align_items(Align::Center)
-                                        .child(label(name.clone()).font_size(13.0))
+                                        .child(
+                                            label(name.clone())
+                                                .font_size(13.0)
+                                                .max_lines(Some(1))
+                                                .shrink(1.0),
+                                        )
                                         .child(show(
                                             move || is_current,
                                             || icon("check", ColorToken::ACCENT, 13.0),
@@ -1367,14 +1449,17 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                     label(detail)
                                         .font_size(11.0)
                                         .font_family(FontFamily::Monospace)
-                                        .text_color(KAGE_FAINT),
+                                        .text_color(KAGE_FAINT)
+                                        .max_lines(Some(1)),
                                 ),
                         )
-                        .child(spacer().grow(1.0))
                         .child(
                             panel()
                                 .width(px(20.0))
                                 .height(px(20.0))
+                                .shrink(0.0)
+                                .align_items(Align::Center)
+                                .justify_content(Justify::Center)
                                 .padding(px(0.0))
                                 .background(Color::TRANSPARENT)
                                 .role(Role::Button)
@@ -1389,6 +1474,8 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                         )
                         .children(cost.map(|cost| {
                             label(cost)
+                                .shrink(0.0)
+                                .max_lines(Some(1))
                                 .font_size(11.0)
                                 .font_family(FontFamily::Monospace)
                                 .text_color(KAGE_FAINT)
@@ -1435,10 +1522,12 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
     })
     .width(pct(100.0));
 
-    let loading = catalog.is_none() && option.is_none();
+    let loading_store = Rc::clone(&store);
     let empty = show(
         move || empty_choices().is_empty(),
         move || {
+            let data = loading_store.borrow();
+            let loading = data.models().is_none() && data.composer_option("model").is_none();
             label(if loading {
                 "Loading models..."
             } else {
@@ -1451,45 +1540,36 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
     );
 
     // The thinking foot: two side-by-side segments, a note and a button.
-    let thinking_store = Rc::clone(&store);
-    let mut think_row = row().width(pct(100.0)).gap(Size {
+    let levels_store = Rc::clone(&store);
+    let think_row = for_each(
+        move || {
+            let choices = foot_choices();
+            let data = levels_store.borrow();
+            let model = current_value(&data, "model");
+            let Some(option) = data.composer_option("thinking") else {
+                return Vec::new();
+            };
+            option
+                .options
+                .iter()
+                .map(|choice| ThinkingLevel {
+                    on: choice.value == option.current_value,
+                    enabled: choice.value == "default"
+                        || level_accepted(&choices, &model, &choice.value),
+                    label: level_label(choice),
+                    value: choice.value.clone(),
+                })
+                .collect()
+        },
+        ThinkingLevel::clone,
+        move |level| thinking_segment(&store, level),
+    )
+    .row()
+    .width(pct(100.0))
+    .gap(Size {
         width: 2.0,
         height: 0.0,
     });
-    if let Some(option) = &thinking {
-        for choice in &option.options {
-            let value = choice.value.clone();
-            let on = value == level;
-            let enabled =
-                value == "default" || level_accepted(&foot_choices(), &foot_current, &value);
-            let label_text = level_label(choice);
-            let store = Rc::clone(&thinking_store);
-            let value_for_press = value.clone();
-            let ink = if on {
-                KAGE_INK_STRONG
-            } else if enabled {
-                KAGE_MUTED
-            } else {
-                KAGE_FAINT
-            };
-            let mut segment = button("")
-                .grow(1.0)
-                .height(px(24.0))
-                .padding(px(0.0))
-                .justify_content(Justify::Center)
-                .align_items(Align::Center)
-                .background(if on { KAGE_RAISED } else { KAGE_FILL })
-                .corner_radius(6.0)
-                .accessible_label(label_text.clone())
-                .child(label(label_text).font_size(12.0).text_color(ink));
-            if enabled && !on {
-                segment = segment.cursor(Cursor::Pointer).on_press(move || {
-                    store.borrow_mut().set_option("thinking", &value_for_press);
-                });
-            }
-            think_row = think_row.child(segment);
-        }
-    }
     let manage_close = close.clone();
     let manage_settings = state.settings_open.clone();
     let manage_section = state.settings_section.clone();
@@ -1759,6 +1839,8 @@ pub struct PickerState {
     pub settings_open: RwSignal<bool>,
     /// The settings section it opens on.
     pub settings_section: RwSignal<usize>,
+    /// Moves whenever the store does, so an open picker follows it.
+    pub tick: RwSignal<u64>,
 }
 
 impl PickerState {
@@ -1776,6 +1858,7 @@ impl PickerState {
             composer_focus: state.composer_focus.clone(),
             settings_open: state.settings_open.clone(),
             settings_section: state.settings_section.clone(),
+            tick: state.engine_tick.clone(),
         }
     }
 }

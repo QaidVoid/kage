@@ -139,7 +139,7 @@ pub fn row_state(session: &Session) -> RowState {
         RowState::Answer
     } else if !session.permissions.is_empty() {
         RowState::Approve
-    } else if session.running || session.in_turn {
+    } else if session.in_flight() {
         RowState::Running
     } else if session.last_stop == Some(StopReason::Refusal) {
         RowState::Failed

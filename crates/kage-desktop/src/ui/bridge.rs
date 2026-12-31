@@ -558,10 +558,9 @@ impl AppState {
         {
             let mut store = self.store.borrow_mut();
             apply_event_to_store(&mut store, event);
-            store.ask_config_at_boot();
+            store.ask_at_boot();
         }
         self.refresh_all();
-        self.engine_tick.update(|tick| *tick = tick.wrapping_add(1));
     }
 
     /// Runs the pump's work for packages: attaching to those of what is on
@@ -766,17 +765,19 @@ impl AppState {
 
     /// Refreshes the sidebar, transcript and settings from the store.
     pub fn refresh_all(&self) {
+        self.store.stale.set(false);
         self.refresh_keys();
         self.refresh();
         self.refresh_rewind();
         self.refresh_settings();
         self.poll_folder_browser();
+        self.engine_tick.update(|tick| *tick = tick.wrapping_add(1));
     }
 
     /// Shows what the host said about the rewind the user is asked about,
     /// and asks again when files that changed since stopped it.
     fn refresh_rewind(&self) {
-        let mut store = self.store.borrow_mut();
+        let mut store = self.store.inner.borrow_mut();
         let rev = store.rewind_rev();
         if self.rewind_rev.get() != rev {
             self.rewind_rev.set(rev);
@@ -1089,7 +1090,7 @@ fn project_transcript_rows(
         .items
         .len()
         .checked_sub(1)
-        .filter(|_| session.running);
+        .filter(|_| session.in_flight());
     session
         .items
         .iter()

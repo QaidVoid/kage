@@ -80,7 +80,7 @@ fn mode_rows_narrow_on_a_query_over_name_and_description() {
 fn model_option_rows_are_filtered_by_the_query() {
     let option = option(
         "model",
-        "openai/gpt-5",
+        "anthropic/claude",
         vec![
             choice("openai/gpt-5", "GPT-5"),
             choice("anthropic/claude", "Claude"),
@@ -92,7 +92,7 @@ fn model_option_rows_are_filtered_by_the_query() {
         models: vec![entry("google/gemini", "Gemini")],
     }];
     let all = model_rows(Some(&option), Some(&catalog), &[], "");
-    assert_eq!(all.len(), 3, "option values and the catalog both show");
+    assert_eq!(all.len(), 2, "the catalog and the current value show");
     let narrowed = model_rows(Some(&option), Some(&catalog), &[], "claude");
     assert_eq!(narrowed.len(), 1);
     assert_eq!(narrowed[0].id, "anthropic/claude");

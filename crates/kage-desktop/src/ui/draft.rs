@@ -121,11 +121,11 @@ impl ComposerDraft {
         let store = Rc::clone(store);
         RenderEffect::new(move || {
             changed();
-            let next = store.borrow_mut().follow_draft(|| draft.get());
+            let next = store.inner.borrow_mut().follow_draft(|| draft.get());
             if let Some(next) = next {
                 draft.set(next);
             }
-            let returned = store.borrow_mut().take_returned_prompt();
+            let returned = store.inner.borrow_mut().take_returned_prompt();
             if let Some(returned) = returned {
                 draft.put_back(returned);
             }

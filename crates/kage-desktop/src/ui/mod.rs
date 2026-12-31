@@ -441,11 +441,28 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
     root_view(&state)
 }
 
+/// A count that moves once a second while the view that asked for it is
+/// on screen, for text that tells how long something has run.
+fn every_second() -> RwSignal<u32> {
+    let beat = RwSignal::new(0_u32);
+    let count = beat.clone();
+    smudge::core::timer::every(std::time::Duration::from_secs(1), move || {
+        count.update(|count| *count = count.wrapping_add(1));
+    })
+    .detach();
+    beat
+}
+
 /// UI-owned store whose writes wake the transport pump once per batch.
+///
+/// The pump then brings the signals the views follow up to date, so a
+/// change the user makes shows without waiting for the engine to answer.
 pub struct StoreCell {
     inner: RefCell<Store>,
     wake: OnceCell<UiSender<()>>,
     pending: Cell<bool>,
+    /// Whether the store changed since the signals last followed it.
+    stale: Cell<bool>,
 }
 
 impl StoreCell {
@@ -454,6 +471,7 @@ impl StoreCell {
             inner: RefCell::new(store),
             wake: OnceCell::new(),
             pending: Cell::new(false),
+            stale: Cell::new(false),
         }
     }
 
@@ -462,9 +480,11 @@ impl StoreCell {
         self.inner.borrow()
     }
 
-    /// Schedules the pump to drain any work this mutation queues.
+    /// Schedules the pump to drain any work this mutation queues and to
+    /// refresh the views.
     pub fn borrow_mut(&self) -> RefMut<'_, Store> {
         let store = self.inner.borrow_mut();
+        self.stale.set(true);
         if let Some(wake) = self.wake.get()
             && !self.pending.replace(true)
             && wake.send(()).is_err()
@@ -679,7 +699,8 @@ struct NoteViews {
 
 /// Runs the transport and message queues on demand. A frame tick would keep
 /// the native window rendering even when all its queues were empty.
-pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoice> {
+pub(crate) fn install_pump(state: &Rc<AppState>) -> RwSignal<crate::theme::ThemeChoice> {
+    let views = Rc::downgrade(state);
     let pump = Rc::downgrade(&state.pump);
     let store = Rc::clone(&state.store);
     let note_views = NoteViews {
@@ -725,6 +746,11 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
             }
             tick.update(|tick| *tick = tick.wrapping_add(1));
         }
+        if let Some(state) = views.upgrade()
+            && store.stale.get()
+        {
+            state.refresh_all();
+        }
         let notes = store.inner.borrow_mut().take_notes();
         for note in notes {
             show_note(&note_views, &store, note);
@@ -764,7 +790,7 @@ pub(crate) fn bind_theme(
 }
 
 /// Installs the theme, transport pump, and optional smoke timers.
-fn configure(app: &mut App, state: &AppState, options: &Options) {
+fn configure(app: &mut App, state: &Rc<AppState>, options: &Options) {
     use smudge::core::timer::{after, now};
     use std::time::Duration;
 

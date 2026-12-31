@@ -358,8 +358,8 @@ pub struct Store {
     /// The `_kage/options/list` request in flight, until it answers or
     /// fails.
     options_request: Option<u64>,
-    /// Whether [`Store::ask_config_at_boot`] asked on this connection.
-    boot_config_asked: bool,
+    /// Whether [`Store::ask_at_boot`] asked on this connection.
+    boot_asked: bool,
     /// Why the last options ask failed, until a fresh answer arrives.
     options_error: Option<String>,
     /// The models the engine can run, from `_kage/models/list`.
@@ -475,7 +475,7 @@ impl Store {
             config: None,
             engine_options: None,
             options_request: None,
-            boot_config_asked: false,
+            boot_asked: false,
             options_error: None,
             writes: HashMap::new(),
             shortcut_writes: HashSet::new(),
@@ -1126,7 +1126,7 @@ impl Store {
             self.settle_opening(&changes);
         }
         if changes.contains(&Change::Connection) {
-            self.boot_config_asked = false;
+            self.boot_asked = false;
             self.leave_host_prefs();
             self.gate = gate::check(self.client.state());
             self.gate_dismissed = false;
@@ -1466,6 +1466,16 @@ impl Store {
         ));
     }
 
+    /// What the new session screen shows: the model and thinking level of
+    /// the last session, under everything picked for the next one.
+    fn shown_options(&self) -> Vec<(String, String)> {
+        let kept = ["model", "thinking"]
+            .into_iter()
+            .filter(|id| self.held_options.iter().all(|(held, _)| held != id))
+            .filter_map(|id| Some((id.to_owned(), self.composer_option(id)?.current_value)));
+        kept.chain(self.held_options.iter().cloned()).collect()
+    }
+
     /// Lands the answer to the user's `session/new`: the session it
     /// made becomes active and takes the welcome prompt, or, when the
     /// open failed, the prompt goes back to the composer.
@@ -1493,10 +1503,13 @@ impl Store {
                     .iter()
                     .find(|(option, _)| option == "mode")
                     .map(|(_, value)| value.clone());
-                for (option, value) in std::mem::take(&mut self.held_options) {
+                let shown = self.shown_options();
+                self.held_options.clear();
+                for (option, value) in shown {
                     let offered = self.state().session(&id).is_some_and(|session| {
                         session.config_options.iter().any(|offer| {
                             offer.id == option
+                                && offer.current_value != value
                                 && (offer.options.is_empty()
                                     || offer.options.iter().any(|choice| choice.value == value))
                         })
@@ -1943,7 +1956,7 @@ impl Store {
         let Some(session) = self.active_session() else {
             return false;
         };
-        if session.running || session.in_turn {
+        if session.in_flight() {
             return false;
         }
         let Some(before) = session.prompt_ref(prompt) else {
@@ -1997,14 +2010,7 @@ impl Store {
 
     /// Puts the prompt a rewind dropped back into the composer.
     fn settle_prompt(&mut self, prompt: &[kage_client::wire::ContentBlock]) {
-        let text: Vec<&str> = prompt
-            .iter()
-            .filter_map(|block| match block {
-                kage_client::wire::ContentBlock::Text(text) => Some(text.text.as_str()),
-                _ => None,
-            })
-            .collect();
-        self.returned_prompt = Some(text.join("\n").as_str().into());
+        self.returned_prompt = Some(Draft::from_blocks(prompt));
         self.notes
             .push(Note::new(NoticeTone::Success, "Rewound".to_owned()));
     }
@@ -2032,7 +2038,7 @@ impl Store {
         let Some(session) = self.active_session() else {
             return false;
         };
-        if session.running || session.in_turn {
+        if session.in_flight() {
             return false;
         }
         let id = session.id.clone();
@@ -2079,15 +2085,18 @@ impl Store {
             .as_deref()
     }
 
-    /// Asks for the configuration snapshot once per connection, after the
-    /// handshake, so settings kept in kage.config.stav such as the System theme
-    /// picks apply from the start. A recording is never asked.
-    pub fn ask_config_at_boot(&mut self) {
-        if self.replay || self.boot_config_asked || self.state().capabilities.is_none() {
+    /// Asks for the configuration snapshot and the models once per
+    /// connection, after the handshake, so settings kept in
+    /// kage.config.stav such as the System theme picks apply from the
+    /// start and the model picker knows every model. A recording is never
+    /// asked.
+    pub fn ask_at_boot(&mut self) {
+        if self.replay || self.boot_asked || self.state().capabilities.is_none() {
             return;
         }
-        self.boot_config_asked = true;
+        self.boot_asked = true;
         self.ask_config();
+        self.ask_models();
     }
 
     /// Asks the engine for its configuration snapshot, read for the
@@ -2376,6 +2385,7 @@ impl Store {
             .prefs
             .template
             .iter()
+            .filter(|option| option.id != "mode" && !self.lost_model(option))
             .chain(&self.state().agent_defaults)
             .find(|option| option.id == id)
             .cloned()?;
@@ -2383,6 +2393,18 @@ impl Store {
             option.current_value.clone_from(value);
         }
         Some(option)
+    }
+
+    /// Whether `option` holds a model no provider offers any more.
+    fn lost_model(&self, option: &SessionConfigOption) -> bool {
+        option.id == "model"
+            && !option.current_value.starts_with("acp:")
+            && self.models().is_some_and(|providers| {
+                !providers
+                    .iter()
+                    .flat_map(|provider| &provider.models)
+                    .any(|model| model.id == option.current_value)
+            })
     }
 
     /// The slash commands the composer offers: the active session's, or
@@ -2396,8 +2418,9 @@ impl Store {
             .map_or(&[], |session| &session.commands)
     }
 
-    /// Remembers the model, thinking and mode options of session `id`,
-    /// the plan mode aside, for the welcome pane to offer.
+    /// Remembers the model and thinking options of session `id` for the
+    /// welcome pane to offer. The permission mode is left out, so a new
+    /// session starts in the configured one.
     fn keep_template(&mut self, id: &str) {
         let Some(session) = self
             .state()
@@ -2409,19 +2432,12 @@ impl Store {
         let mut template: Vec<SessionConfigOption> = session
             .config_options
             .iter()
-            .filter(|option| matches!(option.id.as_str(), "model" | "thinking" | "mode" | "swarm"))
+            .filter(|option| matches!(option.id.as_str(), "model" | "thinking" | "swarm"))
             .cloned()
             .collect();
         for option in &mut template {
             if option.id == "swarm" {
                 option.current_value = "off".to_owned();
-            }
-            if option.id == "mode" && option.current_value == PLAN_MODE {
-                option.current_value = self
-                    .permissions
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_else(|| PermissionMode::default().id().to_owned());
             }
         }
         self.template_session = Some(id.to_owned());
@@ -2453,7 +2469,7 @@ impl Store {
     fn settle_kept_notes(&mut self) {
         for (id, note) in std::mem::take(&mut self.kept_notes) {
             let streams = self.state().session(&id).is_some_and(|session| {
-                (session.running || session.in_turn)
+                session.in_flight()
                     && matches!(
                         session.items.last(),
                         Some(TranscriptItem::Assistant { .. } | TranscriptItem::Thinking { .. })
@@ -5318,6 +5334,52 @@ mod tests {
             matches!(items.last(), Some(TranscriptItem::Notice { text, .. }) if text.contains("not saved")),
             "{items:?}"
         );
+    }
+
+    #[test]
+    fn the_models_are_asked_for_once_the_host_answers() {
+        let mut store = welcome_store();
+        store.ask_at_boot();
+        let mut asked = || {
+            let sent = requests(store.take_outgoing());
+            store.ask_at_boot();
+            sent.iter()
+                .filter(|(_, method, _)| method == "_kage/models/list")
+                .count()
+        };
+        assert_eq!(asked(), 1);
+        assert_eq!(asked(), 0, "once per connection");
+    }
+
+    #[test]
+    fn a_new_session_opens_with_the_model_the_welcome_shows() {
+        let mut store = welcome_store();
+        let mut open = |id: &str, model: &str| {
+            store.show_welcome();
+            store.new_session();
+            let asked = requests(store.take_outgoing());
+            let (request, ..) = asked
+                .into_iter()
+                .find(|(_, method, _)| method == "session/new")
+                .unwrap();
+            store.absorb(Frame::Success {
+                id: request,
+                result: serde_json::json!({
+                    "sessionId": id,
+                    "configOptions": [
+                        {"id": "model", "name": "Model", "type": "select", "currentValue": model,
+                         "options": [{"value": "a/one", "name": "One"}, {"value": "a/two", "name": "Two"}]},
+                    ],
+                }),
+            });
+            requests(store.take_outgoing())
+                .into_iter()
+                .filter(|(_, method, _)| method == "session/set_config_option")
+                .map(|(.., params)| params["value"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(open("s1", "a/two").is_empty());
+        assert_eq!(open("s2", "a/one"), ["a/two"], "the last session's model");
     }
 
     #[test]

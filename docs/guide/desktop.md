@@ -59,6 +59,10 @@ moment it arrives.
 
 ## drafts and pastes
 
+A new session starts with the model and thinking level of the last one,
+or the ones you pick on the new session screen, and with the permission
+mode from your settings.
+
 Every session keeps its own unsent prompt, and so does the new session
 screen. Text you type while a new session opens stays in the prompt, and
 nothing sends it but you. Ctrl+Z brings back text you cleared, until you
@@ -199,7 +203,7 @@ it, and Esc closes the picker.
 | Smooth streaming | on | Shows a reply that arrives in bursts at a steady pace. |
 | Turn timeline rail | on | A minimap of the transcript beside its scrollbar, with ticks for turns, edits, approvals, failures and swarms. A press or a drag scrolls there. It shows while the transcript overflows and the window leaves room beside the conversation. |
 | Context gauge | on | The context ring in the composer opens a gauge with a Compact now action. |
-| Swarm constellation | on | Swarm cards draw one star per worker, lit by its state. |
+| Swarm constellation | on | Swarm cards draw one star per worker, lit by its state. A single agent is one line of the conversation, and pressing it opens the agent. |
 
 Some providers send a reply in bursts: nothing for a few seconds, then
 hundreds of characters at once. Smooth streaming spreads each burst

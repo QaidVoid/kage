@@ -284,6 +284,12 @@ pub struct Session {
 }
 
 impl Session {
+    /// Whether a run is under way, whichever client started it.
+    #[must_use]
+    pub fn in_flight(&self) -> bool {
+        self.running || self.in_run || self.in_turn
+    }
+
     /// An empty session record for `id`.
     #[must_use]
     pub fn new(id: impl Into<String>) -> Self {
@@ -504,6 +510,23 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// The draft that sends `blocks` again: their text, with the pastes
+    /// that went as files held out of it.
+    #[must_use]
+    pub fn from_blocks(blocks: &[ContentBlock]) -> Self {
+        let text: Vec<&str> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        Self {
+            text: text.join("\n"),
+            pastes: blocks.iter().filter_map(Paste::from_block).collect(),
+        }
+    }
+
     /// The blocks a client sends for this prompt: its text, then the
     /// pastes that go as files. The text of any other paste takes the
     /// place of its placeholder.

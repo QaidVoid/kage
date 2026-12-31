@@ -274,7 +274,7 @@ mod wasm {
     }
 
     /// Installs the theme and the on-demand store pump.
-    fn configure(app: &mut App, state: &AppState) {
+    fn configure(app: &mut App, state: &Rc<AppState>) {
         let choice = install_pump(state);
         bind_theme(app, state, choice);
     }

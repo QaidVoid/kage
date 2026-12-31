@@ -123,7 +123,7 @@ impl SessionTimes {
             self.run_ends.clear();
             self.tools.clear();
         }
-        if (session.running || session.compacting) && self.run_started.is_none() {
+        if (session.in_flight() || session.compacting) && self.run_started.is_none() {
             self.run_started = Some(now);
         }
         let last = items.len().checked_sub(1);
@@ -135,7 +135,7 @@ impl SessionTimes {
                     self.thinking.entry(ix).or_insert(recorded(now, *ms));
                 }
                 TranscriptItem::Thinking { .. } => {
-                    if Some(ix) == last && session.running {
+                    if Some(ix) == last && session.in_flight() {
                         self.thinking.entry(ix).or_insert(Span {
                             start: now,
                             took: None,
@@ -146,7 +146,7 @@ impl SessionTimes {
                 }
                 TranscriptItem::ToolCall(call) => match call.status {
                     ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-                        if session.running {
+                        if session.in_flight() {
                             self.tools.entry(ix).or_insert(Span {
                                 start: now,
                                 took: None,
@@ -160,6 +160,11 @@ impl SessionTimes {
                         None => close(self.tools.get_mut(&ix), now),
                     },
                 },
+                TranscriptItem::User { steered: false, .. }
+                    if ix >= self.seen && self.run_started.is_some() =>
+                {
+                    self.run_started = Some(now);
+                }
                 TranscriptItem::TurnEnd {
                     at: Some(at),
                     took_ms: Some(ms),
@@ -192,7 +197,7 @@ impl SessionTimes {
                 None | Some(SubagentState::Running | SubagentState::Paused)
             );
             if live {
-                if session.running {
+                if session.in_flight() {
                     self.agents.entry(id.clone()).or_insert(Span {
                         start: now,
                         took: None,
@@ -202,7 +207,7 @@ impl SessionTimes {
                 close(self.agents.get_mut(id), now);
             }
         }
-        if !session.running && !session.compacting {
+        if !session.in_flight() && !session.compacting {
             self.run_started = None;
         }
         self.seen = items.len();
@@ -349,6 +354,36 @@ mod tests {
         let end = times.run_end(4).expect("the run end was watched");
         assert_eq!(end.at, 104);
         assert_eq!(end.took, Duration::from_millis(4_000));
+    }
+
+    #[test]
+    fn a_queued_prompt_is_timed_from_its_own_start() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let prompt = || TranscriptItem::User {
+            content: Vec::new(),
+            steered: false,
+        };
+        let end = || TranscriptItem::TurnEnd {
+            reason: Some(TurnReason::NoToolCalls),
+            at: None,
+            took_ms: None,
+        };
+        let mut session = Session::new("s1");
+        let mut times = SessionTimes::default();
+        session.running = true;
+        session.items.push(prompt());
+        times.observe(&session, at(0), 100);
+        session.items.push(end());
+        times.observe(&session, at(25_000), 125);
+        session.items.push(prompt());
+        times.observe(&session, at(25_000), 125);
+        session.items.push(end());
+        times.observe(&session, at(26_000), 126);
+
+        let took = |ix| times.run_end(ix).map(|end| end.took);
+        assert_eq!(took(1), Some(Duration::from_secs(25)));
+        assert_eq!(took(3), Some(Duration::from_secs(1)));
     }
 
     #[test]

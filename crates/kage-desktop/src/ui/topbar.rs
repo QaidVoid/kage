@@ -256,6 +256,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
             height: 0.0,
         })
         .height(px(TOPBAR_HEIGHT))
+        .shrink(0.0)
         .padding_edges(Edges {
             top: 0.0,
             right: 10.0,
@@ -446,7 +447,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                 let _ = pill_rows.get();
                 let data = pill_store.borrow();
                 data.active_session()
-                    .filter(|session| session.running || session.in_turn || session.compacting)
+                    .filter(|session| session.in_flight() || session.compacting)
                     .map(|session| {
                         let elapsed = data
                             .timings(&session.id)
@@ -459,7 +460,17 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
             show(
                 move || running().is_some(),
                 move || {
-                    let (compacting, elapsed) = running_body().unwrap_or_default();
+                    let running = running_body.clone();
+                    let beat = super::every_second();
+                    let text = move || {
+                        beat.get();
+                        let (compacting, elapsed) = running().unwrap_or_default();
+                        format!(
+                            "{} {}",
+                            if compacting { "Compacting" } else { "Working" },
+                            crate::clock::duration(elapsed.as_secs() as i64)
+                        )
+                    };
                     row()
                         .gap(Size {
                             width: 6.0,
@@ -474,15 +485,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                         .background(KAGE_FILL)
                         .corner_radius(PILL_HEIGHT / 2.0)
                         .child(brand::working_mark(14.0))
-                        .child(
-                            label(format!(
-                                "{} {}",
-                                if compacting { "Compacting" } else { "Working" },
-                                crate::clock::duration(elapsed.as_secs() as i64)
-                            ))
-                            .font_size(PILL_TEXT)
-                            .text_color(KAGE_MUTED),
-                        )
+                        .child(label(text).font_size(PILL_TEXT).text_color(KAGE_MUTED))
                 },
             )
         })
@@ -610,7 +613,7 @@ pub(super) fn session_menu_panel(id: &str, state: &Rc<AppState>) -> Element<Pane
             store
                 .state()
                 .session(id)
-                .is_some_and(|session| session.in_turn || session.running),
+                .is_some_and(|session| session.in_flight()),
         )
     };
     let mut panel = column()

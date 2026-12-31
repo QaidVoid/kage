@@ -303,7 +303,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
             let running = esc_store
                 .borrow()
                 .active_session()
-                .is_some_and(|session| session.running || session.in_turn);
+                .is_some_and(|session| session.in_flight());
             let now = web_time::Instant::now();
             match esc_step(esc_armed.get(), now, running) {
                 EscStep::Arm => {

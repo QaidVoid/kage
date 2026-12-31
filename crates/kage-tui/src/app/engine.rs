@@ -386,6 +386,7 @@ impl App {
             | HostEvent::TitleChanged { .. }
             | HostEvent::AgentSpawned { .. }
             | HostEvent::AgentPaused { .. }
+            | HostEvent::PromptRefused { .. }
             | HostEvent::RunTime { .. } => {}
         }
     }
@@ -612,6 +613,7 @@ impl App {
             | HostEvent::CompactionEnded
             | HostEvent::McpServers { .. }
             | HostEvent::AgentPaused { .. }
+            | HostEvent::PromptRefused { .. }
             // Only the main session asks questions.
             | HostEvent::QuestionAsked { .. }
             | HostEvent::QuestionClosed { .. } => false,

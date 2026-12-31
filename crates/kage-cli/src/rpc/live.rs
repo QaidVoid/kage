@@ -931,6 +931,14 @@ impl Live {
         }
     }
 
+    /// Ends the claim of `connection` on `id` after a prompt that started
+    /// nothing. A run in flight keeps its owner.
+    pub(super) fn release_idle_prompt(&mut self, id: SessionId, connection: u64) {
+        if !self.run_in_flight(id) && self.owners.get(&id) == Some(&connection) {
+            self.owners.remove(&id);
+        }
+    }
+
     /// Records `connection` as the owner of `id`'s running prompt, or
     /// returns false when another connection owns it or an ancestor.
     pub(super) fn claim_prompt(&mut self, id: SessionId, connection: u64) -> bool {

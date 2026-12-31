@@ -35,7 +35,7 @@ use super::content::source_block;
 use super::live::{Live, Seed};
 use super::mcp::prompt_commands;
 use super::options::{Settings, config_options};
-use super::{Deferred, DeferredPrompt, Held, Ids, PromptEnd, ShownBySession, Waiters};
+use super::{Deferred, Held, Ids, PendingPrompt, PromptEnd, ShownBySession, Waiters};
 use crate::engine::Commander;
 
 /// A compaction whose post-compaction usage has not arrived yet: the
@@ -494,6 +494,9 @@ impl Bridge {
                 if !self.streaming.contains(&session) =>
             {
                 self.mcp_servers(session, &client_id, servers);
+            }
+            Event::Host(HostEvent::PromptRefused { content, message }) => {
+                self.refuse_prompt(session, content, message);
             }
             Event::Host(HostEvent::RunStarted) => {
                 let update = SessionUpdate::Run(RunUpdate {
@@ -969,6 +972,41 @@ impl Bridge {
         self.send(session, client_id, update);
     }
 
+    /// Answers the request of a prompt the engine refused with the reason,
+    /// and leaves every other prompt waiting.
+    fn refuse_prompt(&self, session: SessionId, content: &[Content], message: &str) {
+        let named = |prompt: &PendingPrompt| prompt.content == content;
+        let steered = lock(&self.waiters).get_mut(&session).and_then(|waiting| {
+            let index = waiting.iter().rposition(named)?;
+            Some(waiting.remove(index))
+        });
+        let refused = steered.or_else(|| {
+            let mut deferred = lock(&self.deferred);
+            let queue = deferred.get_mut(&session)?;
+            let index = queue.iter().rposition(named)?;
+            queue.remove(index)
+        });
+        let more = lock(&self.waiters)
+            .get(&session)
+            .is_some_and(|waiting| !waiting.is_empty())
+            || lock(&self.deferred)
+                .get(&session)
+                .is_some_and(|queue| !queue.is_empty());
+        if !more {
+            lock(&self.live).release_idle_prompt(session, self.connection);
+        }
+        if let Some(prompt) = refused {
+            let _ = prompt.done.send(PromptEnd {
+                outcome: RunOutcome::Failed {
+                    error: LoopError::InvalidPrompt {
+                        message: message.to_owned(),
+                    },
+                },
+                stop: None,
+            });
+        }
+    }
+
     /// Forgets the queued prompt a withdraw took back and answers its
     /// request as cancelled, so the next run answers only its own prompt.
     /// A queue withdraw takes the newest prompt and an interrupt the
@@ -1203,7 +1241,7 @@ impl Bridge {
             self.send(session, &client_id, SessionUpdate::Run(end.run_update()));
         }
         for waiter in lock(&self.waiters).remove(&session).unwrap_or_default() {
-            let _ = waiter.send(end.clone());
+            let _ = waiter.done.send(end.clone());
         }
         let next = {
             let mut deferred = lock(&self.deferred);
@@ -1213,8 +1251,8 @@ impl Bridge {
             }
             next
         };
-        if let Some(DeferredPrompt { done, .. }) = next {
-            lock(&self.waiters).insert(session, vec![done]);
+        if let Some(prompt) = next {
+            lock(&self.waiters).insert(session, vec![prompt]);
             lock(&self.live).claim_prompt(session, self.connection);
         }
         if let Some(parent) = parent {

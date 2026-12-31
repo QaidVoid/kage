@@ -567,12 +567,13 @@ struct PreparedExternalPrompt {
     ticket: external::PromptTicket,
 }
 
-type Waiters = Arc<Mutex<HashMap<SessionId, Vec<crossbeam_channel::Sender<PromptEnd>>>>>;
+/// Per session, the prompts the run in flight answers.
+type Waiters = Arc<Mutex<HashMap<SessionId, Vec<PendingPrompt>>>>;
 
-/// A prompt queued behind the run in flight, kept with the content a
-/// withdrawal names it by so its request can still be answered.
-pub(super) struct DeferredPrompt {
-    /// The content the prompt was sent with, used to name it on withdrawal.
+/// A prompt whose request waits for an ending, kept with the content a
+/// withdrawal or a refusal names it by.
+pub(super) struct PendingPrompt {
+    /// The content the prompt was sent with.
     pub(super) content: Vec<Content>,
     /// Where the prompt request waits for its own run's ending.
     pub(super) done: crossbeam_channel::Sender<PromptEnd>,
@@ -580,7 +581,7 @@ pub(super) struct DeferredPrompt {
 
 /// Per session, the prompts later runs answer, in the order the engine
 /// will run them, as interrupts stack up.
-type Deferred = Arc<Mutex<HashMap<SessionId, std::collections::VecDeque<DeferredPrompt>>>>;
+type Deferred = Arc<Mutex<HashMap<SessionId, std::collections::VecDeque<PendingPrompt>>>>;
 
 type ShownBySession = Arc<Mutex<HashMap<SessionId, Shown>>>;
 
@@ -1889,21 +1890,21 @@ impl Agent for CliAcpAgent {
                 let mut waiters = lock(&self.waiters);
                 let busy = waiters.get(&id).is_some_and(|pending| !pending.is_empty())
                     || lock(&self.host.live).run_in_flight(id);
+                let prompt = PendingPrompt {
+                    content: content.clone(),
+                    done: done.clone(),
+                };
                 if busy && delivery != Delivery::Steer {
                     drop(waiters);
                     let mut deferred = lock(&self.deferred);
                     let queue = deferred.entry(id).or_default();
-                    let prompt = DeferredPrompt {
-                        content: content.clone(),
-                        done: done.clone(),
-                    };
                     if delivery == Delivery::Interrupt {
                         queue.push_front(prompt);
                     } else {
                         queue.push_back(prompt);
                     }
                 } else {
-                    waiters.entry(id).or_default().push(done.clone());
+                    waiters.entry(id).or_default().push(prompt);
                     drop(waiters);
                 }
                 let admission = if let Some(expired) = expired {
@@ -1936,7 +1937,7 @@ impl Agent for CliAcpAgent {
                 self.host.engine.hold_events(|| {
                     let mut waiters = lock(&self.waiters);
                     if let Some(pending) = waiters.get_mut(&id) {
-                        pending.retain(|waiter| !waiter.same_channel(&done));
+                        pending.retain(|waiter| !waiter.done.same_channel(&done));
                         if pending.is_empty() {
                             waiters.remove(&id);
                         }

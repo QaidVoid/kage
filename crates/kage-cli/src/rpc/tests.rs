@@ -1293,7 +1293,13 @@ fn child_waiters_survive_a_rate_limit_and_settle_without_a_tree_node() {
     lock(&ids).subagents.insert(child.to_string(), child);
     let waiters = Waiters::default();
     let (done, end) = crossbeam_channel::unbounded();
-    lock(&waiters).insert(child, vec![done]);
+    lock(&waiters).insert(
+        child,
+        vec![PendingPrompt {
+            content: Vec::new(),
+            done,
+        }],
+    );
     let mut bridge = test_bridge(&h);
     bridge.ids = Arc::clone(&ids);
     bridge.waiters = Arc::clone(&waiters);
@@ -1354,7 +1360,13 @@ fn refused_child_admission_removes_only_its_own_waiter_and_owner() {
                     });
                     lock(&agent.ids).subagents.insert(child.to_string(), child);
                     if other_waiter {
-                        lock(&agent.waiters).insert(child, vec![done]);
+                        lock(&agent.waiters).insert(
+                            child,
+                            vec![PendingPrompt {
+                                content: Vec::new(),
+                                done,
+                            }],
+                        );
                         assert!(live.claim_prompt(child, agent.connection));
                     }
                     ready
@@ -2189,6 +2201,38 @@ fn an_image_only_prompt_to_a_text_only_model_answers_invalid_params() {
         "{}",
         err.message
     );
+}
+
+#[test]
+fn a_refused_image_prompt_leaves_the_run_in_flight_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = serde_json::json!({ "path": dir.path().display().to_string() });
+    let h = serve_with(
+        vec![tool_turn("call_1", "ls", input), text_turn("done")],
+        dir.path(),
+        dir.path(),
+        false,
+        Modalities::of(&[Modality::Text]),
+    );
+    let running = prompt_async(&h.client, &h.session, "go");
+    let (ask, _) = until_ask(&h.inbox, &mut Vec::new());
+
+    for delivery in ["steer", "queue"] {
+        let params = serde_json::json!({
+            "sessionId": h.session,
+            "prompt": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}],
+            "delivery": delivery,
+        });
+        let err = h.client.request("session/prompt", params).unwrap_err();
+        assert_eq!(err.code, -32602, "{delivery}");
+        assert!(err.message.contains("does not accept images"));
+        assert!(running.try_recv().is_err(), "{delivery} ended the run");
+    }
+
+    let outcome = serde_json::json!({"outcome": {"outcome": "selected", "optionId": "allow"}});
+    h.client.respond(&ask, Ok(outcome)).unwrap();
+    let response = running.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(response["stopReason"], "end_turn");
 }
 
 #[test]

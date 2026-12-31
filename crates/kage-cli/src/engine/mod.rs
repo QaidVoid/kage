@@ -1503,10 +1503,18 @@ impl Dispatcher {
 
     fn prompt(&mut self, id: SessionId, mut content: Vec<Content>, delivery: Delivery) {
         let session = self.sessions.get_mut(&id).expect("session checked");
+        let idle = session.idle.is_some() && !self.waiting.contains(&id);
         let is_image = |c: &Content| matches!(c, Content::Image { .. });
         if session.state.input.lacks(kage_core::Modality::Image) && content.iter().any(is_image) {
-            content.retain(|c| !is_image(c));
             let model = &session.state.model;
+            if !idle && content.iter().all(is_image) {
+                let message =
+                    format!("{model} does not accept images, so there was nothing to send.");
+                self.bus
+                    .publish(id, HostEvent::PromptRefused { content, message });
+                return;
+            }
+            content.retain(|c| !is_image(c));
             let text = if content.is_empty() {
                 format!("{model} does not accept images, so there was nothing to send.")
             } else {
@@ -1525,7 +1533,7 @@ impl Dispatcher {
                 return;
             }
         }
-        if session.idle.is_some() && !self.waiting.contains(&id) {
+        if idle {
             let prompt = Message::new(Role::User, content, None);
             self.start_run(id, Work::Prompt(prompt));
             return;

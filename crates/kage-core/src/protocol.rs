@@ -342,6 +342,15 @@ pub enum HostEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<Vec<Content>>,
     },
+    /// A prompt sent while a run was in flight cannot be delivered, such as
+    /// one of images alone for a model that takes none. The run goes on.
+    /// Never recorded. Live.
+    PromptRefused {
+        /// The prompt as it was sent.
+        content: Vec<Content>,
+        /// Why, as a sentence for the user.
+        message: String,
+    },
     /// A [`CommandKind::Undo`] or [`CommandKind::Rewind`] was answered:
     /// the dropped prompt and everything after it left the
     /// conversation, and `prompt` is that prompt, for the client to put
@@ -1407,6 +1416,10 @@ mod tests {
             HostEvent::PromptWithdrawn {
                 delivery: Delivery::Queue,
                 content: Some(rich_message().content),
+            },
+            HostEvent::PromptRefused {
+                content: rich_message().content,
+                message: "mock/m does not accept images.".into(),
             },
             HostEvent::Undone {
                 prompt: Some(rich_message().content),

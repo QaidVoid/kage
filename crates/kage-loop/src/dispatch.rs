@@ -160,7 +160,8 @@ struct Job {
 /// answers every still-unfinished index with a synthesized
 /// [`LoopError::Cancelled`] through `done`, and leaves the workers to
 /// finish in the background (their late results land in a dropped
-/// receiver and are ignored).
+/// receiver and are ignored). The batch keeps a cancel flag of its own, so
+/// its calls stay cancelled when the host resets `cancel` for the next run.
 #[expect(
     clippy::too_many_arguments,
     reason = "the loop hands over its run state unbundled"
@@ -202,7 +203,7 @@ where
     // straggler tool finishes in the background.
     let owned_tools = tools.clone();
     let owned_workdir = workdir.to_path_buf();
-    let owned_cancel = cancel.clone();
+    let batch_cancel = cancel.child();
     let owned_history: Arc<[Arc<Message>]> = history.into();
     let worker_count = calls.len().min(MAX_TOOL_WORKERS);
     for _ in 0..worker_count {
@@ -210,7 +211,7 @@ where
         let tx = tx.clone();
         let tools = owned_tools.clone();
         let workdir = owned_workdir.clone();
-        let cancel = owned_cancel.clone();
+        let cancel = batch_cancel.clone();
         let scope = scope.clone();
         let history = Arc::clone(&owned_history);
         std::thread::spawn(move || {
@@ -252,7 +253,11 @@ where
     }
     drop(tx);
 
-    wait_for_calls(&rx, calls.len(), cancel, grace_deadline, emit, &mut done)
+    let cancelled = wait_for_calls(&rx, calls.len(), cancel, grace_deadline, emit, &mut done);
+    if cancelled {
+        batch_cancel.cancel();
+    }
+    cancelled
 }
 
 /// Wait for the batch's results or cancellation, then answer whatever is

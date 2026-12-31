@@ -2144,6 +2144,77 @@ fn cancelable_wait_aborts_a_parallel_batch_that_ignores_cancel() {
     }
 }
 
+/// Counts its calls, which ignore cancellation until `release` closes.
+#[derive(Debug)]
+struct HeldTool {
+    started: std::sync::atomic::AtomicUsize,
+    release: crossbeam_channel::Receiver<()>,
+}
+
+impl Tool for HeldTool {
+    fn name(&self) -> &'static str {
+        "held"
+    }
+    fn description(&self) -> &'static str {
+        "waits until it is released"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn risk(&self) -> Risk {
+        Risk::Read
+    }
+    fn execute(
+        &self,
+        _input: serde_json::Value,
+        _cx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError> {
+        self.started
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.release.recv();
+        Err(ToolError::Other("released".into()))
+    }
+}
+
+#[test]
+fn a_call_queued_behind_a_cancel_never_starts_after_the_flag_is_reset() {
+    let (release, held) = crossbeam_channel::bounded(0);
+    let tool = Arc::new(HeldTool {
+        started: std::sync::atomic::AtomicUsize::new(0),
+        release: held,
+    });
+    let started = || tool.started.load(std::sync::atomic::Ordering::SeqCst);
+    let cancel = CancelFlag::new();
+    let calls = (0..=MAX_TOOL_WORKERS)
+        .map(|i| pending("held", serde_json::json!({ "i": i })))
+        .collect();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while started() < MAX_TOOL_WORKERS {
+                std::thread::yield_now();
+            }
+            cancel.cancel();
+        });
+        dispatch_tool_calls_parallel(
+            calls,
+            &ToolRegistry::new().with(Arc::clone(&tool) as Arc<dyn Tool>),
+            std::path::Path::new("/tmp"),
+            &cancel,
+            &ToolScope::default(),
+            &[],
+            MessageId::new(),
+            &mut NoopHooks,
+            &mut |_| {},
+        );
+    });
+    cancel.reset();
+    drop(release);
+    while Arc::strong_count(&tool) > 1 {
+        std::thread::yield_now();
+    }
+    assert_eq!(started(), MAX_TOOL_WORKERS);
+}
+
 /// Same guarantee for the sequential path: the running call is abandoned
 /// and the not-yet-started call is answered without running.
 #[test]

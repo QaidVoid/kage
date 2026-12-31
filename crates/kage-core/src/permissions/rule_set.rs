@@ -186,8 +186,7 @@ impl PermissionsConfig {
             paths::PathRules::new(rules, workdir).judge(path)
         };
         let action = match set {
-            RuleSet::Commands => commands::verdict(&self.commands, text("command")?)
-                .filter(|action| !self.foreign_shell || *action != PermissionAction::Allow),
+            RuleSet::Commands => commands::verdict(&self.commands, text("command")?, self.shell),
             RuleSet::Hosts => hosts::verdict(&self.hosts, text("url")?),
             RuleSet::Edit if judge(RuleSet::Read) == Some(PermissionAction::Deny) => {
                 return Some((PermissionAction::Deny, RuleSet::Read));
@@ -214,8 +213,7 @@ impl PermissionsConfig {
         }
         let text = |key: &str| input.get(key).and_then(Value::as_str);
         let rules = match set {
-            RuleSet::Commands if self.foreign_shell => return None,
-            RuleSet::Commands => commands::suggest(&self.commands, text("command")?)?,
+            RuleSet::Commands => commands::suggest(&self.commands, text("command")?, self.shell)?,
             RuleSet::Hosts => vec![hosts::suggest(text("url")?)?],
             RuleSet::Edit => vec![paths::suggest(workdir, path_of(input)?)?],
             RuleSet::Read => {

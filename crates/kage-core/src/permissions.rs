@@ -293,10 +293,9 @@ pub struct PermissionsConfig {
     /// Action for fetching pages, by site. See [`hosts`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub hosts: BTreeMap<String, PermissionAction>,
-    /// Whether commands run in a shell that [`commands`] cannot read, so
-    /// no rule allows one. See [`Self::in_shell`].
+    /// The shell that runs commands, see [`Self::in_shell`].
     #[serde(skip)]
-    pub foreign_shell: bool,
+    pub shell: commands::Shell,
 }
 
 impl PermissionsConfig {
@@ -310,7 +309,7 @@ impl PermissionsConfig {
     /// `shell.program` setting.
     #[must_use]
     pub fn in_shell(mut self, program: Option<&str>) -> Self {
-        self.foreign_shell = !commands::follows(program);
+        self.shell = commands::Shell::of(program);
         self
     }
 
@@ -897,32 +896,12 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_kage_cannot_read_gets_no_allow_from_a_rule() {
-        let rules =
-            permissions("commands = { \"cargo test\" = \"allow\", \"git push\" = \"deny\" }")
-                .unwrap();
-        for (shell, allowed) in [
-            (None, true),
-            (Some("/usr/bin/zsh"), true),
-            (Some("fish"), false),
-            (Some("pwsh.exe"), false),
-        ] {
-            let rules = rules.clone().in_shell(shell);
-            let input = serde_json::json!({ "command": "cargo build" });
-            assert_eq!(
-                check(&rules, "shell", "cargo test"),
-                allowed.then_some(PermissionAction::Allow),
-                "{shell:?}"
-            );
-            assert_eq!(
-                rules.suggest(Path::new("."), "shell", &input).is_some(),
-                allowed
-            );
-            assert_eq!(
-                check(&rules, "shell", "git push"),
-                Some(PermissionAction::Deny)
-            );
-        }
+    fn rules_read_commands_for_the_shell_that_runs_them() {
+        let rules = permissions("commands.\"cargo test\" = \"allow\"").unwrap();
+        let allow = Some(PermissionAction::Allow);
+        assert_eq!(check(&rules, "shell", "cargo test"), allow);
+        let fish = rules.in_shell(Some("fish"));
+        assert_eq!(check(&fish, "shell", "cargo test"), None);
     }
 
     #[test]

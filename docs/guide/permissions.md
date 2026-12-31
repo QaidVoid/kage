@@ -129,9 +129,9 @@ kage splits a command line into the commands it runs, at `&&`, `||`, `;`,
   file, a variable set for one command, or anything else kage cannot read
   for certain.
 
-kage reads a line the way `bash` and `zsh` do. With another
-[`shell.program`](/guide/config), such as `fish` or `pwsh`, rules can deny a
-command or ask about it, but not allow it.
+kage reads a line the way your [`shell.program`](/guide/config) does. It knows
+`bash`, `zsh`, `sh`, `dash` and `ksh`. In any other shell, such as `fish` or
+`pwsh`, rules can deny a command or ask about it, but not allow it.
 
 `allow` is refused for programs that run whatever they are given, such as
 `sh`, `python`, `sudo`, `env`, `xargs` and `find`. kage does not start with

@@ -127,6 +127,36 @@ const WITH_TASK: &[[&str; 2]] = &[
     ["yarn", "run"],
 ];
 
+/// How the shell that runs a command line reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shell {
+    /// `bash`, or `zsh`, which reads what this module does the same way.
+    #[default]
+    Bash,
+    /// `sh` and its kin. Some of them end a command at `&>`, where `bash`
+    /// redirects its output.
+    Posix,
+    /// A shell with a syntax of its own, such as `fish` or `pwsh`. A line
+    /// may run more there than it seems to, so no rule allows one.
+    Other,
+}
+
+impl Shell {
+    /// The shell `program` is, by its name. No program means `bash`.
+    #[must_use]
+    pub fn of(program: Option<&str>) -> Self {
+        let Some(path) = program else {
+            return Self::Bash;
+        };
+        let name = self::program(path);
+        match name.strip_suffix(".exe").unwrap_or(name) {
+            "bash" | "zsh" => Self::Bash,
+            "sh" | "dash" | "ash" | "ksh" | "mksh" => Self::Posix,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// The commands a command line runs.
 struct Line {
     /// The words of each command, without quotes.
@@ -137,6 +167,7 @@ struct Line {
 
 /// Splits a command line into [`Line`].
 struct Reader {
+    shell: Shell,
     line: Line,
     command: Vec<String>,
     word: Option<String>,
@@ -156,11 +187,12 @@ struct Document {
 type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
 
 impl Reader {
-    fn read(text: &str) -> Line {
+    fn read(text: &str, shell: Shell) -> Line {
         let mut reader = Self {
+            shell,
             line: Line {
                 commands: Vec::new(),
-                certain: true,
+                certain: shell != Shell::Other,
             },
             command: Vec::new(),
             word: None,
@@ -168,9 +200,12 @@ impl Reader {
         };
         let mut rest = text.chars().peekable();
         while let Some(c) = rest.next() {
+            if matches!(c, '$' | '&' | '<' | '>') {
+                join_lines(&mut rest);
+            }
             match c {
                 ' ' | '\t' => reader.end_word(),
-                '&' if rest.peek() == Some(&'>') => reader.end_word(),
+                '&' if rest.peek() == Some(&'>') => reader.both_streams(),
                 '\n' => {
                     reader.end_command();
                     reader.skip_documents(&mut rest);
@@ -180,6 +215,7 @@ impl Reader {
                 '"' => reader.double_quoted(&mut rest),
                 '\\' => match rest.next() {
                     Some('\n') => {}
+                    Some(';' | '&' | '|') if shell == Shell::Other => reader.end_command(),
                     Some(c) => reader.push(c),
                     None => reader.line.certain = false,
                 },
@@ -202,6 +238,17 @@ impl Reader {
         }
         reader.end_command();
         reader.line
+    }
+
+    /// Reads the `&` of `&>`, which redirects both streams in `bash`. What
+    /// follows may be a command of its own in a [`Shell::Posix`] shell.
+    fn both_streams(&mut self) {
+        if self.shell == Shell::Bash {
+            self.end_word();
+        } else {
+            self.line.certain = false;
+            self.end_command();
+        }
     }
 
     fn push(&mut self, c: char) {
@@ -238,11 +285,13 @@ impl Reader {
         loop {
             match rest.next() {
                 Some('"') => break,
-                Some('\\') => match rest.next_if(|c| matches!(c, '"' | '\\' | '$' | '`')) {
+                Some('\\') => match rest.next_if(|c| matches!(c, '"' | '\\' | '$' | '`' | '\n')) {
+                    Some('\n') => {}
                     Some(c) => self.push(c),
                     None => self.push('\\'),
                 },
                 Some('$') => {
+                    join_lines(rest);
                     substitutes |= rest.peek() == Some(&'(');
                     self.variable(rest.peek().copied().filter(|c| *c != '"'));
                 }
@@ -260,7 +309,7 @@ impl Reader {
         if substitutes {
             self.line.certain = false;
             let inside = self.word.as_ref().map_or("", |word| &word[from..]);
-            let inside = Self::read(inside).commands;
+            let inside = Self::read(inside, self.shell).commands;
             self.line.commands.extend(inside);
         }
     }
@@ -318,7 +367,9 @@ impl Reader {
             *rest = after;
             for line in text.iter().filter(|_| document.expands) {
                 for part in line.split("$(").skip(1).chain(line.split('`').skip(1)) {
-                    self.line.commands.extend(Self::read(part).commands);
+                    self.line
+                        .commands
+                        .extend(Self::read(part, self.shell).commands);
                 }
             }
         }
@@ -367,6 +418,19 @@ impl Reader {
     }
 }
 
+/// Drops the backslash and line end pairs `rest` starts with. A shell
+/// removes them before it reads a line, so `$` and a `(` on the next line
+/// start a substitution.
+fn join_lines(rest: &mut Chars<'_>) {
+    loop {
+        let mut after = rest.clone();
+        if after.next() != Some('\\') || after.next() != Some('\n') {
+            return;
+        }
+        *rest = after;
+    }
+}
+
 /// Whether `word` sets a variable, as in `NAME=value`.
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
@@ -393,7 +457,7 @@ fn is_runner(word: &str) -> bool {
 
 /// The words of `rule`, when it is one plain command.
 fn rule_words(rule: &str) -> Option<Vec<String>> {
-    let mut line = Reader::read(rule);
+    let mut line = Reader::read(rule, Shell::Bash);
     (line.certain && line.commands.len() == 1).then(|| line.commands.remove(0))
 }
 
@@ -421,18 +485,6 @@ fn covers(rule: &str, action: PermissionAction, command: &[String]) -> bool {
     })
 }
 
-/// Whether [`verdict`] reads a line the way the shell `program` does. In
-/// any other shell a line may run more than it seems to, so no rule may
-/// allow it there. No program means `bash`.
-#[must_use]
-pub fn follows(shell: Option<&str>) -> bool {
-    shell.is_none_or(|shell| {
-        let name = program(shell);
-        let name = name.strip_suffix(".exe").unwrap_or(name);
-        matches!(name, "bash" | "zsh")
-    })
-}
-
 fn is_allowed(rules: &BTreeMap<String, PermissionAction>, command: &[String]) -> bool {
     !is_runner(&command[0])
         && rules.iter().any(|(rule, action)| {
@@ -440,15 +492,19 @@ fn is_allowed(rules: &BTreeMap<String, PermissionAction>, command: &[String]) ->
         })
 }
 
-/// What `rules` say about the command line `text`. One denied command
+/// What `rules` say about the command line `text`, which `shell` runs. One denied command
 /// denies the line, one that asks makes it ask, and it is allowed only
 /// when every command in it is. `None` when the rules do not cover it.
 #[must_use]
-pub fn verdict(rules: &BTreeMap<String, PermissionAction>, text: &str) -> Option<PermissionAction> {
+pub fn verdict(
+    rules: &BTreeMap<String, PermissionAction>,
+    text: &str,
+    shell: Shell,
+) -> Option<PermissionAction> {
     if rules.is_empty() {
         return None;
     }
-    let line = Reader::read(text);
+    let line = Reader::read(text, shell);
     let any = |action| {
         rules.iter().any(|(rule, of)| {
             *of == action
@@ -474,11 +530,15 @@ pub fn verdict(rules: &BTreeMap<String, PermissionAction>, text: &str) -> Option
 }
 
 /// The narrowest useful rules that would allow the command line `text`
-/// beside `rules`: the program and what it is told to do where kage knows
+/// in `shell` beside `rules`: the program and what it is told to do where kage knows
 /// the program, else the whole command. `None` when no rule can allow it.
 #[must_use]
-pub fn suggest(rules: &BTreeMap<String, PermissionAction>, text: &str) -> Option<Vec<String>> {
-    let line = Reader::read(text);
+pub fn suggest(
+    rules: &BTreeMap<String, PermissionAction>,
+    text: &str,
+    shell: Shell,
+) -> Option<Vec<String>> {
+    let line = Reader::read(text, shell);
     if !line.certain {
         return None;
     }
@@ -556,7 +616,7 @@ pub fn check(rule: &str, action: PermissionAction) -> Result<(), String> {
 ///
 /// A sentence that says what is wrong with the first bad rule.
 pub fn parse_allowed(text: &str) -> Result<Vec<String>, String> {
-    let line = Reader::read(text);
+    let line = Reader::read(text, Shell::Bash);
     if !line.certain || line.commands.is_empty() {
         check(text.trim(), PermissionAction::Allow)?;
     }
@@ -583,6 +643,20 @@ mod tests {
     }
 
     #[test]
+    fn a_command_split_over_two_lines_is_still_denied() {
+        let rules = rules(&[("cargo test", Allow), ("rm", Deny)]);
+        for line in [
+            "cargo test $\\\n(rm -rf x)",
+            "cargo test \"$\\\n\\\n(rm -rf x)\"",
+            "cargo test; \"r\\\nm\" -rf x",
+        ] {
+            for shell in [Shell::Bash, Shell::Posix] {
+                assert_eq!(verdict(&rules, line, shell), Some(Deny), "{line}");
+            }
+        }
+    }
+
+    #[test]
     fn a_line_is_allowed_only_when_every_command_in_it_is() {
         let rules = rules(&[
             ("cargo test", Allow),
@@ -602,7 +676,11 @@ mod tests {
             "cargo test \"$CRATE\" $FLAGS",
             "cargo test 'a; rm -rf b'",
         ] {
-            assert_eq!(verdict(&rules, allowed), Some(Allow), "{allowed}");
+            assert_eq!(
+                verdict(&rules, allowed, Shell::Bash),
+                Some(Allow),
+                "{allowed}"
+            );
         }
         for asks in [
             "cargo testing",
@@ -626,12 +704,15 @@ mod tests {
             "(cargo test)",
             "cargo test # note",
             "cargo test 'open",
+            "cargo test $\\\n(rm -rf x)",
+            "cargo test \"$\\\n(rm -rf x)\"",
+            "cargo test $\\\n'\\'' ; rm -rf x #'",
             "sh -c 'cargo test'",
             "python3.13 -c pass",
             "/usr/bin/env cargo test",
             "",
         ] {
-            assert_eq!(verdict(&rules, asks), None, "{asks}");
+            assert_eq!(verdict(&rules, asks, Shell::Bash), None, "{asks}");
         }
     }
 
@@ -643,9 +724,12 @@ mod tests {
             ("git push --force", Deny),
             ("sudo", Deny),
         ]);
-        assert_eq!(verdict(&rules, "git status"), Some(Allow));
-        assert_eq!(verdict(&rules, "git push"), Some(Ask));
-        assert_eq!(verdict(&rules, "git status && git push origin"), Some(Ask));
+        assert_eq!(verdict(&rules, "git status", Shell::Bash), Some(Allow));
+        assert_eq!(verdict(&rules, "git push", Shell::Bash), Some(Ask));
+        assert_eq!(
+            verdict(&rules, "git status && git push origin", Shell::Bash),
+            Some(Ask)
+        );
         for denied in [
             "git push --force",
             "git status; git push --force",
@@ -664,15 +748,39 @@ mod tests {
             "cat <<EOF\nit's $(git push --force)\nEOF",
             "x=$((1<<2))\ngit push --force",
         ] {
-            assert_eq!(verdict(&rules, denied), Some(Deny), "{denied}");
+            assert_eq!(verdict(&rules, denied, Shell::Bash), Some(Deny), "{denied}");
         }
+    }
+
+    #[test]
+    fn a_line_is_read_the_way_its_shell_reads_it() {
+        let rules = rules(&[("cargo test", Allow), ("rm", Deny)]);
+        let both = "cargo test &>/dev/null";
+        let hidden = "cargo test &>/dev/null rm -rf src";
+        for (program, plain, streams, second) in [
+            (None, Some(Allow), Some(Allow), Some(Allow)),
+            (Some("/usr/bin/zsh"), Some(Allow), Some(Allow), Some(Allow)),
+            (Some("/bin/sh"), Some(Allow), None, Some(Deny)),
+            (Some("dash"), Some(Allow), None, Some(Deny)),
+            (Some("fish"), None, None, Some(Deny)),
+            (Some("pwsh.exe"), None, None, Some(Deny)),
+        ] {
+            let shell = Shell::of(program);
+            let read = |text| verdict(&rules, text, shell);
+            assert_eq!(read("cargo test 2>&1"), plain, "{program:?}");
+            assert_eq!(read(both), streams, "{program:?}");
+            assert_eq!(read(hidden), second, "{program:?}");
+        }
+        assert_eq!(suggest(&rules, "cargo build", Shell::Other), None);
+        let literal = r"cargo test \; rm -rf src";
+        assert_eq!(verdict(&rules, literal, Shell::Other), Some(Deny));
     }
 
     #[test]
     fn the_text_of_a_here_document_is_no_command() {
         let rules = rules(&[("cat", Allow), ("git push", Deny)]);
         let text = "cat <<'EOF'\ngit push\n$(git push)\nEOF";
-        assert_eq!(verdict(&rules, text), None);
+        assert_eq!(verdict(&rules, text, Shell::Bash), None);
     }
 
     #[test]
@@ -689,12 +797,16 @@ mod tests {
         ];
         let have = rules(&[("ls", Allow)]);
         for (command, expected) in cases {
-            let suggested = suggest(&have, command).unwrap();
+            let suggested = suggest(&have, command, Shell::Bash).unwrap();
             assert_eq!(suggested, expected, "{command}");
             assert_eq!(parse_allowed(&suggested.join("; ")).unwrap(), expected);
             let mut all = have.clone();
             all.extend(suggested.into_iter().map(|rule| (rule, Allow)));
-            assert_eq!(verdict(&all, command), Some(Allow), "{command}");
+            assert_eq!(
+                verdict(&all, command, Shell::Bash),
+                Some(Allow),
+                "{command}"
+            );
         }
         for none in [
             "sh -c ls",
@@ -704,7 +816,7 @@ mod tests {
             "for f in *; do rm $f; done",
             "",
         ] {
-            assert_eq!(suggest(&have, none), None, "{none}");
+            assert_eq!(suggest(&have, none, Shell::Bash), None, "{none}");
         }
     }
 

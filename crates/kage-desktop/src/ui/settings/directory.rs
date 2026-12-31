@@ -312,8 +312,8 @@ impl ProviderPanel {
                     .align_items(Align::Center)
                     .child(
                         label(title)
-                            .text_size(13.0)
-                            .weight(FontWeight::SEMI_BOLD)
+                            .font_size(13.0)
+                            .font_weight(600)
                             .text_color(KAGE_INK_STRONG),
                     )
                     .child(spacer().grow(1.0))
@@ -335,7 +335,7 @@ impl ProviderPanel {
                         let tone = this.clone();
                         label(move || this.directory_status())
                             .width(pct(100.0))
-                            .text_size(12.0)
+                            .font_size(12.0)
                             .text_color(move || {
                                 ColorValue::from(if tone.directory_reading() {
                                     KAGE_MUTED
@@ -467,13 +467,13 @@ impl ProviderPanel {
                                 .on_press(move || this.choose(Some(id.clone())))
                                 .child(
                                     label(listed.name)
-                                        .text_size(13.0)
+                                        .font_size(13.0)
                                         .max_lines(Some(1))
                                         .text_color(KAGE_INK),
                                 )
                                 .child(
                                     label(listed.detail)
-                                        .text_size(11.5)
+                                        .font_size(11.5)
                                         .max_lines(Some(1))
                                         .text_color(KAGE_FAINT),
                                 )
@@ -524,7 +524,7 @@ impl ProviderPanel {
                             1 => "1 model picked".to_owned(),
                             n => format!("{n} models picked"),
                         })
-                        .text_size(12.0)
+                        .font_size(12.0)
                         .text_color(KAGE_MUTED),
                     )
                     .child(form_button("Import", Press::Primary, move || {
@@ -585,7 +585,7 @@ fn model_pill(pill: Pill, picked: RwSignal<BTreeSet<String>>) -> Element<Panel> 
             });
         })
         .child(
-            label(pill.text).text_size(12.0).text_color(move || {
+            label(pill.text).font_size(12.0).text_color(move || {
                 ColorValue::from(if ink() { KAGE_INK_STRONG } else { KAGE_MUTED })
             }),
         )

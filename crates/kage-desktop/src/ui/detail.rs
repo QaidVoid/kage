@@ -780,7 +780,7 @@ fn plan_card(
                         .cursor(Cursor::Pointer)
                         .on_press(move || fold.update(|state| state.toggle(index))),
                 )
-                .child(label(title).weight(FontWeight::SEMI_BOLD))
+                .child(label(title).font_weight(600))
                 .child(spacer().grow(1.0))
                 .child(
                     label(plan_state_label(pending, decision)).text_color(if pending {
@@ -895,7 +895,7 @@ fn plan_card(
                 .placeholder("What should change?")
                 .grow(1.0)
                 .autofocus()
-                .on_focus(move |focused| typing.set(focused))
+                .on_focus_within(move |focused| typing.set(focused))
                 .on_key_first(move |event| {
                     use smudge::core::input::{Handled, Key};
                     if event.pressed && event.key == Key::Enter {
@@ -1063,7 +1063,7 @@ pub(super) fn todo_checklist(todos: &[TodoRow]) -> Element<Panel> {
                 .child(state_glyph(glyph, tint))
                 .child(
                     rich_text(Rc::from([Span::new(todo.text.clone(), style)]))
-                        .text_size(13.0)
+                        .font_size(13.0)
                         .grow(1.0)
                         .min_width(px(0.0)),
                 ),
@@ -1232,7 +1232,7 @@ pub fn approval_card(
             row()
                 .gap(ROW_GAP)
                 .align_items(Align::Center)
-                .child(label(title).weight(FontWeight::SEMI_BOLD))
+                .child(label(title).font_weight(600))
                 .child(spacer().grow(1.0))
                 .child(label(byline.unwrap_or_default()).text_color(ColorToken::TEXT_MUTED)),
         );
@@ -1370,7 +1370,7 @@ fn ask_body(
         let field = text_input(view.answer_text.clone())
             .placeholder("Reject with feedback...")
             .grow(1.0)
-            .on_focus(move |focused| typing.set(focused))
+            .on_focus_within(move |focused| typing.set(focused))
             .on_key_first(move |event| {
                 use smudge::core::input::{Handled, Key};
                 if event.pressed && event.key == Key::Enter {
@@ -1412,11 +1412,11 @@ fn question_body(
     if !question.header.is_empty() {
         body = body.child(
             label(question.header.clone())
-                .weight(FontWeight::SEMI_BOLD)
+                .font_weight(600)
                 .text_color(ColorToken::ACCENT),
         );
     }
-    body = body.child(label(question.question.clone()).weight(FontWeight::SEMI_BOLD));
+    body = body.child(label(question.question.clone()).font_weight(600));
 
     for (index, choice) in question.options.iter().enumerate() {
         let number = if index < 9 {
@@ -1503,7 +1503,7 @@ fn question_body(
     let field = text_input(view.answer_text.clone())
         .placeholder("Answer in your own words...")
         .grow(1.0)
-        .on_focus(move |focused| typing.set(focused))
+        .on_focus_within(move |focused| typing.set(focused))
         .on_key_first({
             let store = Rc::clone(store);
             let rows = rows.clone();

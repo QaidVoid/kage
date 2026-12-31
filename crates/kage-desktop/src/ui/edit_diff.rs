@@ -23,7 +23,7 @@ use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily, RichTextWrapExt, Span, SpanStyle, rich_text};
+use smudge::text::{RichTextWrapExt, Span, SpanStyle, rich_text};
 use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
 
 use super::display::{CHAR_WIDTH, is_escaped};
@@ -33,7 +33,7 @@ use super::kage_palette::{
 };
 use super::syntax::{Highlighter, Part};
 use super::theme::{DIFF_ADD_WORD_KAGE, DIFF_DEL_WORD_KAGE};
-use super::tool_output::{DETAIL_LINE, DETAIL_PX, TAB_STOP, action, provide_detail_style};
+use super::tool_output::{DETAIL_LINE, DETAIL_PX, TAB_STOP, action, detail_style};
 
 /// Fewest logical pixels of a diff that shows both sides next to each
 /// other.
@@ -260,8 +260,7 @@ pub fn change_view(changes: Changes, max_height: f32, id: &str, page: &DiffPage)
             move || vec![(at(), wide.get())],
             |shown| *shown,
             move |(at, wide)| {
-                provide_detail_style();
-                page_view(&changes, changes.diff.page(at), wide, max_height)
+                detail_style(page_view(&changes, changes.diff.page(at), wide, max_height))
             },
         )
         .width(pct(100.0))
@@ -328,7 +327,7 @@ fn pager(
         })
         .border_color(KAGE_LINE)
         .align_items(Align::Center)
-        .child(label(shown).text_size(11.5).text_color(KAGE_MUTED))
+        .child(label(shown).font_size(11.5).text_color(KAGE_MUTED))
         .child(spacer().grow(1.0))
         .child(action("Previous", turn(false)))
         .child(action("Next", turn(true)))
@@ -597,7 +596,7 @@ impl Page {
 
     fn gutter(&self, text: String, ink: ColorToken) -> Element<smudge::text::Label> {
         label(text)
-            .family(FontFamily::from(GenericFamily::Monospace))
+            .font_family(FontFamily::Monospace)
             .text_color(ink)
             .width(px(CHAR_WIDTH * (self.digits + 3) as f32 + 8.0))
             .shrink(0.0)

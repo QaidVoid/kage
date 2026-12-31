@@ -6,6 +6,12 @@
 //! the built-in tokens mean. The code tokens follow the same rule: a syntax
 //! rule names one of them, and light and dark themes supply its value.
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use smudge::core::App;
+use smudge::core::stylesheet::Stylesheet;
+use smudge::core::theme::ColorScheme;
 use smudge::markdown::{CodeStyle, CodeTheme, InvalidSelector};
 use smudge::prelude::*;
 
@@ -77,13 +83,56 @@ pub(super) const CODE_RULES: [(&str, ColorToken); 22] = [
     ("variable.parameter", CODE_PARAMETER_KAGE),
 ];
 
+/// The colors of one kage theme, by token name. [`Palette::sheet`] turns them
+/// into the stylesheet the app draws with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Palette {
+    dark: bool,
+    colors: BTreeMap<&'static str, Color>,
+}
+
+impl Palette {
+    /// The color of `token`, or `None` for a token kage leaves to smudge.
+    #[must_use]
+    pub fn color(&self, token: ColorToken) -> Option<Color> {
+        self.colors.get(token.0).copied()
+    }
+
+    /// The light or dark defaults under the tokens kage does not set.
+    #[must_use]
+    pub fn scheme(&self) -> ColorScheme {
+        if self.dark {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        }
+    }
+
+    /// The stylesheet that sets every token of the palette and the body face.
+    #[must_use]
+    pub fn sheet(&self) -> Stylesheet {
+        let mut css = String::from(":root { font-family: sans-serif;");
+        for (name, Color { r, g, b, a }) in &self.colors {
+            let _ = write!(css, " --{name}: #{r:02x}{g:02x}{b:02x}{a:02x};");
+        }
+        css.push_str(" }");
+        Stylesheet::parse("kage.css", &css)
+    }
+
+    /// Draws `app` in this palette, over any palette installed before.
+    pub fn install(&self, app: &mut App) {
+        app.set_color_scheme(Some(self.scheme()));
+        app.add_stylesheet(self.sheet());
+    }
+}
+
 /// Inserts one color by name in `theme`.
-fn insert(theme: &mut Theme, name: &'static str, color: Color) {
+fn insert(theme: &mut Palette, name: &'static str, color: Color) {
     theme.colors.insert(name, color);
 }
 
 /// Inserts one token's color in `theme`.
-fn insert_token(theme: &mut Theme, token: ColorToken, color: Color) {
+fn insert_token(theme: &mut Palette, token: ColorToken, color: Color) {
     insert(theme, token.0, color);
 }
 
@@ -94,7 +143,7 @@ fn insert_token(theme: &mut Theme, token: ColorToken, color: Color) {
 /// syntax tokens are named, not literal, so a theme switch changes the code
 /// colors with no relayout.
 #[must_use]
-pub fn theme_for(dark: bool) -> Theme {
+pub fn theme_for(dark: bool) -> Palette {
     theme_for_name(if dark { "kage-shadow" } else { "kage-dawn" })
 }
 
@@ -119,7 +168,7 @@ fn soft(name: &str, role_name: &str, alpha: u8) -> Color {
 /// The mode is the palette's own: shadow and Kimi dark are dark, dawn and
 /// Kimi light are light, and an unknown name falls back to dark.
 #[must_use]
-pub fn theme_for_name(name: &str) -> Theme {
+pub fn theme_for_name(name: &str) -> Palette {
     theme_with(name, mode_of(name).unwrap_or(true))
 }
 
@@ -143,13 +192,17 @@ pub fn mode_of(name: &str) -> Option<bool> {
 /// egui color asks for its role, and a widget that only knows the generic
 /// tokens still draws in the kage palette.
 #[must_use]
-pub fn theme_with(name: &str, dark: bool) -> Theme {
-    let mut theme = if dark { Theme::dark() } else { Theme::light() };
+pub fn theme_with(name: &str, dark: bool) -> Palette {
+    let mut theme = Palette {
+        dark,
+        colors: BTreeMap::new(),
+    };
     for (token, [r, g, b, a]) in super::kage_palette::roles(name) {
         insert(&mut theme, token, Color::rgba(*r, *g, *b, *a));
     }
     let set =
-        |theme: &mut Theme, token: ColorToken, color: Color| insert_token(theme, token, color);
+        |theme: &mut Palette, token: ColorToken, color: Color| insert_token(theme, token, color);
+    set(&mut theme, ColorToken::WINDOW, role(name, "surface"));
     set(&mut theme, ColorToken::SURFACE, role(name, "surface"));
     set(
         &mut theme,

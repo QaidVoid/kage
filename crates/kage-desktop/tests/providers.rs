@@ -159,12 +159,12 @@ fn mount() -> (App, Rc<AppState>) {
         AppConfig {
             viewport: Size::new(1400.0, 1000.0),
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || root_view(&mounted),
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     state.settings_open.set(true);
     state.settings_section.set(2);
     state.open_settings();
@@ -196,12 +196,17 @@ fn click(app: &mut App, state: &AppState, text: &str) -> Vec<Value> {
         x: (rect.x0 + rect.x1) / 2.0,
         y: (rect.y0 + rect.y1) / 2.0,
     };
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     app.handle_event(InputEvent::PointerDown {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
     app.handle_event(InputEvent::PointerUp {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });

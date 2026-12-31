@@ -38,12 +38,12 @@ fn mount() -> (App, Rc<AppState>) {
         AppConfig {
             viewport: Size::new(800.0, 600.0),
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || transcript(&build).into_any(),
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     (app, state)
 }
 
@@ -78,6 +78,7 @@ fn bury(app: &mut App, state: &AppState, session: &str, first: &str) {
 
 fn scroll_to_the_end(app: &mut App) {
     app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position: Point { x: 400.0, y: 300.0 },
     });
     app.handle_event(InputEvent::Wheel {
@@ -177,6 +178,7 @@ fn scrolling_to_the_top_of_a_windowed_load_brings_the_older_page_in_place() {
     let _ = state.store.borrow_mut().take_outgoing();
 
     app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position: Point { x: 400.0, y: 300.0 },
     });
     app.handle_event(InputEvent::Wheel {
@@ -237,19 +239,27 @@ fn scrolling_to_the_top_of_a_windowed_load_brings_the_older_page_in_place() {
         x: (after.x0 + after.x1) / 2.0,
         y: (after.y0 + after.y1) / 2.0,
     };
-    app.handle_event(InputEvent::PointerMoved { position: at });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position: at,
+    });
     app.frame();
     let rewind = node(&app, "Rewind to here").bounds;
     let press = Point {
         x: (rewind.x0 + rewind.x1) / 2.0,
         y: (rewind.y0 + rewind.y1) / 2.0,
     };
-    app.handle_event(InputEvent::PointerMoved { position: press });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position: press,
+    });
     app.handle_event(InputEvent::PointerDown {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position: press,
         button: PointerButton::Primary,
     });
     app.handle_event(InputEvent::PointerUp {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position: press,
         button: PointerButton::Primary,
     });

@@ -5,7 +5,6 @@ use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
-use smudge::text::FontFamily;
 
 use super::brand;
 use super::bridge::{AppState, WorkbenchHandles};
@@ -166,7 +165,7 @@ pub fn wb_view_sized(
             .child(icon(TAB_ICONS[index], 14.0, tint))
             .child(show(
                 move || active_name.get() == index,
-                move || label(*name).text_size(13.0).text_color(KAGE_INK_STRONG),
+                move || label(*name).font_size(13.0).text_color(KAGE_INK_STRONG),
             ))
             .child(show(
                 move || has_count.with(|values| values[index].is_some()),
@@ -175,8 +174,8 @@ pub fn wb_view_sized(
                     label(move || {
                         count_value.with(|values| values[index].clone().unwrap_or_default())
                     })
-                    .family(FontFamily::from(smudge::text::GenericFamily::Monospace))
-                    .text_size(10.0)
+                    .font_family(FontFamily::Monospace)
+                    .font_size(10.0)
                     .text_color(KAGE_FAINT)
                 },
             ));

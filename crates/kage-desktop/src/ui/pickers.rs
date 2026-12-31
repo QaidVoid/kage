@@ -19,7 +19,6 @@ use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::core::semantics::Role;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily};
 
 use super::StoreCell;
 use super::brand;
@@ -603,8 +602,8 @@ fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
         .corner_radius(5.0)
         .child(
             label(text)
-                .text_size(10.0)
-                .family(FontFamily::from(GenericFamily::Monospace))
+                .font_size(10.0)
+                .font_family(FontFamily::Monospace)
                 .text_color(KAGE_FAINT),
         )
 }
@@ -621,8 +620,8 @@ fn onoff_chip(on: bool) -> Element<Panel> {
         .corner_radius(999.0)
         .child(
             label(if on { "on" } else { "off" })
-                .text_size(11.0)
-                .family(FontFamily::from(GenericFamily::Monospace))
+                .font_size(11.0)
+                .font_family(FontFamily::Monospace)
                 .text_color(if on { KAGE_ACCENT } else { KAGE_FAINT }),
         )
 }
@@ -631,8 +630,8 @@ fn onoff_chip(on: bool) -> Element<Panel> {
 /// rows' content.
 fn section_label(text: impl Into<Value<String>>) -> Element<smudge::text::Label> {
     label(text)
-        .text_size(11.0)
-        .weight(FontWeight::SEMI_BOLD)
+        .font_size(11.0)
+        .font_weight(600)
         .text_color(KAGE_FAINT)
         .padding_edges(smudge::core::style::Edges {
             top: 8.0,
@@ -664,7 +663,7 @@ fn list_row(
     metrics: RowMetrics,
     tail: impl IntoElement,
 ) -> Element<Panel> {
-    let mut name = label(label_text).text_size(13.0);
+    let mut name = label(label_text).font_size(13.0);
     if let Some(tint) = metrics.name_tint {
         name = name.text_color(tint);
     }
@@ -692,7 +691,7 @@ fn list_row(
                     height: 2.0,
                 })
                 .child(name)
-                .child(label(description).text_size(11.5).text_color(KAGE_FAINT)),
+                .child(label(description).font_size(11.5).text_color(KAGE_FAINT)),
         )
         .child(spacer().grow(1.0))
         .child(tail)
@@ -893,12 +892,6 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
 /// The permission mode picker: a search field over the advertised modes,
 /// with the active one marked and each row setting the permission.
 pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElement {
-    // The reference sets its search field's query in the 13px face, so
-    // the picker's text reads it from the ambient style.
-    provide_text_style(TextStyle {
-        size: 13.0,
-        ..current_text_style()
-    });
     let store = Rc::clone(&state.store);
     let query = state.picker_query.clone();
     let options = store.borrow().composer_option("mode");
@@ -1088,11 +1081,11 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                             width: 0.0,
                             height: 2.0,
                         })
-                        .child(label(kind).text_size(10.5).text_color(KAGE_FAINT))
+                        .child(label(kind).font_size(10.5).text_color(KAGE_FAINT))
                         .child(
                             label(word)
-                                .text_size(12.0)
-                                .family(FontFamily::from(GenericFamily::Monospace))
+                                .font_size(12.0)
+                                .font_family(FontFamily::Monospace)
                                 .text_color(tint),
                         ),
                 );
@@ -1103,6 +1096,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     .width(pct(100.0));
 
     card(KAGE_BG, MODE_W, "Permission mode")
+        .font_size(13.0)
         .gap(Size {
             width: 0.0,
             height: 0.0,
@@ -1141,7 +1135,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                         },
                         || {
                             label("no modes match")
-                                .text_size(12.0)
+                                .font_size(12.0)
                                 .text_color(KAGE_FAINT)
                         },
                     )),
@@ -1164,7 +1158,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                     bottom_left: CARD_RADIUS,
                 })
                 .child(policy)
-                .child(label(POLICY_NOTE).text_size(11.5).text_color(KAGE_MUTED)),
+                .child(label(POLICY_NOTE).font_size(11.5).text_color(KAGE_MUTED)),
         )
 }
 
@@ -1345,8 +1339,8 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                 .corner_radius(6.0)
                                 .child(
                                     label(tile)
-                                        .text_size(10.0)
-                                        .family(FontFamily::from(GenericFamily::Monospace))
+                                        .font_size(10.0)
+                                        .font_family(FontFamily::Monospace)
                                         .text_color(KAGE_MUTED),
                                 ),
                         )
@@ -1363,7 +1357,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                             height: 0.0,
                                         })
                                         .align_items(Align::Center)
-                                        .child(label(name.clone()).text_size(13.0))
+                                        .child(label(name.clone()).font_size(13.0))
                                         .child(show(
                                             move || is_current,
                                             || icon("check", ColorToken::ACCENT, 13.0),
@@ -1371,8 +1365,8 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                 )
                                 .child(
                                     label(detail)
-                                        .text_size(11.0)
-                                        .family(FontFamily::from(GenericFamily::Monospace))
+                                        .font_size(11.0)
+                                        .font_family(FontFamily::Monospace)
                                         .text_color(KAGE_FAINT),
                                 ),
                         )
@@ -1395,8 +1389,8 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                         )
                         .children(cost.map(|cost| {
                             label(cost)
-                                .text_size(11.0)
-                                .family(FontFamily::from(GenericFamily::Monospace))
+                                .font_size(11.0)
+                                .font_family(FontFamily::Monospace)
                                 .text_color(KAGE_FAINT)
                         }))
                         .children(window.map(|window| {
@@ -1409,8 +1403,8 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                 .corner_radius(5.0)
                                 .child(
                                     label(window)
-                                        .text_size(10.5)
-                                        .family(FontFamily::from(GenericFamily::Monospace))
+                                        .font_size(10.5)
+                                        .font_family(FontFamily::Monospace)
                                         .text_color(KAGE_MUTED),
                                 )
                         })),
@@ -1450,7 +1444,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             } else {
                 "No models match"
             })
-            .text_size(13.0)
+            .font_size(13.0)
             .text_color(KAGE_FAINT)
             .padding(px(14.0))
         },
@@ -1487,7 +1481,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .background(if on { KAGE_RAISED } else { KAGE_FILL })
                 .corner_radius(6.0)
                 .accessible_label(label_text.clone())
-                .child(label(label_text).text_size(12.0).text_color(ink));
+                .child(label(label_text).font_size(12.0).text_color(ink));
             if enabled && !on {
                 segment = segment.cursor(Cursor::Pointer).on_press(move || {
                     store.borrow_mut().set_option("thinking", &value_for_press);
@@ -1516,7 +1510,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 })
                 .align_items(Align::Center)
                 .child(icon("settings", KAGE_MUTED, 12.0))
-                .child(label("Manage providers").text_size(12.0)),
+                .child(label("Manage providers").font_size(12.0)),
         )
         .cursor(Cursor::Pointer)
         .on_press(move || {
@@ -1574,12 +1568,12 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                         .child(icon("lightbulb", KAGE_MUTED, 12.0))
                         .child(
                             label("Thinking level")
-                                .text_size(12.0)
+                                .font_size(12.0)
                                 .text_color(KAGE_MUTED),
                         ),
                 )
                 .child(think_row)
-                .child(label(CACHE_NOTE).text_size(11.0).text_color(KAGE_FAINT))
+                .child(label(CACHE_NOTE).font_size(11.0).text_color(KAGE_FAINT))
                 .child(manage),
         )
 }
@@ -1607,10 +1601,6 @@ pub(super) fn choice_picker(
     choices: Vec<SelectChoice>,
     answer: impl Fn(serde_json::Value) + Clone + 'static,
 ) -> Element<Panel> {
-    provide_text_style(TextStyle {
-        size: 13.0,
-        ..current_text_style()
-    });
     let query = RwSignal::new(String::new());
     let highlighted = RwSignal::new(0usize);
     let matches = {
@@ -1656,7 +1646,7 @@ pub(super) fn choice_picker(
             move || matches().is_empty(),
             || {
                 label("Nothing matches")
-                    .text_size(13.0)
+                    .font_size(13.0)
                     .text_color(KAGE_FAINT)
                     .padding(px(14.0))
             },
@@ -1678,11 +1668,11 @@ pub(super) fn choice_picker(
             let mut text = column()
                 .grow(1.0)
                 .min_width(px(0.0))
-                .child(label(name.clone()).text_size(13.0).max_lines(Some(1)));
+                .child(label(name.clone()).font_size(13.0).max_lines(Some(1)));
             if !detail.is_empty() {
                 text = text.child(
                     label(detail)
-                        .text_size(12.0)
+                        .font_size(12.0)
                         .text_color(ColorToken::TEXT_MUTED)
                         .max_lines(Some(1)),
                 );
@@ -1712,11 +1702,12 @@ pub(super) fn choice_picker(
     .width(pct(100.0));
 
     card(KAGE_BG, MODE_W, title.to_owned())
+        .font_size(13.0)
         .max_width(pct(94.0))
         .child(
             label(title.to_owned())
-                .text_size(13.0)
-                .weight(FontWeight::SEMI_BOLD)
+                .font_size(13.0)
+                .font_weight(600)
                 .text_color(KAGE_INK_STRONG)
                 .padding_edges(smudge::core::style::Edges {
                     top: 12.0,

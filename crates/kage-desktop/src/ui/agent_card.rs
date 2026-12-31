@@ -17,7 +17,6 @@ use smudge::core::style::Edges;
 use smudge::core::theme::{ColorToken, Theme};
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily};
 use smudge::widgets::canvas;
 
 use super::StoreCell;
@@ -262,15 +261,15 @@ fn head(
                 })
                 .child(
                     label(title.to_owned())
-                        .text_size(13.0)
-                        .weight(FontWeight::SEMI_BOLD)
+                        .font_size(13.0)
+                        .font_weight(600)
                         .text_color(KAGE_INK_STRONG)
                         .max_lines(Some(1)),
                 )
                 .child(
                     label(tally.summary(took))
-                        .text_size(11.0)
-                        .family(FontFamily::from(GenericFamily::Monospace))
+                        .font_size(11.0)
+                        .font_family(FontFamily::Monospace)
                         .text_color(KAGE_FAINT)
                         .max_lines(Some(1)),
                 ),
@@ -286,7 +285,7 @@ fn head(
                 .align_items(Align::Center)
                 .corner_radius(10.0)
                 .background(fill)
-                .child(label(pill).text_size(11.0).text_color(ink)),
+                .child(label(pill).font_size(11.0).text_color(ink)),
         )
         .child(super::detail::fold_icon(open, KAGE_FAINT))
 }
@@ -351,14 +350,14 @@ fn member_row(member: &Member, opener: Rc<dyn Fn(&str)>) -> Element<Panel> {
         })
         .child(
             label(member.item.clone())
-                .text_size(13.0)
+                .font_size(13.0)
                 .text_color(KAGE_INK)
                 .max_lines(Some(1)),
         );
     if let Some(latest) = &member.latest {
         text = text.child(
             label(latest.clone())
-                .text_size(12.0)
+                .font_size(12.0)
                 .text_color(KAGE_MUTED)
                 .max_lines(Some(1)),
         );
@@ -386,16 +385,16 @@ fn member_row(member: &Member, opener: Rc<dyn Fn(&str)>) -> Element<Panel> {
         .child(glyph(name, tint, 14.0))
         .child(
             label(format!("{:02}", member.number))
-                .text_size(11.0)
-                .family(FontFamily::from(GenericFamily::Monospace))
+                .font_size(11.0)
+                .font_family(FontFamily::Monospace)
                 .text_color(KAGE_GHOST)
                 .shrink(0.0),
         )
         .child(text)
         .child(
             label(member.meta.clone())
-                .text_size(11.0)
-                .family(FontFamily::from(GenericFamily::Monospace))
+                .font_size(11.0)
+                .font_family(FontFamily::Monospace)
                 .text_color(KAGE_FAINT)
                 .shrink(0.0),
         )
@@ -417,14 +416,14 @@ fn template_view(template: &str) -> Element<Panel> {
         })
         .child(
             label("PROMPT TEMPLATE")
-                .text_size(10.0)
-                .weight(FontWeight::SEMI_BOLD)
+                .font_size(10.0)
+                .font_weight(600)
                 .text_color(KAGE_FAINT),
         )
         .child(
             label(template.to_owned())
-                .text_size(12.0)
-                .family(FontFamily::from(GenericFamily::Monospace))
+                .font_size(12.0)
+                .font_family(FontFamily::Monospace)
                 .text_color(KAGE_MUTED),
         )
 }
@@ -443,7 +442,7 @@ fn retry_bar(failed: usize, on_press: impl Fn() + 'static) -> Element<Panel> {
         .align_items(Align::Center)
         .child(
             label(format!("{failed} {noun} failed"))
-                .text_size(12.0)
+                .font_size(12.0)
                 .text_color(KAGE_DANGER)
                 .grow(1.0),
         )
@@ -469,7 +468,7 @@ fn retry_bar(failed: usize, on_press: impl Fn() + 'static) -> Element<Panel> {
                 .cursor(Cursor::Pointer)
                 .on_press(on_press)
                 .child(glyph("rotate-cw", KAGE_INK, 12.0))
-                .child(label("Retry").text_size(12.0).text_color(KAGE_INK)),
+                .child(label("Retry").font_size(12.0).text_color(KAGE_INK)),
         )
 }
 

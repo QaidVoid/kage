@@ -324,17 +324,6 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
     // open yet, so the portal's first answer is read here, and the
     // configure step follows its later changes.
     let system_dark = crate::appearance::system_dark_now();
-    let start_name = match &prefs.theme {
-        crate::theme::ThemeChoice::Named(name) => name.clone(),
-        crate::theme::ThemeChoice::System => {
-            if system_dark {
-                "kage-shadow".to_owned()
-            } else {
-                "kage-dawn".to_owned()
-            }
-        }
-    };
-    let clear_color = theme::theme_for_name(&start_name).color(ColorToken::SURFACE);
     let store = Store::new(&cwd, options.replay())
         .with_prefs(prefs)
         .with_link(options.link(saved_engine.as_deref()));
@@ -354,17 +343,12 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
 
     smudge::window::run_with(
         smudge::window::WindowOptions {
-            title: String::from("kage"),
-            app_id: Some(String::from("kage")),
-            size: Size {
-                width: 1100.0,
-                height: 760.0,
-            },
-            min_size: Some(Size {
-                width: 960.0,
-                height: 640.0,
-            }),
-            clear_color,
+            window: WindowAttributes::new()
+                .title("kage")
+                .app_id("kage")
+                .size(Size::new(1100.0, 760.0))
+                .min_size(Size::new(960.0, 640.0))
+                .clear_color(ColorToken::WINDOW),
             ..smudge::window::WindowOptions::default()
         },
         move || {
@@ -404,13 +388,9 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
     // Fonts and syntax colors are installed under this build's owner, so
     // every view mounted below reads them at mount. A failed registration is
     // visible in the log instead of silently falling back to bundled faces.
-    let ui_family = match fonts::register_kage_fonts() {
-        Ok(fonts) => fonts.body.unwrap_or_else(|| "Schibsted Grotesk".to_owned()),
-        Err(error) => {
-            eprintln!("kage-desktop: could not register the bundled fonts: {error}");
-            "Schibsted Grotesk".to_owned()
-        }
-    };
+    if let Err(error) = fonts::register_kage_fonts() {
+        eprintln!("kage-desktop: could not register the bundled fonts: {error}");
+    }
     #[cfg(not(target_arch = "wasm32"))]
     brand::install_window_icon();
     match theme::code_theme() {
@@ -456,10 +436,6 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
     *state.transport.borrow_mut() = Some(transport);
 
     let _ = launch.cwd;
-    provide_text_style(TextStyle {
-        family: smudge::text::FontFamily::named(&ui_family).into_owned(),
-        ..TextStyle::default()
-    });
     root_view(&state)
 }
 
@@ -763,7 +739,7 @@ pub(crate) fn bind_theme(
     let appearance_dark = state.system_dark.clone();
     let dark_pick = state.system_dark_theme.clone();
     let light_pick = state.system_light_theme.clone();
-    app.bind_theme(move || {
+    let palette = move || {
         let dark = appearance_dark.get();
         let name = match choice.get() {
             ThemeChoice::Named(name) => name,
@@ -774,7 +750,10 @@ pub(crate) fn bind_theme(
             }
         };
         theme::theme_with(&name, theme::mode_of(&name).unwrap_or(dark))
-    });
+    };
+    let scheme = palette.clone();
+    app.bind_color_scheme(move || Some(scheme().scheme()));
+    app.bind_stylesheet(move || palette().sheet());
 }
 
 /// Installs the theme, transport pump, and optional smoke timers.

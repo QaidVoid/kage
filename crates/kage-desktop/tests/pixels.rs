@@ -30,19 +30,20 @@ fn build_app(dark: bool) -> App {
                 Color::rgb(15, 14, 19)
             } else {
                 Color::rgb(250, 249, 252)
-            },
+            }
+            .into(),
             repaint: RepaintMode::Damage,
         },
         || {
             column()
                 .padding(px(16.0))
                 .gap(Size::new(0.0, 8.0))
-                .child(label("kage").weight(FontWeight::BOLD))
+                .child(label("kage").font_weight(700))
                 .child(label("A headless frame"))
                 .child(button("Send"))
         },
     );
-    app.set_theme(theme_for(dark));
+    theme_for(dark).install(&mut app);
     app
 }
 
@@ -126,7 +127,7 @@ fn a_damage_repaint_keeps_every_pixel_a_full_repaint_keeps() {
         AppConfig {
             viewport: Size::new(WIDTH, HEIGHT),
             scale: 1.0,
-            clear_color: Color::rgb(15, 14, 19),
+            clear_color: Color::rgb(15, 14, 19).into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -142,7 +143,7 @@ fn a_damage_repaint_keeps_every_pixel_a_full_repaint_keeps() {
                 .child(label(move || format!("value {}", shown.get())))
         },
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
 
     let mut incremental = CpuRenderer::new(WIDTH as u32, HEIGHT as u32);
     let mut full = CpuRenderer::new(WIDTH as u32, HEIGHT as u32);

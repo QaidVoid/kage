@@ -18,12 +18,12 @@ fn workbench_docks_once_and_survives_a_resize_with_sidebar_closed() {
         AppConfig {
             viewport: Size::new(1400.0, 760.0),
             scale: 1.0,
-            clear_color: Color::rgb(15, 14, 19),
+            clear_color: Color::rgb(15, 14, 19).into(),
             repaint: RepaintMode::Damage,
         },
         move || root_view(&mounted),
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     for (width, sidebar) in [
         (1400.0, true),
         (1400.0, false),
@@ -68,13 +68,13 @@ fn welcome_composer_is_centered_in_the_wide_conversation() {
         AppConfig {
             viewport: size,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || root_view(&state),
     );
     app.set_window_state(WindowState::default().with_size(size));
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     app.frame();
     let nodes = app.semantics_nodes();
     let sidebar = nodes

@@ -252,7 +252,7 @@ fn foot_button(label_text: String, primary: bool, on_press: impl Fn() + 'static)
         })
         .corner_radius(8.0)
         .accessible_label(label_text.clone())
-        .child(label(label_text).text_size(12.0).weight(FontWeight::MEDIUM));
+        .child(label(label_text).font_size(12.0).font_weight(500));
     if primary {
         press = press.primary();
     }
@@ -293,8 +293,8 @@ fn card(width: f32, title: impl Into<String>, badge: Element<Panel>) -> Element<
                 .child(badge)
                 .child(
                     label(title)
-                        .text_size(16.0)
-                        .weight(FontWeight::SEMI_BOLD)
+                        .font_size(16.0)
+                        .font_weight(600)
                         .text_color(KAGE_INK_STRONG),
                 ),
         )
@@ -309,7 +309,7 @@ fn count_chip(text: String, fg: ColorToken, bg: ColorToken) -> Element<Panel> {
         })
         .background(bg)
         .corner_radius(999.0)
-        .child(label(text).text_size(12.0).text_color(fg))
+        .child(label(text).font_size(12.0).text_color(fg))
 }
 
 /// The goal dialog: a target badge, a text field and Cancel/Set goal.
@@ -333,12 +333,6 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
     );
 
     modal(open, move || {
-        // The reference sets its dialog fields in the 13px face, so the
-        // goal field reads it from the ambient style.
-        provide_text_style(TextStyle {
-            size: 13.0,
-            ..current_text_style()
-        });
         let close = close.clone();
         let text = text.clone();
         let store = Rc::clone(&store);
@@ -367,9 +361,10 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
             GOAL_TITLE,
             dialog_badge("target", KAGE_ACCENT, KAGE_ACCENT_SOFT),
         )
+        .font_size(13.0)
         .child(
             label("The agent keeps working until the goal is met, checking it after each turn.")
-                .text_size(13.0)
+                .font_size(13.0)
                 .text_color(KAGE_MUTED)
                 .padding_edges(Edges {
                     top: 0.0,
@@ -436,7 +431,7 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
             label(
                 "The agent will split work into many parallel sub-agents, one per item, and merge their results.",
             )
-            .text_size(13.0),
+            .font_size(13.0),
         );
         if asks_edits {
             body = body.child(
@@ -445,7 +440,7 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
                     ASK_MODE.label(),
                     DEFAULT_MODE.label()
                 ))
-                .text_size(13.0)
+                .font_size(13.0)
                 .text_color(KAGE_MUTED)
                 .padding_edges(Edges {
                     top: 10.0,
@@ -588,7 +583,7 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
                         bottom: 0.0,
                     })
                     .child(
-                        scroll(label(quote).text_size(13.0).text_color(KAGE_INK_STRONG))
+                        scroll(label(quote).font_size(13.0).text_color(KAGE_INK_STRONG))
                             .max_height(px(86.0)),
                     ),
             );
@@ -599,10 +594,10 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
             height: 4.0,
         });
         box_col = box_col
-            .child(label(FILES_NOTE).text_size(12.0).text_color(KAGE_MUTED))
+            .child(label(FILES_NOTE).font_size(12.0).text_color(KAGE_MUTED))
             .child(
                 label("/restore puts back the files the last turn changed")
-                    .text_size(12.0)
+                    .font_size(12.0)
                     .text_color(KAGE_FAINT),
             );
         for file in files {
@@ -619,21 +614,19 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
                     ))
                     .child(
                         label(file.path.clone())
-                            .text_size(12.0)
-                            .family(smudge::text::FontFamily::from(
-                                smudge::text::GenericFamily::Monospace,
-                            ))
+                            .font_size(12.0)
+                            .font_family(FontFamily::Monospace)
                             .grow(1.0)
                             .min_width(px(0.0)),
                     )
                     .child(
                         label(format!("-{}", file.del))
-                            .text_size(11.0)
+                            .font_size(11.0)
                             .text_color(ColorToken::ERROR),
                     )
                     .child(
                         label(format!("+{}", file.add))
-                            .text_size(11.0)
+                            .font_size(11.0)
                             .text_color(ColorToken::SUCCESS),
                     ),
             );
@@ -653,7 +646,7 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
                     .corner_radius(12.0)
                     .child(box_col)
             }))
-            .child(label(REWIND_NOTE).text_size(13.0).text_color(KAGE_MUTED));
+            .child(label(REWIND_NOTE).font_size(13.0).text_color(KAGE_MUTED));
         card(
             REWIND_W,
             REWIND_TITLE,
@@ -746,10 +739,6 @@ fn package_card(
     dialog: &PackageDialog,
     answer: impl Fn(serde_json::Value) + Clone + 'static,
 ) -> Element<Panel> {
-    provide_text_style(TextStyle {
-        size: 13.0,
-        ..current_text_style()
-    });
     let title = dialog.title.as_str();
     let badge = |icon| dialog_badge(icon, KAGE_ACCENT, KAGE_ACCENT_SOFT);
     let buttons = |cancel: Element<Panel>, accept: Element<Panel>| {
@@ -778,11 +767,12 @@ fn package_card(
         DialogBody::Confirm { message } => {
             let refuse = answer.clone();
             card(PACKAGE_W, title, badge("info"))
+                .font_size(13.0)
                 .max_height(pct(92.0))
                 .child(
                     scroll(
                         label(message.clone())
-                            .text_size(13.0)
+                            .font_size(13.0)
                             .text_color(KAGE_MUTED),
                     )
                     .min_height(px(0.0)),
@@ -800,6 +790,7 @@ fn package_card(
             };
             let enter = accept.clone();
             card(PACKAGE_W, title, badge("pen-line"))
+                .font_size(13.0)
                 .child(
                     text_input(text)
                         .placeholder(placeholder.clone())
@@ -828,6 +819,7 @@ fn package_card(
             };
             let enter = accept.clone();
             card(PACKAGE_W, title, badge("pen-line"))
+                .font_size(13.0)
                 .child(
                     text_area(text)
                         .height(px(PACKAGE_EDITOR_H))
@@ -895,7 +887,7 @@ fn share_dialog(state: &AppState) -> impl IntoElement + use<> {
                     label(format!(
                         "kage now keeps preferences in one place, so all your desktop and browser windows show the same. Only this one has {offer}. Share adds them for all windows. Discard removes them here."
                     ))
-                    .text_size(13.0)
+                    .font_size(13.0)
                     .text_color(KAGE_MUTED),
                 )
                 .child(

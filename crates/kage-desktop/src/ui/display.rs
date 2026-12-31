@@ -29,7 +29,7 @@ use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::image::{ImageSource, LoadState};
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily, RichTextWrapExt};
+use smudge::text::RichTextWrapExt;
 use smudge::widgets::virtual_column_keyed;
 
 use super::edit_diff::{Changes, MAX_LINE, change_view};
@@ -194,15 +194,15 @@ impl Part {
     fn view(&self) -> Element<RichText> {
         let spans: Rc<[Span]> = Rc::from([Span::new(&*self.text, SpanStyle::default())]);
         let mut view = rich_text(spans)
-            .text_size(TEXT_SIZE)
+            .font_size(TEXT_SIZE)
             .overflow_wrap_anywhere(true)
             .text_color(self.look.ink)
             .min_width(px(0.0));
         if self.look.mono {
-            view = view.family(FontFamily::from(GenericFamily::Monospace));
+            view = view.font_family(FontFamily::Monospace);
         }
         if self.look.heading {
-            view = view.weight(FontWeight::SEMI_BOLD);
+            view = view.font_weight(600);
         }
         if self.first && self.look.heading {
             view = view.role(Role::Heading);
@@ -1289,7 +1289,7 @@ fn caption(source: &ImageSource, facts: &str) -> Element<Panel> {
     };
     column().width(pct(100.0)).padding_edges(sides(0.0)).child(
         rich_text(words)
-            .text_size(TEXT_SIZE)
+            .font_size(TEXT_SIZE)
             .overflow_wrap_anywhere(true),
     )
 }

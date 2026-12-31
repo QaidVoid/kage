@@ -253,7 +253,7 @@ pub(super) fn page(
                         "Select a shortcut and press its new key. \
                          The terminal uses the same key where it has the same command.",
                     )
-                    .text_size(12.0)
+                    .font_size(12.0)
                     .text_color(KAGE_MUTED),
                 )
                 .child(table),
@@ -319,7 +319,7 @@ fn fixed_rows(rows: &[SettingRow]) -> Element<Panel> {
     for binding in rows {
         table = table.child(
             table_row()
-                .child(label(binding.label).text_size(13.0).grow(1.0))
+                .child(label(binding.label).font_size(13.0).grow(1.0))
                 .child(caps(binding.keys).max_width(pct(55.0))),
         );
     }
@@ -382,10 +382,10 @@ fn shortcut_row(
         .accessible_label(described)
         .cursor(Cursor::Pointer)
         .on_press(start)
-        .child(label(command.name.clone()).text_size(13.0).grow(1.0))
+        .child(label(command.name.clone()).font_size(13.0).grow(1.0))
         .child(
             label(owner.to_owned())
-                .text_size(12.0)
+                .font_size(12.0)
                 .text_color(KAGE_FAINT),
         );
     if yours {
@@ -399,7 +399,7 @@ fn shortcut_row(
         );
     }
     if shown.is_empty() {
-        line = line.child(label("No key").text_size(12.0).text_color(KAGE_FAINT));
+        line = line.child(label("No key").font_size(12.0).text_color(KAGE_FAINT));
     }
     for keys in shown {
         line = line.child(caps(&keys));
@@ -428,12 +428,12 @@ fn recording_row(
             width: 12.0,
             height: 0.0,
         })
-        .child(label(name.to_owned()).text_size(13.0).grow(1.0));
+        .child(label(name.to_owned()).font_size(13.0).grow(1.0));
     line = match waiting.key {
         Some(key) => line.child(caps(&key_label(key))),
         None => line.child(
             label("Press the new key")
-                .text_size(12.0)
+                .font_size(12.0)
                 .text_color(KAGE_ACCENT),
         ),
     };
@@ -461,5 +461,5 @@ fn recording_row(
         .focusable()
         .autofocus()
         .child(line)
-        .child(label(note).text_size(12.0).text_color(tone))
+        .child(label(note).font_size(12.0).text_color(tone))
 }

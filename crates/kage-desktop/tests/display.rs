@@ -49,7 +49,7 @@ impl Scene {
             AppConfig {
                 viewport: Size::new(width, HEIGHT),
                 scale: 1.0,
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Damage,
             },
             move || {
@@ -59,7 +59,7 @@ impl Scene {
                     .into_any()
             },
         );
-        app.set_theme(theme_for(dark));
+        theme_for(dark).install(&mut app);
         let mut scene = Self {
             app,
             renderer: CpuRenderer::new(width as u32, HEIGHT as u32),
@@ -92,7 +92,10 @@ impl Scene {
     }
 
     fn scroll(&mut self, position: Point, delta: Point) {
-        self.app.handle_event(InputEvent::PointerMoved { position });
+        self.app.handle_event(InputEvent::PointerMoved {
+            pointer: smudge::core::input::Pointer::MOUSE,
+            position,
+        });
         self.app.handle_event(InputEvent::Wheel { delta });
         self.settle();
     }

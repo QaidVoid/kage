@@ -243,7 +243,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                                 },
                                 || {
                                     label("copied")
-                                        .text_size(10.0)
+                                        .font_size(10.0)
                                         .text_color(ColorToken::SUCCESS)
                                 },
                             )),
@@ -263,8 +263,8 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                     })
                     .child(
                         label("kage is not installed or could not start")
-                            .text_size(20.0)
-                            .weight(FontWeight::BOLD),
+                            .font_size(20.0)
+                            .font_weight(700),
                     )
                     .child(
                         label(format!(
@@ -273,7 +273,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                         ))
                         .text_color(ColorToken::TEXT_MUTED),
                     )
-                    .child(label("Use a kage you already have").weight(FontWeight::SEMI_BOLD))
+                    .child(label("Use a kage you already have").font_weight(600))
                     .child(
                         row()
                             .gap(Size {
@@ -312,12 +312,12 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                             let error = error.clone();
                             move || {
                                 label(error.get().unwrap_or_default())
-                                    .text_size(11.0)
+                                    .font_size(11.0)
                                     .text_color(ColorToken::ERROR)
                             }
                         },
                     ))
-                    .child(label("Or download it here").weight(FontWeight::SEMI_BOLD))
+                    .child(label("Or download it here").font_weight(600))
                     .child(
                         row()
                             .gap(Size {
@@ -340,7 +340,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                                 .on_press(download),
                             ),
                     )
-                    .child(label("Or install it yourself").weight(FontWeight::SEMI_BOLD))
+                    .child(label("Or install it yourself").font_weight(600))
                     .child(installs)
                     .child(
                         row()
@@ -364,7 +364,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                         label(
                             "kage runs as its own program and updates on its own, so this app and kage never have to ship together.",
                         )
-                        .text_size(11.0)
+                        .font_size(11.0)
                         .text_color(ColorToken::TEXT_MUTED),
                     );
                 scroll(column().align_items(Align::Center).child(form))

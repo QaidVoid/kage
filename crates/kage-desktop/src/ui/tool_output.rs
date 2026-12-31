@@ -13,7 +13,6 @@ use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
 use smudge::markdown::code_view;
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily, TextStyle, current_text_style, provide_text_style};
 
 use super::StoreCell;
 use super::brand;
@@ -239,8 +238,8 @@ fn detail_head(icon: &'static str, text: String, action: Option<Element<Panel>>)
         .child(head_icon(icon))
         .child(
             label(text)
-                .text_size(DETAIL_SIZE)
-                .family(FontFamily::from(GenericFamily::Monospace))
+                .font_size(DETAIL_SIZE)
+                .font_family(FontFamily::Monospace)
                 .text_color(KAGE_INK)
                 .max_lines(Some(1))
                 .grow(1.0)
@@ -282,8 +281,8 @@ pub(super) fn action(text: &'static str, on_press: impl Fn() + 'static) -> Eleme
         .on_press(on_press)
         .child(
             label(text)
-                .text_size(DETAIL_SIZE)
-                .weight(FontWeight::MEDIUM)
+                .font_size(DETAIL_SIZE)
+                .font_weight(500)
                 .text_color(KAGE_INK),
         )
 }
@@ -313,7 +312,7 @@ fn footer(text: String, on_press: impl Fn() + 'static) -> Element<Panel> {
         .accessible_label(text.clone())
         .cursor(Cursor::Pointer)
         .on_press(on_press)
-        .child(label(text).text_size(DETAIL_SIZE).text_color(KAGE_FAINT))
+        .child(label(text).font_size(DETAIL_SIZE).text_color(KAGE_FAINT))
 }
 
 /// The mono body: `text` highlighted as `language` on the deep fill, as
@@ -334,14 +333,8 @@ fn code_body(text: &str, language: &str, wrap: bool) -> AnyElement {
             left: DETAIL_PX,
         })
         .background(KAGE_DEEP)
-        .child(show(
-            || true,
-            move || {
-                provide_detail_style();
-                code_view(text.clone(), language.clone())
-                    .wrap(wrap)
-                    .height(px(height))
-            },
+        .child(detail_style(
+            code_view(text, language).wrap(wrap).height(px(height)),
         ))
         .into_any()
 }
@@ -369,20 +362,20 @@ fn search_body(results: &[SearchResult]) -> AnyElement {
             })
             .child(
                 label(result.title.clone())
-                    .text_size(13.0)
+                    .font_size(13.0)
                     .text_color(KAGE_INK_STRONG),
             )
             .child(
                 label(result.url.clone())
-                    .text_size(11.0)
-                    .family(FontFamily::from(GenericFamily::Monospace))
+                    .font_size(11.0)
+                    .font_family(FontFamily::Monospace)
                     .text_color(KAGE_FAINT)
                     .max_lines(Some(1)),
             );
         if !result.snippet.is_empty() {
             entry = entry.child(
                 label(result.snippet.clone())
-                    .text_size(DETAIL_SIZE)
+                    .font_size(DETAIL_SIZE)
                     .text_color(KAGE_MUTED),
             );
         }
@@ -401,14 +394,15 @@ fn search_body(results: &[SearchResult]) -> AnyElement {
     scroll(body).max_height(px(OUTPUT_MAX_H)).into_any()
 }
 
-/// Sets the mono face the code and diff views read their row height from.
-pub(super) fn provide_detail_style() {
-    provide_text_style(TextStyle {
-        size: DETAIL_SIZE,
-        line_height: DETAIL_LINE / DETAIL_SIZE,
-        family: FontFamily::from(GenericFamily::Monospace),
-        ..current_text_style()
-    });
+/// Holds a code or diff view, which takes its mono face and its row height
+/// from this parent.
+pub(super) fn detail_style(view: impl IntoElement) -> Element<Panel> {
+    column()
+        .width(pct(100.0))
+        .font_family(FontFamily::Monospace)
+        .font_size(DETAIL_SIZE)
+        .line_height(DETAIL_LINE / DETAIL_SIZE)
+        .child(view)
 }
 
 /// The height of a body showing `rows` mono lines, capped so a long one

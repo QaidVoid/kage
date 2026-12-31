@@ -1,6 +1,7 @@
 //! Content and headless rendering checks for the welcome pane.
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use kage_desktop::ui::overlays::{
 use kage_desktop::ui::{bridge::AppState, fonts, theme};
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::input::{InputEvent, PointerButton};
-use smudge::core::paint::{DisplayItem, PaintOp};
+use smudge::core::paint::{DisplayItem, GlyphRun, PaintOp};
 use smudge::core::semantics::Role;
 use smudge::core::window::WindowState;
 use smudge::prelude::*;
@@ -98,7 +99,7 @@ fn welcome_app(pane_height: f32) -> (App, Rc<AppState>) {
         AppConfig {
             viewport: CANVAS,
             scale: 1.0,
-            clear_color: BACKGROUND,
+            clear_color: BACKGROUND.into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -126,7 +127,7 @@ fn the_welcome_art_fills_and_clips_to_the_pane_and_follows_live_theme_changes() 
     let mut composer = None;
     let mut glow_samples = Vec::new();
     for name in ["kage-shadow", "kage-dawn"] {
-        app.set_theme(theme::theme_for_name(name));
+        theme::theme_for_name(name).install(&mut app);
         let ink_color = theme::role(name, "ink_strong");
         let shade_color = theme::role(name, "accent_soft");
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -143,11 +144,11 @@ fn the_welcome_art_fills_and_clips_to_the_pane_and_follows_live_theme_changes() 
                             mark = Some(*rect);
                         }
                     }
-                    DisplayItem::Op(PaintOp::Glyphs(run)) if run.size == 60.0 => {
-                        if run.color == shade_color {
-                            shade = Some(run.clone());
-                        } else if run.color == ink_color {
-                            ink = Some(run.clone());
+                    DisplayItem::Op(PaintOp::Glyphs { origin, brush, run }) if run.size == 60.0 => {
+                        if brush.color() == Some(shade_color) {
+                            shade = Some((*origin, run.clone()));
+                        } else if brush.color() == Some(ink_color) {
+                            ink = Some((*origin, run.clone()));
                         }
                     }
                     _ => {}
@@ -170,11 +171,16 @@ fn the_welcome_art_fills_and_clips_to_the_pane_and_follows_live_theme_changes() 
             Rect::new(PANE.x0, PANE.y0, PANE.x1, PANE.y0 + PANE.width())
         );
         assert_eq!((mark.width(), mark.height()), (80.0, 76.0));
-        assert!((ink.glyphs[0].x - mark.x1 - 16.0).abs() < 0.1);
-        assert!((shade.glyphs[0].x - ink.glyphs[0].x - 4.2).abs() < 0.1);
-        assert!((shade.glyphs[0].y - ink.glyphs[0].y - 4.2).abs() < 0.1);
+        let first = |(origin, run): &(Point, Arc<GlyphRun>)| Point {
+            x: origin.x + run.glyphs[0].x,
+            y: origin.y + run.glyphs[0].y,
+        };
+        let (ink_at, shade_at) = (first(&ink), first(&shade));
+        assert!((ink_at.x - mark.x1 - 16.0).abs() < 0.1);
+        assert!((shade_at.x - ink_at.x - 4.2).abs() < 0.1);
+        assert!((shade_at.y - ink_at.y - 4.2).abs() < 0.1);
         assert!(
-            ink.font.data.as_ref().as_ref()
+            ink.1.font.data.as_ref().as_ref()
                 == include_bytes!("../assets/fonts/SchibstedGrotesk-ExtraBold.ttf"),
             "the renderer uses the bundled extrabold face",
         );
@@ -193,7 +199,10 @@ fn the_welcome_art_fills_and_clips_to_the_pane_and_follows_live_theme_changes() 
             "the cat's lantern eyes paint at the mark: {eye:?}"
         );
         assert!(
-            contains_color(ink.ink_bounds, [ink_color.r, ink_color.g, ink_color.b, 255]),
+            contains_color(
+                ink.1.ink_bounds.translated(ink.0),
+                [ink_color.r, ink_color.g, ink_color.b, 255]
+            ),
             "the solid wordmark paints above its shadow"
         );
         // Sample the gap between the cards and a pixel below the pane.
@@ -231,7 +240,7 @@ fn the_welcome_art_fills_and_clips_to_the_pane_and_follows_live_theme_changes() 
 #[test]
 fn a_short_welcome_pane_scrolls_to_reveal_the_last_suggestion() {
     let (mut app, state) = welcome_app(300.0);
-    app.set_theme(theme::theme_for(false));
+    theme::theme_for(false).install(&mut app);
     // At a height smaller than the stack, the last card starts below the
     // fold. Wheel to it and click rather than just inspecting layout boxes.
     for _ in 0..3 {
@@ -250,6 +259,7 @@ fn a_short_welcome_pane_scrolls_to_reveal_the_last_suggestion() {
         "the fixture should need scrolling"
     );
     app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position: Point { x: 50.0, y: 200.0 },
     });
     app.handle_event(InputEvent::Wheel {
@@ -267,12 +277,17 @@ fn a_short_welcome_pane_scrolls_to_reveal_the_last_suggestion() {
         x: (card.x0 + card.x1) * 0.5,
         y: (card.y0 + card.y1) * 0.5,
     };
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     app.handle_event(InputEvent::PointerDown {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
     app.handle_event(InputEvent::PointerUp {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });

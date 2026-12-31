@@ -14,8 +14,6 @@ use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
 
-use smudge::text::FontFamily;
-
 use super::bridge::{WorkbenchHandles, project_name_from};
 use super::edit_diff::{Changes, DiffPage, call_change, change_view};
 use super::kage_palette::*;
@@ -643,8 +641,8 @@ fn faint_icon(name: &'static str, size: f32) -> impl IntoElement {
 
 fn mono(text: String, size: f32) -> Element<smudge::text::Label> {
     label(text)
-        .family(FontFamily::from(smudge::text::GenericFamily::Monospace))
-        .text_size(size)
+        .font_family(FontFamily::Monospace)
+        .font_size(size)
 }
 
 fn empty(kind: EmptyKind, icon: &'static str) -> impl IntoElement {
@@ -657,13 +655,13 @@ fn empty(kind: EmptyKind, icon: &'static str) -> impl IntoElement {
         .align_items(Align::Center)
         .gap(Size::new(0.0, 10.0))
         .child(faint_icon(icon, 28.0))
-        .child(label(kind.text()).text_size(13.0).text_color(KAGE_FAINT))
+        .child(label(kind.text()).font_size(13.0).text_color(KAGE_FAINT))
 }
 
 fn heading(text: String) -> impl IntoElement {
     label(text)
-        .text_size(12.0)
-        .weight(FontWeight::SEMI_BOLD)
+        .font_size(12.0)
+        .font_weight(600)
         .text_color(KAGE_FAINT)
 }
 
@@ -689,7 +687,7 @@ fn ghost(text: &str) -> Element<smudge::core::widget::Panel> {
         .role(Role::Button)
         .activate_on_keys()
         .accessible_label(text.to_owned())
-        .child(label(text.to_owned()).text_size(12.0).text_color(KAGE_INK))
+        .child(label(text.to_owned()).font_size(12.0).text_color(KAGE_INK))
 }
 
 fn stat_chips(add: usize, del: usize) -> impl IntoElement {
@@ -882,7 +880,7 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
                 .child(faint_icon(if folder { "folder" } else { "file" }, 12.0))
                 .child(
                     label(file.name)
-                        .text_size(13.0)
+                        .font_size(13.0)
                         .max_lines(Some(1))
                         .min_width(px(0.0))
                         .text_color(if folder { KAGE_MUTED } else { KAGE_INK }),
@@ -967,7 +965,7 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
             if read.truncated {
                 tree = tree.child(
                     label("Truncated: the file is longer than the preview.")
-                        .text_size(12.0)
+                        .font_size(12.0)
                         .text_color(KAGE_FAINT)
                         .padding_edges(insets(4.0, 14.0)),
                 );
@@ -1035,7 +1033,7 @@ fn agents_body(
             )
             .child(
                 label(name)
-                    .weight(FontWeight::SEMI_BOLD)
+                    .font_weight(600)
                     .max_lines(Some(1))
                     .grow(1.0)
                     .min_width(px(0.0)),
@@ -1051,7 +1049,7 @@ fn agents_body(
             .child(head)
             .child(
                 label(agent.task.clone().unwrap_or_default())
-                    .text_size(12.0)
+                    .font_size(12.0)
                     .text_color(KAGE_MUTED)
                     .padding_edges(insets(0.0, 12.0))
                     .padding_edges(smudge::core::style::Edges {
@@ -1146,14 +1144,14 @@ fn agents_body(
                     .gap(Size::new(0.0, 2.0))
                     .child(
                         label(name)
-                            .text_size(13.0)
-                            .weight(FontWeight::MEDIUM)
+                            .font_size(13.0)
+                            .font_weight(500)
                             .text_color(KAGE_INK_STRONG)
                             .max_lines(Some(1)),
                     )
                     .child(
                         label(agent.task.clone().unwrap_or_default())
-                            .text_size(12.0)
+                            .font_size(12.0)
                             .text_color(KAGE_MUTED)
                             .max_lines(Some(1)),
                     ),
@@ -1277,8 +1275,8 @@ fn terminal_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> 
                         first.clone()
                     }
                 })
-                .family(FontFamily::from(smudge::text::GenericFamily::Monospace))
-                .text_size(12.0)
+                .font_family(FontFamily::Monospace)
+                .font_size(12.0)
                 .max_lines(Some(1))
                 .min_width(px(0.0))
                 .grow(1.0),
@@ -1342,15 +1340,15 @@ fn fetched_body(session: &Session) -> AnyElement {
         .gap(Size::new(0.0, 10.0))
         .child(
             label(title.to_owned())
-                .text_size(18.0)
-                .weight(FontWeight::SEMI_BOLD)
+                .font_size(18.0)
+                .font_weight(600)
                 .text_color(KAGE_INK_STRONG),
         )
         .child(mono(page.url, 11.0).text_color(KAGE_FAINT))
         .children(
             fetch_paragraphs(&text)
                 .into_iter()
-                .map(|paragraph| label(paragraph).text_size(13.0)),
+                .map(|paragraph| label(paragraph).font_size(13.0)),
         )
         .child(separator())
         .child(
@@ -1358,7 +1356,7 @@ fn fetched_body(session: &Session) -> AnyElement {
                 "{} fetched \u{b7} reader text only, remote content never loads",
                 bytes(page.text.len() as u64)
             ))
-            .text_size(10.0)
+            .font_size(10.0)
             .text_color(KAGE_FAINT),
         )
         .into_any()

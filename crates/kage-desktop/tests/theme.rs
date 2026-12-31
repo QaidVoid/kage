@@ -5,7 +5,7 @@
 
 use kage_desktop::ui::fonts::{KageFonts, register_kage_fonts};
 use kage_desktop::ui::theme::{CODE_TOKENS, code_theme, theme_for};
-use smudge::prelude::{ColorToken, Owner, TextLayout, TextStyle, TextSystem};
+use smudge::prelude::{Owner, TextLayout, TextStyle, TextSystem};
 use smudge::text::{FontFamily, FontWeight, GenericFamily};
 
 /// Installs a bundled-only system and makes a fresh owner current, as a
@@ -29,24 +29,15 @@ fn both_themes_define_every_code_token() {
         let theme = theme_for(dark);
         for token in CODE_TOKENS {
             assert!(
-                theme.colors.contains_key(token.0),
+                theme.color(token).is_some(),
                 "{:?} must be defined in the {} theme",
                 token,
                 if dark { "dark" } else { "light" }
             );
-            assert!(theme.color(token).a > 0, "{:?} must have a color", token);
-        }
-        for built_in in [
-            ColorToken::CODE_KEYWORD,
-            ColorToken::CODE_STRING,
-            ColorToken::CODE_COMMENT,
-            ColorToken::CODE_FUNCTION,
-            ColorToken::CODE_TYPE,
-            ColorToken::CODE_NUMBER,
-        ] {
             assert!(
-                theme.color(built_in).a > 0,
-                "the built-in code token {built_in:?} keeps its value"
+                theme.color(token).is_some_and(|color| color.a > 0),
+                "{:?} must have a color",
+                token
             );
         }
     }

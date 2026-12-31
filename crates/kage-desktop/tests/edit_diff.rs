@@ -49,7 +49,7 @@ fn mount(diff: EditDiff, width: f32) -> App {
         AppConfig {
             viewport: Size::new(width, HEIGHT),
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -62,7 +62,7 @@ fn mount(diff: EditDiff, width: f32) -> App {
             )
         },
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     settle(&mut app);
     app
 }

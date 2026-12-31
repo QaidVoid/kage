@@ -220,8 +220,9 @@ mod wasm {
         let configure_state = Rc::clone(&state);
         smudge::window::run_with(
             smudge::window::WindowOptions {
-                title: String::from("kage"),
-                clear_color: Color::rgb(15, 14, 19),
+                window: WindowAttributes::new()
+                    .title("kage")
+                    .clear_color(Color::rgb(15, 14, 19)),
                 web_canvas: Some(String::from(CANVAS_ID)),
                 ..smudge::window::WindowOptions::default()
             },
@@ -234,13 +235,9 @@ mod wasm {
     /// transport. The native build is private, so this mirrors its setup
     /// and ends on the shared [`root_view`].
     fn build(state: Rc<AppState>, handshake: Handshake) -> impl IntoElement {
-        let ui_family = match fonts::register_kage_fonts() {
-            Ok(fonts) => fonts.body.unwrap_or_else(|| "Schibsted Grotesk".to_owned()),
-            Err(error) => {
-                crate::warn(&format!("could not register the bundled fonts: {error}"));
-                "Schibsted Grotesk".to_owned()
-            }
-        };
+        if let Err(error) = fonts::register_kage_fonts() {
+            crate::warn(&format!("could not register the bundled fonts: {error}"));
+        }
         match theme::code_theme() {
             Ok(theme) => smudge::markdown::provide_code_theme(theme),
             Err(error) => crate::warn(&format!("could not build the code theme: {error}")),
@@ -273,10 +270,6 @@ mod wasm {
         *state.pump.borrow_mut() = Some(Box::new(move || pump_frame(&store, &pump_transport)));
         *state.transport.borrow_mut() = Some(transport);
 
-        provide_text_style(TextStyle {
-            family: smudge::text::FontFamily::named(&ui_family).into_owned(),
-            ..TextStyle::default()
-        });
         root_view(&state)
     }
 

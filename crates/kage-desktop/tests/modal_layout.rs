@@ -31,7 +31,7 @@ fn mount(
         AppConfig {
             viewport: Size::new(width, height),
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -41,7 +41,7 @@ fn mount(
                 .child(view(&build))
         },
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     settle(&mut app);
     (app, state)
 }
@@ -65,7 +65,10 @@ fn point(x: f32, y: f32) -> Point {
 }
 
 fn scroll_down(app: &mut App, position: Point) {
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     app.handle_event(InputEvent::Wheel {
         delta: point(0.0, 10_000.0),
     });
@@ -74,12 +77,17 @@ fn scroll_down(app: &mut App, position: Point) {
 
 fn click(app: &mut App, rect: Rect) {
     let position = point((rect.x0 + rect.x1) / 2.0, (rect.y0 + rect.y1) / 2.0);
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     app.handle_event(InputEvent::PointerDown {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
     app.handle_event(InputEvent::PointerUp {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });

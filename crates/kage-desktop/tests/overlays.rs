@@ -186,7 +186,7 @@ fn toast_app(toasts: Toasts) -> App {
         AppConfig {
             viewport: Size::new(400.0, 300.0),
             scale: 1.0,
-            clear_color: Color::rgb(15, 14, 19),
+            clear_color: Color::rgb(15, 14, 19).into(),
             repaint: RepaintMode::Damage,
         },
         move || column().child(toast_host_at(&host, TOAST_PLACEMENT)),

@@ -24,7 +24,6 @@ use smudge::core::style::Edges;
 use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily};
 
 use super::brand;
 use super::bridge::{AppState, PaletteAction};
@@ -478,8 +477,8 @@ fn keycap(text: String) -> impl IntoElement {
         .corner_radius(RadiusToken::SMALL)
         .child(
             label(text)
-                .family(FontFamily::from(GenericFamily::Monospace))
-                .text_size(10.0)
+                .font_family(FontFamily::Monospace)
+                .font_size(10.0)
                 .text_color(KAGE_FAINT),
         )
 }
@@ -528,12 +527,7 @@ fn state_badge(state: RowState, text: &'static str) -> Element<Panel> {
         .padding_xy(Size::new(6.0, 0.0))
         .background(fill)
         .corner_radius(9.0)
-        .child(
-            label(text)
-                .text_size(11.0)
-                .weight(FontWeight::SEMI_BOLD)
-                .text_color(ink),
-        )
+        .child(label(text).font_size(11.0).font_weight(600).text_color(ink))
 }
 
 /// The trailing badge, working cat, swarm glyph or time, then the pin.
@@ -549,7 +543,7 @@ fn row_trail(entry: &SessionEntry, now: i64) -> AnyElement {
     } else if entry.swarm {
         trail = trail.child(icon("waypoints", 12.0, || KAGE_DONE));
     } else if let Some(when) = ago(entry.updated_at.as_deref(), now) {
-        trail = trail.child(label(when).text_size(12.0).text_color(KAGE_FAINT));
+        trail = trail.child(label(when).font_size(12.0).text_color(KAGE_FAINT));
     }
     if entry.pinned {
         trail = trail.child(icon("pin", 11.0, || KAGE_FAINT));
@@ -575,7 +569,7 @@ fn fork_guides(place: &Place, selected: bool) -> AnyElement {
                 .width(px(16.0))
                 .height(pct(100.0))
                 .align_items(Align::Center)
-                .child(label(glyph).text_size(10.0).text_color(
+                .child(label(glyph).font_size(10.0).text_color(
                     if selected && depth == place.depth {
                         KAGE_ACCENT_BD
                     } else {
@@ -601,11 +595,7 @@ fn session_row(
     let selected = entry.active;
     let hovered = RwSignal::new(false);
     let title_hovered = hovered.clone();
-    let weight = if entry.unread && !selected {
-        FontWeight::SEMI_BOLD
-    } else {
-        FontWeight::NORMAL
-    };
+    let weight = if entry.unread && !selected { 600 } else { 400 };
     let mut kids = row()
         .align_items(Align::Center)
         .shrink(0.0)
@@ -613,8 +603,8 @@ fn session_row(
     if place.kids > 0 {
         kids = kids.child(icon("git-branch", 11.0, || KAGE_FAINT)).child(
             label(place.kids.to_string())
-                .family(FontFamily::from(GenericFamily::Monospace))
-                .text_size(10.5)
+                .font_family(FontFamily::Monospace)
+                .font_size(10.5)
                 .text_color(KAGE_FAINT),
         );
     }
@@ -647,8 +637,8 @@ fn session_row(
             label(entry.title.clone())
                 .grow(1.0)
                 .min_width(px(0.0))
-                .text_size(13.0)
-                .weight(weight)
+                .font_size(13.0)
+                .font_weight(weight)
                 .text_color(move || {
                     ColorValue::from(if selected {
                         KAGE_INK_STRONG
@@ -781,7 +771,7 @@ fn list_row(
             Rc::clone(state),
         ),
         ListItem::Empty => label(EMPTY_GROUP)
-            .text_size(13.0)
+            .font_size(13.0)
             .text_color(KAGE_FAINT)
             .padding_edges(Edges {
                 top: 0.0,
@@ -877,7 +867,7 @@ fn group_header(
                 .grow(1.0)
                 .min_width(px(0.0))
                 .max_lines(Some(1))
-                .text_size(13.0)
+                .font_size(13.0)
                 .text_color(move || {
                     ColorValue::from(if title_hovered.get() {
                         KAGE_INK
@@ -888,7 +878,7 @@ fn group_header(
         )
         .child(
             label(count.to_string())
-                .text_size(12.0)
+                .font_size(12.0)
                 .text_color(KAGE_FAINT),
         )
         .child(
@@ -931,7 +921,7 @@ fn action_row(
                 })
                 .height(pct(100.0))
                 .child(icon(name, 16.0, || KAGE_INK))
-                .child(label(text).text_size(14.0).text_color(KAGE_INK))
+                .child(label(text).font_size(14.0).text_color(KAGE_INK))
                 .child(spacer().grow(1.0))
                 .child(key),
         )
@@ -1023,8 +1013,8 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                 .child(brand_mark())
                 .child(
                     label("kage")
-                        .weight(FontWeight::BOLD)
-                        .text_size(15.0)
+                        .font_weight(700)
+                        .font_size(15.0)
                         .text_color(KAGE_INK_STRONG)
                         .shrink(0.0),
                 )
@@ -1035,8 +1025,8 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                         let _ = tick.get();
                         engine_version(&store.borrow()).unwrap_or_else(|| VERSION.to_owned())
                     })
-                    .family(FontFamily::from(GenericFamily::Monospace))
-                    .text_size(12.0)
+                    .font_family(FontFamily::Monospace)
+                    .font_size(12.0)
                     .text_color(KAGE_FAINT)
                     .max_lines(Some(1))
                     .shrink(1.0)
@@ -1091,8 +1081,8 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                 })
                 .child(
                     label(SECTION_TITLE)
-                        .text_size(12.0)
-                        .weight(FontWeight::SEMI_BOLD)
+                        .font_size(12.0)
+                        .font_weight(600)
                         .text_color(KAGE_FAINT),
                 )
                 .child(spacer().grow(1.0))
@@ -1194,13 +1184,13 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                 )
                 .child(
                     column()
-                        .child(label(footer_top).text_size(13.0).text_color(KAGE_INK))
+                        .child(label(footer_top).font_size(13.0).text_color(KAGE_INK))
                         .child(
                             label(move || {
                                 let state = status_state.get();
                                 footer_status(&state, &status_detail)
                             })
-                            .text_size(11.0)
+                            .font_size(11.0)
                             .text_color(KAGE_FAINT),
                         ),
                 )

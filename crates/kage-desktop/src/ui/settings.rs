@@ -23,7 +23,7 @@ use smudge::core::theme::ColorValue;
 use smudge::core::timer::{TimerHandle, after_cancellable, every};
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily, TextAlign};
+use smudge::text::TextAlign;
 use smudge::widgets::ImageExt;
 
 use super::StoreCell;
@@ -325,7 +325,7 @@ fn select_control(
                 let index = trigger_label.get();
                 trigger_labels.get(index).cloned().unwrap_or_default()
             })
-            .text_size(12.5)
+            .font_size(12.5)
             .text_color(ColorToken::TEXT),
         )
         .child(spacer().grow(1.0))
@@ -390,7 +390,7 @@ fn select_control(
                             if let Some(swatch) = swatch {
                                 item = item.child(theme_chip(move || swatch(index)));
                             }
-                            item.child(label(text).text_size(12.5).text_color(ColorToken::TEXT))
+                            item.child(label(text).font_size(12.5).text_color(ColorToken::TEXT))
                                 .child(spacer().grow(1.0))
                                 .child(show(
                                     move || shown.get() == index,
@@ -1027,7 +1027,7 @@ fn small_badge(text: impl Into<String>, tone: Tone) -> Element<Panel> {
         .border(1.0)
         .border_color(tone.line)
         .corner_radius(9.0)
-        .child(label(text.into()).text_size(10.5).text_color(tone.fg))
+        .child(label(text.into()).font_size(10.5).text_color(tone.fg))
 }
 
 /// The two-letter tile a name without a mark leads with.
@@ -1048,8 +1048,8 @@ fn initials_tile(text: &str, size: f32) -> Element<Panel> {
         .corner_radius(size * 0.28)
         .child(
             label(letters)
-                .text_size(size * 0.375)
-                .weight(FontWeight::BOLD)
+                .font_size(size * 0.375)
+                .font_weight(700)
                 .text_color(KAGE_MUTED),
         )
 }
@@ -1065,7 +1065,7 @@ fn subgroup(text: impl Into<String>) -> Element<Panel> {
         })
         .child(
             label(text.into())
-                .text_size(SUBGROUP_TEXT_SIZE)
+                .font_size(SUBGROUP_TEXT_SIZE)
                 .text_color(KAGE_FAINT),
         )
 }
@@ -1101,8 +1101,8 @@ fn settings_action_group(
                 .align_items(Align::Center)
                 .child(
                     label(title)
-                        .text_size(13.0)
-                        .weight(FontWeight::SEMI_BOLD)
+                        .font_size(13.0)
+                        .font_weight(600)
                         .text_color(KAGE_INK_STRONG)
                         .grow(1.0),
                 )
@@ -1132,7 +1132,7 @@ fn settings_action_group(
                         .child(settings_icon(glyph, ColorValue::from(KAGE_MUTED)))
                         .child(
                             label(action.to_owned())
-                                .text_size(12.0)
+                                .font_size(12.0)
                                 .text_color(KAGE_INK),
                         ),
                 ),
@@ -1203,7 +1203,7 @@ fn nav(section: &RwSignal<usize>, handles: &super::bridge::SettingsState) -> Ele
                 .child(settings_icon(entry.icon(), ink.clone()))
                 .child(
                     label(entry.label())
-                        .text_size(13.0)
+                        .font_size(13.0)
                         .max_lines(Some(1))
                         .text_color(ink),
                 ),
@@ -1234,8 +1234,8 @@ fn nav(section: &RwSignal<usize>, handles: &super::bridge::SettingsState) -> Ele
                 .align_items(Align::Center)
                 .child(
                     label("Settings")
-                        .text_size(16.0)
-                        .weight(FontWeight::BOLD)
+                        .font_size(16.0)
+                        .font_weight(700)
                         .text_color(KAGE_INK_STRONG),
                 ),
         )
@@ -1334,8 +1334,8 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
         .child(
             row().height(px(34.0)).align_items(Align::Center).child(
                 label(section.label())
-                    .text_size(17.0)
-                    .weight(FontWeight::BOLD)
+                    .font_size(17.0)
+                    .font_weight(700)
                     .text_color(KAGE_INK_STRONG),
             ),
         )
@@ -1345,7 +1345,7 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
 
 /// A faint hint line under a page section.
 fn note(text: impl Into<String>) -> Element<Label> {
-    label(text.into()).text_size(12.0).text_color(KAGE_FAINT)
+    label(text.into()).font_size(12.0).text_color(KAGE_FAINT)
 }
 
 /// Commits a signal's value through `write` whenever it changes after mount.
@@ -1429,8 +1429,8 @@ fn settings_row(
                     width: 0.0,
                     height: 2.0,
                 })
-                .child(label(name.into()).text_size(13.0).text_color(KAGE_INK))
-                .child(note(hint).text_size(12.0)),
+                .child(label(name.into()).font_size(13.0).text_color(KAGE_INK))
+                .child(note(hint).font_size(12.0)),
         )
         .child(
             column()
@@ -1526,7 +1526,7 @@ pub(super) fn form_button(
         .accessible_label(text.clone())
         .cursor(Cursor::Pointer)
         .on_press(on_press)
-        .child(label(text).text_size(12.5).text_color(ink))
+        .child(label(text).font_size(12.5).text_color(ink))
 }
 
 /// Frames a settings text field: a sunken fill and a hairline that turns
@@ -1613,7 +1613,7 @@ fn theme_card(swatch: ThemeSwatch, index: usize, theme: RwSignal<usize>) -> impl
         .child(
             label(swatch.label)
                 .min_height(px(18.0))
-                .text_size(12.0)
+                .font_size(12.0)
                 .text_color(ColorToken::TEXT),
         )
 }
@@ -1634,8 +1634,8 @@ pub(super) fn settings_group(title: &str, content: impl IntoElement) -> Element<
         .child(
             label(title)
                 .min_height(px(20.0))
-                .text_size(13.0)
-                .weight(FontWeight::SEMI_BOLD)
+                .font_size(13.0)
+                .font_weight(600)
                 .text_color(KAGE_INK_STRONG),
         )
         .child(content)
@@ -1671,7 +1671,7 @@ fn preference_row_badged(
             height: 0.0,
         })
         .align_items(Align::Center)
-        .child(label(name.to_owned()).text_size(13.0));
+        .child(label(name.to_owned()).font_size(13.0));
     if let Some(badge) = badge {
         name_line = name_line.child(small_badge(badge, Tone::plain()));
     }
@@ -1699,7 +1699,7 @@ fn preference_row_badged(
                 .basis(px(0.0))
                 .min_width(px(0.0))
                 .child(name_line)
-                .child(note(hint).text_size(12.0)),
+                .child(note(hint).font_size(12.0)),
         )
         .child(control)
 }
@@ -1890,7 +1890,7 @@ fn agents(
                     .corner_radius(12.0)
                     .child(
                         label(format!("The engine refused the options ask: {why}"))
-                            .text_size(12.5)
+                            .font_size(12.5)
                             .text_color(ColorToken::TEXT),
                     )
                     .child(
@@ -2069,7 +2069,7 @@ fn choice_segments(choices: &[String], selected: RwSignal<usize>) -> Element<Pan
                 .on_press(move || picked.set(index))
                 .child(
                     label(name)
-                        .text_size(12.0)
+                        .font_size(12.0)
                         .max_lines(Some(1))
                         .text_color(ink),
                 ),
@@ -2315,8 +2315,8 @@ fn step_button(
 /// A monospace value, as paths, keys and numbers read.
 pub(super) fn mono_text(text: impl Into<Value<String>>, size: f32) -> Element<Label> {
     label(text)
-        .text_size(size)
-        .family(FontFamily::from(GenericFamily::Monospace))
+        .font_size(size)
+        .font_family(FontFamily::Monospace)
 }
 
 /// Model Providers: the configured providers with their key state, an
@@ -3011,7 +3011,7 @@ impl ProviderPanel {
                             .align_items(Align::Center)
                             .child(
                                 label(label_text)
-                                    .text_size(13.0)
+                                    .font_size(13.0)
                                     .max_lines(Some(1))
                                     .text_color(KAGE_INK),
                             )
@@ -3041,7 +3041,7 @@ impl ProviderPanel {
                         height: 0.0,
                     })
                     .align_items(Align::Center)
-                    .child(label("Add key").text_size(12.0).text_color(KAGE_MUTED))
+                    .child(label("Add key").font_size(12.0).text_color(KAGE_MUTED))
                     .child(settings_icon(
                         include_str!("../../assets/icons/chevron-right.svg"),
                         ColorValue::from(KAGE_FAINT),
@@ -3182,7 +3182,7 @@ impl ProviderPanel {
                     }
                 })
                 .width(pct(100.0))
-                .text_size(11.5)
+                .font_size(11.5)
                 .text_color({
                     move || {
                         tone.providers.with(|_| ());
@@ -3218,7 +3218,7 @@ impl ProviderPanel {
                     }
                 })
                 .width(pct(100.0))
-                .text_size(11.5)
+                .font_size(11.5)
                 .text_color(KAGE_MUTED)
             }
         };
@@ -3265,8 +3265,8 @@ impl ProviderPanel {
                                 id
                             }
                         })
-                        .text_size(13.0)
-                        .weight(FontWeight::SEMI_BOLD)
+                        .font_size(13.0)
+                        .font_weight(600)
                         .text_color(KAGE_INK_STRONG),
                     )
                     .child(spacer().grow(1.0))
@@ -3373,7 +3373,7 @@ impl ProviderPanel {
                     let error = error.clone();
                     label(move || error.get().unwrap_or_default())
                         .width(pct(100.0))
-                        .text_size(11.0)
+                        .font_size(11.0)
                         .text_color(ColorToken::ERROR)
                 },
             ))
@@ -3529,7 +3529,7 @@ impl ProviderPanel {
                                     .align_items(Align::Center)
                                     .child(
                                         label(format!("acp:{name}"))
-                                            .text_size(13.0)
+                                            .font_size(13.0)
                                             .max_lines(Some(1))
                                             .text_color(KAGE_INK),
                                     )
@@ -3537,7 +3537,7 @@ impl ProviderPanel {
                             )
                             .child(
                                 label(line)
-                                    .text_size(12.0)
+                                    .font_size(12.0)
                                     .max_lines(Some(1))
                                     .text_color(KAGE_MUTED),
                             ),
@@ -3698,8 +3698,8 @@ impl ProviderPanel {
                         } else {
                             format!("ACP agent {name}")
                         })
-                        .text_size(13.0)
-                        .weight(FontWeight::SEMI_BOLD)
+                        .font_size(13.0)
+                        .font_weight(600)
                         .text_color(KAGE_INK_STRONG),
                     )
                     .child(spacer().grow(1.0))
@@ -3753,7 +3753,7 @@ impl ProviderPanel {
                     let tone = status.clone();
                     label(move || status().unwrap_or_default())
                         .width(pct(100.0))
-                        .text_size(11.5)
+                        .font_size(11.5)
                         .text_color(move || {
                             ColorValue::from(if tone().as_deref() == Some("Saving\u{2026}") {
                                 KAGE_MUTED
@@ -3835,7 +3835,7 @@ fn segments(values: &[&'static str], selected: RwSignal<String>) -> Element<Pane
                 .activate_on_keys()
                 .cursor(Cursor::Pointer)
                 .on_press(move || picked.set(value.to_owned()))
-                .child(label(value).text_size(12.0).text_color(move || {
+                .child(label(value).font_size(12.0).text_color(move || {
                     ColorValue::from(if ink() { KAGE_INK_STRONG } else { KAGE_MUTED })
                 })),
         );
@@ -3890,7 +3890,7 @@ fn pick_chip(
     }
     chip.child(
         label(text)
-            .text_size(13.0)
+            .font_size(13.0)
             .max_lines(Some(1))
             .text_color(KAGE_INK),
     )
@@ -4086,7 +4086,7 @@ fn server_row(handle: &McpPanel, server: McpRow) -> Element<Panel> {
                 )
                 .child(
                     label(server.target)
-                        .text_size(12.0)
+                        .font_size(12.0)
                         .max_lines(Some(1))
                         .text_color(KAGE_MUTED),
                 ),
@@ -4273,7 +4273,7 @@ impl McpPanel {
                         Some(Err(why)) => format!("Not saved: {why}"),
                     }
                 })
-                .text_size(11.0)
+                .font_size(11.0)
             }
         };
         let do_save = {
@@ -4358,8 +4358,8 @@ impl McpPanel {
                                 name
                             }
                         })
-                        .text_size(13.0)
-                        .weight(FontWeight::SEMI_BOLD)
+                        .font_size(13.0)
+                        .font_weight(600)
                         .text_color(KAGE_INK_STRONG),
                     )
                     .child(spacer().grow(1.0))
@@ -4585,7 +4585,7 @@ fn permissions(
                 })
                 .border_color(KAGE_SUBTLE)
                 .child(panel().width(px(180.0)).shrink(0.0).child(make_field()))
-                .child(label("Then Enter").text_size(12.0).text_color(KAGE_MUTED))
+                .child(label("Then Enter").font_size(12.0).text_color(KAGE_MUTED))
                 .child(spacer().grow(1.0))
                 .child(form_button("Cancel", Press::Plain, {
                     let adding = adding.clone();
@@ -4741,7 +4741,7 @@ fn mode_card(
                 .align_items(Align::Center)
                 .child(
                     label(name)
-                        .text_size(13.0)
+                        .font_size(13.0)
                         .max_lines(Some(1))
                         .text_color(KAGE_INK_STRONG)
                         .grow(1.0),
@@ -4754,7 +4754,7 @@ fn mode_card(
             move || has_description,
             move || {
                 label(description.clone().unwrap_or_default())
-                    .text_size(12.0)
+                    .font_size(12.0)
                     .text_color(KAGE_MUTED)
             },
         ))
@@ -4789,7 +4789,7 @@ fn rule_header() -> Element<Panel> {
     for (text, width) in columns {
         let column = panel()
             .shrink(0.0)
-            .child(label(text).text_size(12.0).text_color(KAGE_FAINT));
+            .child(label(text).font_size(12.0).text_color(KAGE_FAINT));
         header = header.child(if width < 0.0 {
             column.basis(px(160.0)).grow(1.0).min_width(px(0.0))
         } else {
@@ -4837,7 +4837,7 @@ fn action_chip(action: &'static str, on: bool, on_press: impl Fn() + 'static) ->
         .activate_on_keys()
         .cursor(Cursor::Pointer)
         .on_press(on_press)
-        .child(label(action).text_size(12.0).text_color(if on {
+        .child(label(action).font_size(12.0).text_color(if on {
             ColorValue::from(tone.fg)
         } else {
             ColorValue::from(KAGE_FAINT)
@@ -5257,12 +5257,12 @@ fn plugins(
                             .min_width(px(0.0))
                             .child(
                                 label("Plugin directory")
-                                    .text_size(13.0)
+                                    .font_size(13.0)
                                     .text_color(KAGE_INK),
                             )
                             .child(
                                 label("Installed plugins live here, one directory each.")
-                                    .text_size(12.0)
+                                    .font_size(12.0)
                                     .text_color(KAGE_MUTED),
                             ),
                     )
@@ -5295,8 +5295,8 @@ fn plugins(
                         column()
                             .grow(1.0)
                             .min_width(px(0.0))
-                            .child(label("Loaded plugins").text_size(13.0).text_color(KAGE_INK))
-                            .child(label(loaded).text_size(12.0).text_color(KAGE_MUTED)),
+                            .child(label("Loaded plugins").font_size(13.0).text_color(KAGE_INK))
+                            .child(label(loaded).font_size(12.0).text_color(KAGE_MUTED)),
                     ),
             ),
     );
@@ -5402,7 +5402,7 @@ fn plugins(
                         .child(name_line)
                         .child(
                             label(detail.join(" \u{b7} "))
-                                .text_size(12.0)
+                                .font_size(12.0)
                                 .max_lines(Some(1))
                                 .text_color(KAGE_MUTED),
                         ),
@@ -5458,7 +5458,7 @@ fn plugins(
                             })
                             .child(
                                 label("Capabilities granted in kage.config.stav. A plugin still asks for each one before it gets it.")
-                                    .text_size(12.0)
+                                    .font_size(12.0)
                                     .text_color(KAGE_MUTED),
                             )
                             .child(chips)
@@ -5688,7 +5688,7 @@ fn kura_section(
                             width: 0.0,
                             height: 6.0,
                         })
-                        .child(label(why).text_size(12.0).text_color(ColorToken::ERROR))
+                        .child(label(why).font_size(12.0).text_color(ColorToken::ERROR))
                         .child(form_button("Replace anyway", Press::Plain, move || {
                             let request =
                                 retry_store.borrow_mut().install_package(&retry_name, true);
@@ -5710,7 +5710,7 @@ fn kura_section(
                         })
                         .child(
                             label(format!("{verb}. It loads with the next session."))
-                                .text_size(12.0)
+                                .font_size(12.0)
                                 .text_color(KAGE_OK),
                         )
                         .into_any()
@@ -5807,7 +5807,7 @@ fn package_row(
                     move || has_description,
                     move || {
                         label(description.clone())
-                            .text_size(12.0)
+                            .font_size(12.0)
                             .text_color(KAGE_MUTED)
                     },
                 )),
@@ -5831,12 +5831,12 @@ fn package_row(
         if let Some(homepage) = &package.homepage {
             details = details.child(
                 label(homepage.clone())
-                    .text_size(12.0)
+                    .font_size(12.0)
                     .text_color(KAGE_FAINT),
             );
         }
         if let Some(why) = &package.unavailable {
-            details = details.child(label(why.clone()).text_size(12.0).text_color(KAGE_WARN));
+            details = details.child(label(why.clone()).font_size(12.0).text_color(KAGE_WARN));
         }
         if package.capabilities.is_empty() {
             details = details.child(note("Asks for no capabilities."));
@@ -5845,7 +5845,7 @@ fn package_row(
             for cap in &package.capabilities {
                 details = details.child(
                     label(format!("{}: {}", cap.name, cap.summary))
-                        .text_size(12.0)
+                        .font_size(12.0)
                         .text_color(KAGE_INK),
                 );
             }
@@ -5985,8 +5985,8 @@ fn connection(store: &Rc<StoreCell>) -> AnyElement {
                                     width: 0.0,
                                     height: 2.0,
                                 })
-                                .child(label(word).text_size(13.0).text_color(KAGE_INK))
-                                .child(label(detail).text_size(12.0).text_color(KAGE_MUTED)),
+                                .child(label(word).font_size(13.0).text_color(KAGE_INK))
+                                .child(label(detail).font_size(12.0).text_color(KAGE_MUTED)),
                         ),
                 ),
             ),
@@ -6010,7 +6010,7 @@ fn archived(store: &Rc<StoreCell>) -> AnyElement {
             .child(icon_at(Section::Archived.icon(), 18.0, KAGE_FAINT))
             .child(
                 label("Nothing archived. Archive a session from its \u{2026} menu.")
-                    .text_size(13.0)
+                    .font_size(13.0)
                     .text_color(KAGE_FAINT),
             )
             .into_any();
@@ -6061,13 +6061,13 @@ fn archived(store: &Rc<StoreCell>) -> AnyElement {
                         })
                         .child(
                             label(title)
-                                .text_size(13.0)
+                                .font_size(13.0)
                                 .text_color(KAGE_INK)
                                 .max_lines(Some(1)),
                         )
                         .child(
                             label(project.unwrap_or_else(|| "No project".to_owned()))
-                                .text_size(12.0)
+                                .font_size(12.0)
                                 .text_color(KAGE_MUTED)
                                 .max_lines(Some(1)),
                         ),
@@ -6133,8 +6133,8 @@ fn about(store: &Rc<StoreCell>) -> AnyElement {
                         })
                         .child(
                             label("kage")
-                                .text_size(16.0)
-                                .weight(FontWeight::SEMI_BOLD)
+                                .font_size(16.0)
+                                .font_weight(600)
                                 .text_color(KAGE_INK_STRONG),
                         )
                         .child(
@@ -6346,7 +6346,7 @@ fn update_button(text: &'static str, accent: bool, press: impl Fn() + 'static) -
         .cursor(Cursor::Pointer)
         .align_items(Align::Center)
         .justify_content(Justify::Center)
-        .child(label(text).text_size(12.0).text_color(tint));
+        .child(label(text).font_size(12.0).text_color(tint));
     if accent {
         pill = pill.background(ColorToken::ACCENT);
     } else {
@@ -6521,7 +6521,7 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
                         include_str!("../../assets/icons/external-link.svg"),
                         ColorToken::TEXT_MUTED,
                     ))
-                    .child(label("Releases").text_size(12.0).text_color(KAGE_INK)),
+                    .child(label("Releases").font_size(12.0).text_color(KAGE_INK)),
             ),
     );
 
@@ -6530,7 +6530,7 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
         for_each(
             move || lines.get().into_iter().enumerate().collect::<Vec<_>>(),
             |(index, _)| *index,
-            move |(_, line)| label(line.0).text_size(12.0).text_color(line.1),
+            move |(_, line)| label(line.0).font_size(12.0).text_color(line.1),
         )
         .column()
         .gap(Size {
@@ -6557,8 +6557,8 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
                 })
                 .border_color(KAGE_SUBTLE)
                 .child(
-                    column().child(label("Updates").text_size(13.0)).child(
-                        note("The public releases, checked at most once a day").text_size(12.0),
+                    column().child(label("Updates").font_size(13.0)).child(
+                        note("The public releases, checked at most once a day").font_size(12.0),
                     ),
                 )
                 .child(lines_view)

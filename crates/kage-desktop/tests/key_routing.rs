@@ -58,12 +58,12 @@ fn conversation(prefs: Prefs) -> (App, Rc<AppState>) {
         AppConfig {
             viewport: Size::new(1100.0, 760.0),
             scale: 1.0,
-            clear_color: Color::rgb(15, 14, 19),
+            clear_color: Color::rgb(15, 14, 19).into(),
             repaint: RepaintMode::Damage,
         },
         move || root_view(&build_state).into_any(),
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     app.frame();
     (app, state)
 }

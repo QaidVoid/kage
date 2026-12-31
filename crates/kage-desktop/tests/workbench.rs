@@ -445,7 +445,7 @@ mod pointer {
             AppConfig {
                 viewport: Size::new(1920.0, 1080.0),
                 scale: 1.0,
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Damage,
             },
             move || {
@@ -459,7 +459,7 @@ mod pointer {
                     )))
             },
         );
-        app.set_theme(theme_for(true));
+        theme_for(true).install(&mut app);
         settle(&mut app);
         (app, state)
     }
@@ -490,12 +490,17 @@ mod pointer {
             x: (bounds.x0 + bounds.x1) / 2.0,
             y: (bounds.y0 + bounds.y1) / 2.0,
         };
-        app.handle_event(InputEvent::PointerMoved { position });
+        app.handle_event(InputEvent::PointerMoved {
+            pointer: smudge::core::input::Pointer::MOUSE,
+            position,
+        });
         app.handle_event(InputEvent::PointerDown {
+            pointer: smudge::core::input::Pointer::MOUSE,
             position,
             button: PointerButton::Primary,
         });
         app.handle_event(InputEvent::PointerUp {
+            pointer: smudge::core::input::Pointer::MOUSE,
             position,
             button: PointerButton::Primary,
         });

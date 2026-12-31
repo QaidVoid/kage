@@ -353,10 +353,8 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
                         )
                         .child(
                             label(counter)
-                                .text_size(11.0)
-                                .family(smudge::text::FontFamily::from(
-                                    smudge::text::GenericFamily::Monospace,
-                                ))
+                                .font_size(11.0)
+                                .font_family(FontFamily::Monospace)
                                 .text_color(super::kage_palette::KAGE_FAINT),
                         )
                         .child(find_button(
@@ -443,7 +441,7 @@ fn suggestion_tag_view(tag: &'static str) -> Element<Panel> {
         })
         .background(fill)
         .corner_radius(999.0)
-        .child(label(tag).text_size(11.0).text_color(ink))
+        .child(label(tag).font_size(11.0).text_color(ink))
 }
 
 /// The find bar's width, height and the band it floats in.
@@ -525,7 +523,7 @@ pub fn splash_overlay(state: &AppState) -> Element<Slot> {
                             height: 12.0,
                         })
                         .child(brand::working_mark(SPLASH_MARK_PX))
-                        .child(label("kage").text_size(40.0).weight(FontWeight::BOLD))
+                        .child(label("kage").font_size(40.0).font_weight(700))
                         .child(label("Connecting\u{2026}").text_color(ColorToken::TEXT_MUTED)),
                 )
         },
@@ -585,6 +583,7 @@ fn welcome_wordmark() -> Element<Canvas> {
         family: smudge::text::FontFamily::named("Schibsted Grotesk"),
         size: WELCOME_WORDMARK_PX,
         weight: FontWeight::EXTRA_BOLD,
+        italic: false,
         line_height: 1.0,
         color: KAGE_INK_STRONG.into(),
     };
@@ -710,8 +709,8 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                         .corner_radius(12.0)
                         .child(
                             label("PROJECT")
-                                .text_size(11.0)
-                                .weight(smudge::text::FontWeight::SEMI_BOLD)
+                                .font_size(11.0)
+                                .font_weight(600)
                                 .text_color(super::kage_palette::KAGE_FAINT)
                                 .padding_edges(smudge::core::style::Edges {
                                     top: 6.0,
@@ -729,13 +728,13 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                             .min_width(px(0.0))
                             .child(
                                 label(name.clone())
-                                    .text_size(13.0)
+                                    .font_size(13.0)
                                     .text_color(super::kage_palette::KAGE_INK)
                                     .max_lines(Some(1)),
                             )
                             .child(
                                 label(dir.clone())
-                                    .text_size(12.0)
+                                    .font_size(12.0)
                                     .text_color(super::kage_palette::KAGE_FAINT)
                                     .max_lines(Some(1)),
                             );
@@ -761,7 +760,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                         project_menu_row("Open folder\u{2026}".to_owned(), "plus")
                             .child(
                                 label("Open folder\u{2026}")
-                                    .text_size(13.0)
+                                    .font_size(13.0)
                                     .text_color(super::kage_palette::KAGE_INK),
                             )
                             .on_press(move || {
@@ -796,7 +795,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 )
                 .child(
                     label(move || project.get())
-                        .text_size(13.0)
+                        .font_size(13.0)
                         .text_color(ColorToken::TEXT),
                 )
                 .child(
@@ -868,7 +867,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                                     .grow(1.0)
                                     .shrink(1.0)
                                     .min_width(px(0.0))
-                                    .text_size(13.0)
+                                    .font_size(13.0)
                                     .text_color(super::kage_palette::KAGE_MUTED),
                             );
                         if let Some(tag) = suggestion_tag(option) {
@@ -906,13 +905,13 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                         .corner_radius(5.0)
                         .child(
                             label(keys)
-                                .text_size(10.0)
+                                .font_size(10.0)
                                 .text_color(ColorToken::TEXT_MUTED),
                         )
                 }))
                 .child(
                     label(WELCOME_HINT_TEXT)
-                        .text_size(11.0)
+                        .font_size(11.0)
                         .text_color(ColorToken::TEXT_MUTED),
                 );
 
@@ -1035,7 +1034,7 @@ pub fn gate_banner(state: &AppState) -> Element<Slot> {
                     .child(
                         label(heading)
                             .text_color(ColorToken::WARNING)
-                            .weight(FontWeight::SEMI_BOLD),
+                            .font_weight(600),
                     )
                     .child(button("Dismiss").cursor(Cursor::Pointer).on_press(dismiss)),
             );
@@ -1063,7 +1062,7 @@ pub fn command_line(state: &AppState) -> Element<Slot> {
                 .background(ColorToken::SURFACE)
                 .border(1.0)
                 .border_color(ColorToken::BORDER)
-                .child(label(":").weight(FontWeight::BOLD))
+                .child(label(":").font_weight(700))
                 .child(label(move || command.get()).grow(1.0))
         },
     )
@@ -1146,7 +1145,7 @@ pub fn dialog<E: IntoElement + 'static>(
             .border(1.0)
             .border_color(ColorToken::BORDER)
             .corner_radius(RadiusToken::LARGE)
-            .child(label(title).text_size(18.0).weight(FontWeight::SEMI_BOLD))
+            .child(label(title).font_size(18.0).font_weight(600))
             .child(body())
     })
     .fade(Spring::SMOOTH)
@@ -1191,7 +1190,7 @@ pub fn help_overlay(state: &AppState) -> impl IntoElement {
             .child(
                 row()
                     .align_items(Align::Center)
-                    .child(label("Help").text_size(18.0).weight(FontWeight::BOLD))
+                    .child(label("Help").font_size(18.0).font_weight(700))
                     .child(spacer().grow(1.0))
                     .child(
                         button("Close")
@@ -1360,8 +1359,8 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                     .align_items(Align::Center)
                     .child(
                         label("Open folder")
-                            .text_size(18.0)
-                            .weight(FontWeight::BOLD)
+                            .font_size(18.0)
+                            .font_weight(700)
                             .grow(1.0),
                     )
                     .child(

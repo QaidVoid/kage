@@ -34,13 +34,13 @@ fn shell(size: Size) -> (App, Rc<AppState>) {
         AppConfig {
             viewport: size,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || root_view(&mounted),
     );
     app.set_window_state(WindowState::default().with_size(size));
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     app.frame();
     (app, state)
 }
@@ -69,7 +69,10 @@ fn arrowed(app: &mut App, size: Size) -> Vec<String> {
         {
             continue;
         }
-        app.handle_event(InputEvent::PointerMoved { position });
+        app.handle_event(InputEvent::PointerMoved {
+            pointer: smudge::core::input::Pointer::MOUSE,
+            position,
+        });
         app.frame();
         if app.cursor() != Cursor::Pointer {
             missed.push(format!(

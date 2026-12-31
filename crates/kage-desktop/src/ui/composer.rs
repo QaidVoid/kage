@@ -18,7 +18,7 @@ use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::image::ImageSource;
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily, TextAreaExt, TextDocument, text_area_document};
+use smudge::text::{TextAreaExt, TextDocument, text_area_document};
 
 use super::StoreCell;
 use super::brand;
@@ -251,8 +251,8 @@ fn hint_cap(text: &'static str) -> Element<Panel> {
         .accessible_label(text)
         .child(
             label(text)
-                .text_size(10.0)
-                .family(FontFamily::from(GenericFamily::Monospace))
+                .font_size(10.0)
+                .font_family(FontFamily::Monospace)
                 .text_color(KAGE_FAINT),
         )
 }
@@ -264,7 +264,7 @@ fn hint_word(text: &'static str, tone: ColorToken) -> Element<Panel> {
         .height(px(18.0))
         .align_items(Align::Center)
         .accessible_label(text)
-        .child(label(text).text_size(11.0).text_color(tone))
+        .child(label(text).font_size(11.0).text_color(tone))
 }
 
 /// The message that takes the hint row's place for a moment, in the tone
@@ -282,7 +282,7 @@ fn flash_line(message: &Flash) -> Element<Panel> {
         .min_height(px(18.0))
         .align_items(Align::Center)
         .accessible_label(text.clone())
-        .child(label(text.clone()).text_size(11.0).text_color(color))
+        .child(label(text.clone()).font_size(11.0).text_color(color))
 }
 
 /// The slash command line `text` holds, as its name and arguments.
@@ -659,7 +659,7 @@ fn open_signal_for(picker: RwSignal<Option<&'static str>>, name: &'static str) -
     let _ = RenderEffect::new(move || {
         let now = flag_write.get();
         let was = was_open.replace(now);
-        if was && !now && write.get() == Some(name) {
+        if was && !now && write.read(|picker| *picker == Some(name)) {
             write.set(None);
         }
     });
@@ -750,7 +750,7 @@ fn menu_rows(value: &str, store: &StoreCell, asked: &RwSignal<Option<String>>) -
         let listing = id.as_deref().and_then(|id| data.fs_listing(id)).cloned();
         (listing, id)
     };
-    if listing.is_none() && id.as_deref() != asked.get().as_deref() {
+    if listing.is_none() && asked.read(|asked| *asked != id) {
         asked.set(id);
         store.borrow_mut().fs_list(".");
     }
@@ -793,8 +793,8 @@ fn suggestion_menu(
                 .child(icon(entry.icon, ColorToken::TEXT_MUTED, 14.0))
                 .child(
                     label(entry.title.clone())
-                        .text_size(12.5)
-                        .family(FontFamily::from(GenericFamily::Monospace))
+                        .font_size(12.5)
+                        .font_family(FontFamily::Monospace)
                         .text_color(if entry.pick == MenuPick::Pending {
                             KAGE_FAINT
                         } else {
@@ -809,13 +809,13 @@ fn suggestion_menu(
             if !entry.detail.is_empty() {
                 line = line.child(
                     label(entry.detail.clone())
-                        .text_size(11.0)
-                        .family(FontFamily::from(GenericFamily::Monospace))
+                        .font_size(11.0)
+                        .font_family(FontFamily::Monospace)
                         .text_color(KAGE_FAINT),
                 );
             }
             if let Some(badge) = entry.badge {
-                line = line.child(label(badge).text_size(11.0).text_color(KAGE_FAINT));
+                line = line.child(label(badge).font_size(11.0).text_color(KAGE_FAINT));
             }
             if pending {
                 // The placeholder only reports a pending ask; it takes
@@ -1331,7 +1331,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     )
                     .row(),
                 )
-                .child(label(mode_text).text_size(13.0).text_color(mode_tint))
+                .child(label(mode_text).font_size(13.0).text_color(mode_tint))
                 .child(icon("chevron-down", KAGE_MUTED, 12.0))
                 .cursor(Cursor::Pointer)
                 .on_press(mode_toggle.clone())
@@ -1366,8 +1366,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .child(icon("circle", ring_tint, 16.0))
                 .child(
                     label(cost_text)
-                        .text_size(11.0)
-                        .family(FontFamily::from(GenericFamily::Monospace))
+                        .font_size(11.0)
+                        .font_family(FontFamily::Monospace)
                         .text_color(KAGE_FAINT),
                 )
                 .cursor(Cursor::Pointer)
@@ -1398,7 +1398,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         height: 0.0,
                     })
                     .align_items(Align::Center)
-                    .child(label(model_text).text_size(13.0).text_color(KAGE_MUTED))
+                    .child(label(model_text).font_size(13.0).text_color(KAGE_MUTED))
                     .child(icon("chevron-down", KAGE_MUTED, 12.0)),
                 "Model",
             )
@@ -1818,7 +1818,7 @@ fn progress_chip(
                 above_card(progress_card(todos.clone())).into_any()
             })
             .child(icon("list-todo", ColorToken::ACCENT, 14.0))
-            .child(label(move || text().unwrap_or_default()).text_size(12.0))
+            .child(label(move || text().unwrap_or_default()).font_size(12.0))
             .child(
                 row()
                     .width(px(TODO_BAR_W))
@@ -1891,8 +1891,8 @@ fn mode_chip(
         .child(icon(glyph, tone, 12.0))
         .child(
             label(label_text)
-                .text_size(12.0)
-                .weight(FontWeight::SEMI_BOLD)
+                .font_size(12.0)
+                .font_weight(600)
                 .text_color(tone),
         )
         .cursor(Cursor::Pointer)
@@ -2103,8 +2103,8 @@ pub fn gauge_view(
                     width: 0.0,
                     height: 2.0,
                 })
-                .child(label(stat.label).text_size(11.0).text_color(KAGE_FAINT))
-                .child(label(stat.value).text_size(13.0).max_lines(Some(1))),
+                .child(label(stat.label).font_size(11.0).text_color(KAGE_FAINT))
+                .child(label(stat.value).font_size(13.0).max_lines(Some(1))),
         );
     }
     let (chip_fill, chip_ink) = if hot {
@@ -2132,7 +2132,7 @@ pub fn gauge_view(
                 })
                 .align_items(Align::Center)
                 .child(icon("layers", KAGE_INK, 12.0))
-                .child(label(compact_label.to_owned()).text_size(12.0)),
+                .child(label(compact_label.to_owned()).font_size(12.0)),
         );
     if !running {
         compact = compact.cursor(Cursor::Pointer).on_press(move || {
@@ -2166,8 +2166,8 @@ pub fn gauge_view(
                 })
                 .child(
                     label("Context")
-                        .text_size(13.0)
-                        .weight(FontWeight::SEMI_BOLD)
+                        .font_size(13.0)
+                        .font_weight(600)
                         .text_color(KAGE_INK_STRONG),
                 )
                 .child(spacer().grow(1.0))
@@ -2177,8 +2177,8 @@ pub fn gauge_view(
                     } else {
                         format!("{} / {}", tokens(used), tokens(size))
                     })
-                    .text_size(12.0)
-                    .family(FontFamily::from(GenericFamily::Monospace))
+                    .font_size(12.0)
+                    .font_family(FontFamily::Monospace)
                     .text_color(KAGE_MUTED),
                 )
                 .child(
@@ -2191,7 +2191,7 @@ pub fn gauge_view(
                         .corner_radius(999.0)
                         .child(
                             label(format!("{percent}%"))
-                                .text_size(11.0)
+                                .font_size(11.0)
                                 .text_color(chip_ink),
                         ),
                 ),
@@ -2200,15 +2200,15 @@ pub fn gauge_view(
         .child(
             row()
                 .width(pct(100.0))
-                .child(label("0").text_size(11.0).text_color(KAGE_FAINT))
+                .child(label("0").font_size(11.0).text_color(KAGE_FAINT))
                 .child(spacer().grow(1.0))
                 .child(
                     label("compacts at 80%")
-                        .text_size(11.0)
+                        .font_size(11.0)
                         .text_color(KAGE_FAINT),
                 )
                 .child(spacer().grow(1.0))
-                .child(label(tokens(size)).text_size(11.0).text_color(KAGE_FAINT)),
+                .child(label(tokens(size)).font_size(11.0).text_color(KAGE_FAINT)),
         )
         .child(separator().background(KAGE_SUBTLE))
         .child(grid)
@@ -2222,7 +2222,7 @@ pub fn gauge_view(
                 })
                 .child(
                     label(compact_note.to_owned())
-                        .text_size(11.0)
+                        .font_size(11.0)
                         .text_color(KAGE_FAINT)
                         .grow(1.0)
                         .shrink(1.0)

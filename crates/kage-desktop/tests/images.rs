@@ -31,7 +31,7 @@ fn config() -> AppConfig {
     AppConfig {
         viewport: Size::new(240.0, 120.0),
         scale: 1.0,
-        clear_color: Color::WHITE,
+        clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Damage,
     }
 }

@@ -26,7 +26,6 @@ pub(crate) fn markdown_options() -> MarkdownOptions {
     MarkdownOptions::default().math(|_tex, _style| None)
 }
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily};
 use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
 
 use super::StoreCell;
@@ -92,7 +91,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                     .child(
                         text_input(value.clone())
                             .grow(1.0)
-                            .on_focus(move |focused| typing.set(focused)),
+                            .on_focus_within(move |focused| typing.set(focused)),
                     )
             }
         })))
@@ -348,7 +347,7 @@ fn older_row(store: &Rc<StoreCell>) -> impl IntoElement + use<> {
     let store = Rc::clone(store);
     smudge::core::timer::after(Duration::ZERO, move || store.borrow_mut().load_older());
     label("Loading earlier messages")
-        .text_size(12.0)
+        .font_size(12.0)
         .text_color(ColorToken::TEXT_MUTED)
         .padding_xy(Size::new(0.0, 8.0))
 }
@@ -597,7 +596,7 @@ fn working_row(store: &Rc<StoreCell>, tick: RwSignal<u64>) -> impl IntoElement +
                 .child(brand::working_mark(14.0))
                 .child(
                     label(caption)
-                        .text_size(13.0)
+                        .font_size(13.0)
                         .text_color(ColorToken::TEXT_MUTED),
                 )
         },
@@ -832,8 +831,8 @@ fn row_body(
             };
             match turn_footer_label(at, took) {
                 Some(text) => label(text)
-                    .text_size(11.0)
-                    .family(FontFamily::from(GenericFamily::Monospace))
+                    .font_size(11.0)
+                    .font_family(FontFamily::Monospace)
                     .text_color(super::kage_palette::KAGE_FAINT)
                     .padding_edges(smudge::core::style::Edges {
                         top: 4.0,
@@ -1005,7 +1004,7 @@ pub(super) fn action_tip(tip: &str) -> Element<Panel> {
         .corner_radius(6.0)
         .child(
             label(tip.to_owned())
-                .text_size(11.0)
+                .font_size(11.0)
                 .text_color(ColorToken::TEXT),
         )
 }
@@ -1360,12 +1359,12 @@ pub(super) fn row_head(head: RowHead) -> Element<Panel> {
     }
     line = line
         .child(head.lead)
-        .child(label(head.verb).text_size(13.0).shrink(0.0));
+        .child(label(head.verb).font_size(13.0).shrink(0.0));
     if let Some(target) = head.target {
         line = line.child(
             label(target)
-                .text_size(12.0)
-                .family(FontFamily::from(GenericFamily::Monospace))
+                .font_size(12.0)
+                .font_family(FontFamily::Monospace)
                 .text_color(ColorToken::TEXT_MUTED)
                 .max_lines(Some(1))
                 .shrink(1.0),
@@ -1416,8 +1415,8 @@ fn hover_fill(lit: RwSignal<bool>) -> Element<Panel> {
 fn meta_view(meta: Meta) -> AnyElement {
     let mono = |text: String| {
         label(text)
-            .text_size(11.0)
-            .family(FontFamily::from(GenericFamily::Monospace))
+            .font_size(11.0)
+            .font_family(FontFamily::Monospace)
     };
     match meta {
         Meta::Chip(text) => panel()
@@ -1550,7 +1549,7 @@ fn thought_body(text: String) -> Element<Panel> {
                 .child(
                     scroll(
                         label(text)
-                            .text_size(12.5)
+                            .font_size(12.5)
                             .text_color(ColorToken::TEXT_MUTED)
                             .padding_edges(smudge::core::style::Edges {
                                 top: 2.0,

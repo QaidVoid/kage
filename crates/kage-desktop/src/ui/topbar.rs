@@ -315,11 +315,11 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                                     let fallback = project.get();
                                     project_from_cwd(cwd.as_deref(), &fallback)
                                 })
-                                .text_size(CRUMB_TEXT)
+                                .font_size(CRUMB_TEXT)
                                 .text_color(KAGE_MUTED)
                                 .max_lines(Some(1)),
                             )
-                            .child(label("/").text_size(CRUMB_TEXT).text_color(KAGE_GHOST))
+                            .child(label("/").font_size(CRUMB_TEXT).text_color(KAGE_GHOST))
                             .child(
                                 label(move || {
                                     let _ = titles.get();
@@ -329,7 +329,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                                         None => String::new(),
                                     }
                                 })
-                                .text_size(CRUMB_TEXT)
+                                .font_size(CRUMB_TEXT)
                                 .text_color(KAGE_INK_STRONG)
                                 .max_lines(Some(1)),
                             ),
@@ -373,7 +373,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                     .border_color(KAGE_ACCENT_BD)
                     .corner_radius(12.0)
                     .autofocus()
-                    .on_focus({
+                    .on_focus_within({
                         let text = text.clone();
                         let store = Rc::clone(&store);
                         let commit_open = commit_open.clone();
@@ -434,7 +434,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                         .align_items(Align::Center)
                         .background(KAGE_FILL)
                         .corner_radius(PILL_HEIGHT / 2.0)
-                        .child(label("fork").text_size(PILL_TEXT).text_color(KAGE_MUTED))
+                        .child(label("fork").font_size(PILL_TEXT).text_color(KAGE_MUTED))
                 },
             )
         })
@@ -480,7 +480,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                                 if compacting { "Compacting" } else { "Working" },
                                 crate::clock::duration(elapsed.as_secs() as i64)
                             ))
-                            .text_size(PILL_TEXT)
+                            .font_size(PILL_TEXT)
                             .text_color(KAGE_MUTED),
                         )
                 },
@@ -580,7 +580,7 @@ fn menu_row(action: &'static str, enabled: bool, on_press: impl FnMut() + 'stati
                 })
                 .on_hover(move |inside| hovered.set(inside))
                 .child(icon(name, MENU_ICON, ink))
-                .child(label(text).text_size(MENU_TEXT).text_color(ink)),
+                .child(label(text).font_size(MENU_TEXT).text_color(ink)),
         )
         .activate_on_keys()
         .role(Role::Button)

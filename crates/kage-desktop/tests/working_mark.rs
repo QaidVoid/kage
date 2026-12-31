@@ -27,13 +27,13 @@ fn mount<E: IntoElement>(build: impl FnOnce() -> E) -> (App, VirtualClock) {
         AppConfig {
             viewport: Size::new(640.0, 360.0),
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         clock.clone().into(),
         build,
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     (app, clock)
 }
 

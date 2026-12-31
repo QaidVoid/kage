@@ -119,20 +119,18 @@ const SIDEBAR_WIDTH: f32 = 270.0;
 /// Space occupied by Smudge's split handle.
 const SPLITTER_WIDTH: f32 = 6.0;
 
-/// Retains the pane widths in logical pixels as the window or its sidebar
-/// changes size. The split still writes its ratio while its divider is dragged.
+/// Retains the width of the sidebar in logical pixels as the window changes
+/// size, and that of the workbench as the window or the sidebar does. Each
+/// split still writes its ratio while its divider is dragged.
 fn size_split_panes(state: &AppState) {
     let sidebar = state.sidebar_ratio.clone();
-    let sidebar_visible = state.sidebar_open.clone();
-    let workbench = state.workbench_ratio.clone();
     let sidebar_span = Cell::new(0.0);
-    let workbench_span = Cell::new(0.0);
     RenderEffect::new(move || {
         let width = smudge::core::window::size().width;
         if width <= 0.0 {
             return;
         }
-        let current_sidebar = sidebar.get();
+        let current_sidebar = sidebar.read(|ratio| *ratio);
         let previous_width = sidebar_span.replace(width);
         let sidebar_px = if previous_width == 0.0 {
             SIDEBAR_WIDTH
@@ -144,17 +142,24 @@ fn size_split_panes(state: &AppState) {
         if (next_sidebar - current_sidebar).abs() > f32::EPSILON {
             sidebar.set(next_sidebar);
         }
+    });
 
-        if workbench_overlays() {
+    let sidebar = state.sidebar_ratio.clone();
+    let sidebar_visible = state.sidebar_open.clone();
+    let workbench = state.workbench_ratio.clone();
+    let workbench_span = Cell::new(0.0);
+    RenderEffect::new(move || {
+        let width = smudge::core::window::size().width;
+        if width <= 0.0 || workbench_overlays() {
             return;
         }
         let span = if sidebar_visible.get() {
-            width - sidebar_px - SPLITTER_WIDTH
+            width * (1.0 - sidebar.get()) - SPLITTER_WIDTH
         } else {
             width
         };
         let previous_span = workbench_span.replace(span);
-        let current_workbench = workbench.get();
+        let current_workbench = workbench.read(|ratio| *ratio);
         let workbench_px = if previous_span == 0.0 {
             WORKBENCH_WIDTH
         } else {

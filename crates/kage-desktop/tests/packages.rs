@@ -42,12 +42,12 @@ impl Desktop {
             AppConfig {
                 viewport: Size::new(1100.0, 760.0),
                 scale: 1.0,
-                clear_color: Color::rgb(15, 14, 19),
+                clear_color: Color::rgb(15, 14, 19).into(),
                 repaint: RepaintMode::Damage,
             },
             move || root_view(&mounted).into_any(),
         );
-        app.set_theme(theme_for(true));
+        theme_for(true).install(&mut app);
         let mut desktop = Self {
             app,
             state,
@@ -184,9 +184,20 @@ impl Desktop {
         };
         let button = PointerButton::Primary;
         for event in [
-            InputEvent::PointerMoved { position },
-            InputEvent::PointerDown { position, button },
-            InputEvent::PointerUp { position, button },
+            InputEvent::PointerMoved {
+                pointer: smudge::core::input::Pointer::MOUSE,
+                position,
+            },
+            InputEvent::PointerDown {
+                pointer: smudge::core::input::Pointer::MOUSE,
+                position,
+                button,
+            },
+            InputEvent::PointerUp {
+                pointer: smudge::core::input::Pointer::MOUSE,
+                position,
+                button,
+            },
         ] {
             self.app.handle_event(event);
         }
@@ -512,9 +523,10 @@ fn a_package_command_takes_a_key_by_pressing_it_on_the_keyboard_page() {
     desktop.state.open_settings();
     desktop.settle();
     let position = Point { x: 700.0, y: 500.0 };
-    desktop
-        .app
-        .handle_event(InputEvent::PointerMoved { position });
+    desktop.app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     let delta = Point { x: 0.0, y: 300.0 };
     desktop.app.handle_event(InputEvent::Wheel { delta });
     desktop.settle();

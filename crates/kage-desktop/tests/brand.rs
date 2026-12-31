@@ -160,7 +160,7 @@ fn the_window_gets_the_kage_icon_once_it_decodes() {
         AppConfig {
             viewport: Size::new(200.0, 100.0),
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || {

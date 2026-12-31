@@ -407,10 +407,8 @@ fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
         .corner_radius(5.0)
         .child(
             label(text)
-                .text_size(10.5)
-                .family(smudge::text::FontFamily::from(
-                    smudge::text::GenericFamily::Monospace,
-                ))
+                .font_size(10.5)
+                .font_family(FontFamily::Monospace)
                 .text_color(super::kage_palette::KAGE_FAINT),
         )
 }
@@ -428,8 +426,8 @@ fn badge(text: &'static str) -> Element<Panel> {
         .corner_radius(10.0)
         .child(
             label(text)
-                .text_size(10.5)
-                .weight(FontWeight::MEDIUM)
+                .font_size(10.5)
+                .font_weight(500)
                 .text_color(ColorToken::TEXT_MUTED),
         )
 }
@@ -464,11 +462,11 @@ fn palette_row(
     let reveal = move || is_picked().then_some(Rect::new(0.0, 0.0, 1.0, height));
 
     let mut text = column().grow(1.0);
-    text = text.child(label(entry_row.label()).text_size(13.0));
+    text = text.child(label(entry_row.label()).font_size(13.0));
     if !detail.is_empty() {
         text = text.child(
             label(detail)
-                .text_size(12.0)
+                .font_size(12.0)
                 .text_color(ColorToken::TEXT_MUTED)
                 .max_lines(Some(1)),
         );
@@ -522,12 +520,6 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
 
     let modal_open = open.clone();
     let dialog = move || {
-        // The reference sets its query field in a 15px face, so the
-        // palette's text reads it from the ambient style.
-        provide_text_style(TextStyle {
-            size: 15.0,
-            ..current_text_style()
-        });
         let close = close.clone();
         let app = Rc::clone(&app);
         let query = app.palette_query.clone();
@@ -598,8 +590,8 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                         })
                         .child(
                             label(title)
-                                .text_size(11.0)
-                                .weight(FontWeight::SEMI_BOLD)
+                                .font_size(11.0)
+                                .font_weight(600)
                                 .text_color(super::kage_palette::KAGE_FAINT),
                         )
                         .into_any(),
@@ -624,7 +616,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                 move || palette_rows(&commands, &slashes, &sessions, &query.get()).is_empty(),
                 || {
                     label(EMPTY_TEXT)
-                        .text_size(13.0)
+                        .font_size(13.0)
                         .text_color(super::kage_palette::KAGE_FAINT)
                         .padding(px(24.0))
                 },
@@ -695,7 +687,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                     .child(keycap(key))
                     .child(
                         label(word)
-                            .text_size(11.0)
+                            .font_size(11.0)
                             .text_color(super::kage_palette::KAGE_FAINT),
                     ),
             );
@@ -759,7 +751,10 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                     })
                     .child(footer),
             );
-        card.role(Role::Dialog).trap_focus().autofocus_first()
+        card.font_size(15.0)
+            .role(Role::Dialog)
+            .trap_focus()
+            .autofocus_first()
     };
     panel()
         .absolute()

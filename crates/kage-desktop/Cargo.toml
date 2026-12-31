@@ -26,7 +26,7 @@ path = "src/main.rs"
 required-features = ["native-bin"]
 
 [dependencies]
-smudge = { version = "0.6", features = [
+smudge = { version = "0.8", features = [
     "markdown",
     "syntax-highlighting",
     "image-svg",
@@ -50,8 +50,8 @@ serde = { version = "1", features = ["derive"] }
 web-time = "1"
 # Local wall-clock labels.
 chrono = "0.4"
-icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 
 [features]
@@ -62,7 +62,7 @@ native-bin = []
 [dev-dependencies]
 # Headless PNG snapshots of smudge frames use the same CPU renderer the
 # window uses. Keep its version in step with smudge's.
-smudge-cpu = "0.6"
+smudge-cpu = "0.8"
 
 [build-dependencies]
 # The Windows executable icon embed, gated by `build.rs` to the

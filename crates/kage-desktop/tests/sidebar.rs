@@ -53,13 +53,13 @@ fn shell(sessions: usize, height: f32, dark: bool) -> (App, Rc<AppState>) {
         AppConfig {
             viewport: size,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || root_view(&mounted),
     );
     app.set_window_state(WindowState::default().with_size(size));
-    app.set_theme(theme_for(dark));
+    theme_for(dark).install(&mut app);
     app.frame();
     app.frame();
     (app, state)
@@ -80,6 +80,7 @@ fn the_connection_footer_stays_at_the_bottom_while_sessions_scroll() {
     let before = button_bounds(&app, "Settings");
     let row_before = button_bounds(&app, "Session 10");
     app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position: Point { x: 110.0, y: 320.0 },
     });
     app.handle_event(InputEvent::Wheel {
@@ -114,12 +115,17 @@ fn center(rect: Rect) -> Point {
 
 fn click(app: &mut App, rect: Rect) {
     let position = center(rect);
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     app.handle_event(InputEvent::PointerDown {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
     app.handle_event(InputEvent::PointerUp {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
@@ -187,10 +193,28 @@ fn the_brand_preserves_the_cat_proportions_and_new_session_shows_the_square_pen(
     );
 }
 
+/// The color that fills `row`, whose items paint relative to the places and
+/// offsets open around them.
 fn session_fill(app: &mut App, row: Rect) -> Option<Color> {
-    app.frame().list.items().iter().find_map(|item| match item {
-        DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if *rect == row => Some(*color),
-        _ => None,
+    let mut origins = vec![Point::default()];
+    app.frame().list.items().iter().find_map(|item| {
+        let origin = *origins.last().expect("every pop follows its push");
+        match item {
+            DisplayItem::PushPlace(by) | DisplayItem::PushOffset(by) => origins.push(Point {
+                x: origin.x + by.x,
+                y: origin.y + by.y,
+            }),
+            DisplayItem::PopPlace | DisplayItem::PopOffset => {
+                origins.pop();
+            }
+            DisplayItem::Op(PaintOp::FillRect { rect, brush, .. })
+                if rect.translated(origin) == row =>
+            {
+                return brush.color();
+            }
+            _ => {}
+        }
+        None
     })
 }
 
@@ -219,6 +243,7 @@ fn the_session_list_paints_distinct_normal_hover_and_selected_states() {
             "idle rows show the sidebar background"
         );
         app.handle_event(InputEvent::PointerMoved {
+            pointer: smudge::core::input::Pointer::MOUSE,
             position: center(first),
         });
         assert_eq!(session_fill(&mut app, first), Some(hover));
@@ -226,6 +251,7 @@ fn the_session_list_paints_distinct_normal_hover_and_selected_states() {
         assert_eq!(state.store.borrow().active_id(), Some("s0"));
         assert_eq!(session_fill(&mut app, first), Some(selected_hover));
         app.handle_event(InputEvent::PointerMoved {
+            pointer: smudge::core::input::Pointer::MOUSE,
             position: center(second),
         });
         assert_eq!(session_fill(&mut app, first), Some(selected));
@@ -248,6 +274,7 @@ fn a_long_session_list_mounts_only_the_rows_in_view_and_scrolls_to_the_last() {
     };
     assert!(rows(&app) < 60, "{} rows mounted", rows(&app));
     app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position: Point { x: 110.0, y: 320.0 },
     });
     app.handle_event(InputEvent::Wheel {

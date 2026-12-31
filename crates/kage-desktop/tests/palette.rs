@@ -167,12 +167,12 @@ fn the_palette_mounts_and_narrows_a_query_in_a_headless_frame() {
         AppConfig {
             viewport: Size::new(800.0, 600.0),
             scale: 1.0,
-            clear_color: Color::rgb(15, 14, 19),
+            clear_color: Color::rgb(15, 14, 19).into(),
             repaint: RepaintMode::Damage,
         },
         move || palette(&build_state).into_any(),
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     for _ in 0..3 {
         app.frame();
     }

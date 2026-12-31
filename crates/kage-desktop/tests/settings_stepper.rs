@@ -66,13 +66,13 @@ fn settings_shell() -> (App, Rc<AppState>) {
         AppConfig {
             viewport: size,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || root_view(&mounted),
     );
     app.set_window_state(WindowState::default().with_size(size));
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     state.settings_open.set(true);
     state.settings_section.set(1);
     app.frame();
@@ -127,8 +127,12 @@ fn button_beside(app: &App, label: &str, of: Rect) -> Rect {
 }
 
 fn press_at(app: &mut App, at: Point) {
-    app.handle_event(InputEvent::PointerMoved { position: at });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position: at,
+    });
     app.handle_event(InputEvent::PointerDown {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position: at,
         button: PointerButton::Primary,
     });
@@ -137,6 +141,7 @@ fn press_at(app: &mut App, at: Point) {
 
 fn release_at(app: &mut App, at: Point) {
     app.handle_event(InputEvent::PointerUp {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position: at,
         button: PointerButton::Primary,
     });

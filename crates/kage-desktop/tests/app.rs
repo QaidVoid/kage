@@ -10,7 +10,7 @@ use kage_desktop::ui::bridge::{
 };
 use kage_desktop::ui::theme::{SURFACE_KAGE, theme_for};
 use kage_desktop::ui::{parse_args, run_commands};
-use smudge::core::theme::{ColorToken, Theme};
+use smudge::core::theme::ColorToken;
 use std::time::Duration;
 
 #[test]
@@ -70,17 +70,14 @@ fn a_new_session_queues_an_open_before_any_title_exists() {
 #[test]
 fn both_themes_define_the_kage_and_builtin_tokens() {
     for dark in [true, false] {
-        let theme: Theme = theme_for(dark);
+        let theme = theme_for(dark);
+        let color = |token| theme.color(token).expect("the palette sets the token");
         // The surface is solid; ink and lines keep the design's alpha.
-        assert!(theme.color(ColorToken::SURFACE).is_opaque());
-        assert!(theme.color(ColorToken::TEXT).a > 0);
-        assert!(theme.color(ColorToken::ACCENT).is_opaque());
-        assert!(theme.color(ColorToken::BORDER).a > 0);
-        assert!(theme.colors.contains_key(SURFACE_KAGE));
-        assert_eq!(
-            theme.colors.get(SURFACE_KAGE),
-            Some(&theme.color(ColorToken::SURFACE))
-        );
+        assert!(color(ColorToken::SURFACE).is_opaque());
+        assert!(color(ColorToken::TEXT).a > 0);
+        assert!(color(ColorToken::ACCENT).is_opaque());
+        assert!(color(ColorToken::BORDER).a > 0);
+        assert_eq!(color(ColorToken(SURFACE_KAGE)), color(ColorToken::SURFACE));
     }
 }
 
@@ -179,12 +176,12 @@ fn the_whole_shell_boots_and_runs_frames() {
             AppConfig {
                 viewport: Size::new(1100.0, 760.0),
                 scale: 1.0,
-                clear_color: Color::rgb(15, 14, 19),
+                clear_color: Color::rgb(15, 14, 19).into(),
                 repaint: RepaintMode::Damage,
             },
             move || root_view(&build_state).into_any(),
         );
-        app.set_theme(theme_for(true));
+        theme_for(true).install(&mut app);
         for _ in 0..5 {
             app.frame();
         }
@@ -217,7 +214,7 @@ fn a_pinned_overlay_swallows_presses_only_while_it_shows() {
             AppConfig {
                 viewport: Size::new(200.0, 100.0),
                 scale: 1.0,
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Damage,
             },
             move || {
@@ -244,13 +241,16 @@ fn a_pinned_overlay_swallows_presses_only_while_it_shows() {
         app.frame();
         for event in [
             InputEvent::PointerMoved {
+                pointer: smudge::core::input::Pointer::MOUSE,
                 position: Point { x: 10.0, y: 10.0 },
             },
             InputEvent::PointerDown {
+                pointer: smudge::core::input::Pointer::MOUSE,
                 position: Point { x: 10.0, y: 10.0 },
                 button: PointerButton::Primary,
             },
             InputEvent::PointerUp {
+                pointer: smudge::core::input::Pointer::MOUSE,
                 position: Point { x: 10.0, y: 10.0 },
                 button: PointerButton::Primary,
             },

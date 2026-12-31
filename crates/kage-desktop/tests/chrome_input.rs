@@ -97,13 +97,13 @@ fn shell_of_engine(version: Option<&str>) -> (App, Rc<AppState>) {
         AppConfig {
             viewport: size,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || root_view(&mounted),
     );
     app.set_window_state(WindowState::default().with_size(size));
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     app.frame();
     app.frame();
     (app, state)
@@ -111,12 +111,17 @@ fn shell_of_engine(version: Option<&str>) -> (App, Rc<AppState>) {
 
 fn click_at(app: &mut App, x: f32, y: f32) {
     let position = Point { x, y };
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     app.handle_event(InputEvent::PointerDown {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
     app.handle_event(InputEvent::PointerUp {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
@@ -149,12 +154,16 @@ fn click_right_of(app: &mut App, name: &str, left: f32) {
 }
 
 fn key(app: &mut App, key: Key) {
+    let text = match &key {
+        Key::Character(typed) => Some(typed.clone()),
+        _ => None,
+    };
     app.handle_event(InputEvent::Key(KeyEvent {
         key,
         pressed: true,
         repeat: false,
         modifiers: Modifiers::default(),
-        text: None,
+        text,
     }));
     app.frame();
 }
@@ -516,4 +525,42 @@ fn the_sidebar_fills_the_width_its_divider_gives_it() {
         version.y1 - version.y0 < 20.0,
         "a long version keeps one line in the header: {version:?}"
     );
+}
+
+#[test]
+fn feedback_typed_into_an_approval_is_sent_on_enter() {
+    let (mut app, state) = shell();
+    state.store.borrow_mut().absorb(Frame::Request {
+        id: RequestId::Number(900),
+        method: "session/request_permission".to_owned(),
+        params: json!({"sessionId": "first",
+        "toolCall": {"toolCallId": "ask", "title": "bash", "status": "pending"},
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]}),
+    });
+    state.refresh();
+    app.frame();
+    app.frame();
+    click(&mut app, "Reject with feedback...");
+    for typed in ["n", "o"] {
+        key(&mut app, Key::Character(typed.to_owned()));
+    }
+    key(&mut app, Key::Enter);
+    let answer = state
+        .store
+        .borrow_mut()
+        .take_outgoing()
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Success {
+                id: RequestId::Number(900),
+                result,
+            } => Some(result),
+            _ => None,
+        })
+        .expect("Enter answers the approval");
+    assert_eq!(answer["outcome"]["optionId"], "reject");
+    assert!(answer.to_string().contains("\"no\""), "{answer}");
 }

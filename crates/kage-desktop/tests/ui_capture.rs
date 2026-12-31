@@ -385,13 +385,13 @@ fn shell() -> (App, Rc<AppState>) {
         AppConfig {
             viewport: Size::new(W, H),
             scale: 1.0,
-            clear_color: Color::rgb(15, 14, 19),
+            clear_color: Color::rgb(15, 14, 19).into(),
             repaint: RepaintMode::Full,
         },
         move || root_view(&mounted),
     );
     app.set_window_state(WindowState::default().with_size(Size::new(W, H)));
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     settle(&mut app);
     (app, state)
 }
@@ -426,12 +426,17 @@ fn snap(app: &mut App, name: &str) {
 
 fn click(app: &mut App, at: (f32, f32)) {
     let position = Point { x: at.0, y: at.1 };
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     app.handle_event(InputEvent::PointerDown {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
     app.handle_event(InputEvent::PointerUp {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
@@ -440,7 +445,10 @@ fn click(app: &mut App, at: (f32, f32)) {
 
 fn wheel(app: &mut App, at: (f32, f32), y: f32) {
     let position = Point { x: at.0, y: at.1 };
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     app.handle_event(InputEvent::Wheel {
         delta: Point { x: 0.0, y },
     });
@@ -879,6 +887,7 @@ fn capture_hover_cursors() {
     ];
     for (name, at, expected) in cases {
         app.handle_event(InputEvent::PointerMoved {
+            pointer: smudge::core::input::Pointer::MOUSE,
             position: Point { x: at.0, y: at.1 },
         });
         settle(&mut app);
@@ -926,9 +935,9 @@ fn capture_diffs() {
     settle(&mut app);
     wheel(&mut app, (1100.0, 300.0), 4000.0);
     snap(&mut app, "40-diff");
-    app.set_theme(theme_for(false));
+    theme_for(false).install(&mut app);
     snap(&mut app, "41-diff-light");
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
 
     state.workbench_selected.set(Some("edit-store".to_owned()));
     state.workbench_open.set(true);

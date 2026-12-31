@@ -103,7 +103,7 @@ fn mount(
         AppConfig {
             viewport: Size::new(width, height),
             scale: 1.0,
-            clear_color: Color::rgb(15, 14, 19),
+            clear_color: Color::rgb(15, 14, 19).into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -113,7 +113,7 @@ fn mount(
                 .child(view(&build))
         },
     );
-    app.set_theme(theme_for(true));
+    theme_for(true).install(&mut app);
     settle(&mut app);
     (app, state)
 }
@@ -172,12 +172,17 @@ fn click(app: &mut App, rect: Rect) {
         x: (rect.x0 + rect.x1) / 2.0,
         y: (rect.y0 + rect.y1) / 2.0,
     };
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position,
+    });
     app.handle_event(InputEvent::PointerDown {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });
     app.handle_event(InputEvent::PointerUp {
+        pointer: smudge::core::input::Pointer::MOUSE,
         position,
         button: PointerButton::Primary,
     });

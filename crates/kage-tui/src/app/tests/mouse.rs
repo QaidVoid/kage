@@ -283,6 +283,39 @@ fn a_drag_release_reports_the_copied_characters() {
 }
 
 #[test]
+fn a_drag_that_starts_between_two_messages_copies() {
+    use ratatui::crossterm::event::{MouseButton, MouseEvent};
+
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer.clone(), tx);
+    for text in ["first message", "second message"] {
+        lock(&buffer).push_user(text);
+    }
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    app.render_into(&mut terminal).unwrap();
+    let rows = snapshot_rows(&terminal);
+    let second = rows.iter().position(|r| r.contains("second message"));
+    let second = u16::try_from(second.unwrap()).unwrap();
+    let gap = second - 1;
+    assert!(lock(&buffer).block_at_screen_row(gap).is_none());
+    let left = |kind, row, column| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    app.handle_mouse_event(left(MouseEventKind::Down(MouseButton::Left), gap, 0));
+    app.handle_mouse_event(left(MouseEventKind::Drag(MouseButton::Left), second, 40));
+    app.render_into(&mut terminal).unwrap();
+    app.handle_mouse_event(left(MouseEventKind::Up(MouseButton::Left), second, 40));
+    assert!(app.screen_selection.is_none(), "the selection was taken");
+    let flash = flash_text(&app);
+    assert!(flash.starts_with("copied "), "{flash:?}");
+}
+
+#[test]
 fn a_drag_released_over_the_picker_band_still_copies() {
     use ratatui::crossterm::event::{MouseButton, MouseEvent};
 

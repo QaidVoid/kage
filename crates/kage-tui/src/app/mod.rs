@@ -904,12 +904,12 @@ pub struct App {
     /// reach `Tui` directly; only [`Self::run`] holds it.
     pending_mouse_capture: Option<bool>,
     /// In-progress mouse gesture started by a left-button press. The
-    /// tuple is `(down_row, down_block_idx, dragged)`. `dragged` flips
-    /// to true the first time a drag event arrives; on `Up`, a
+    /// tuple is the block under the press, `None` between two blocks, and
+    /// whether a drag event arrived since; on `Up`, a
     /// non-dragged click on the block's header row toggles its fold,
     /// while a dragged release copies the highlighted selection
     /// straight to the clipboard (same path as `y`).
-    mouse_drag_anchor: Option<(u16, usize, bool)>,
+    mouse_drag_anchor: Option<(Option<usize>, bool)>,
     /// Active screen selection in `(virtual_row, col)` coordinates,
     /// where `virtual_row` is the index of the row across the whole
     /// rendered buffer (independent of scroll position). Painted as

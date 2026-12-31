@@ -462,12 +462,11 @@ impl App {
             .last_virtual_top()
             .saturating_add(usize::from(row - area_y));
         self.screen_selection = Some(((vrow, col), (vrow, col)));
-        if let Some(idx) = buf.block_at_screen_row(row) {
+        let block = buf.block_at_screen_row(row);
+        if let Some(idx) = block {
             buf.focus_in_place(idx);
-            self.mouse_drag_anchor = Some((row, idx, false));
-        } else {
-            self.mouse_drag_anchor = None;
         }
+        self.mouse_drag_anchor = Some((block, false));
     }
 
     /// Mouse drag while left-button is held: extend the selection
@@ -497,7 +496,7 @@ impl App {
             top + usize::from(row.clamp(area_y, last_visible_row) - area_y)
         };
         self.screen_selection = Some((anchor, (vrow, col)));
-        if let Some((_, _, ref mut dragged)) = self.mouse_drag_anchor {
+        if let Some((_, ref mut dragged)) = self.mouse_drag_anchor {
             *dragged = true;
         }
     }
@@ -509,7 +508,7 @@ impl App {
     /// The toggle pins the viewport, so the header stays under the
     /// pointer instead of the bottom-anchored view pushing it up.
     pub(crate) fn mouse_up(&mut self, row: u16) {
-        let Some((_down_row, anchor_idx, dragged)) = self.mouse_drag_anchor.take() else {
+        let Some((block, dragged)) = self.mouse_drag_anchor.take() else {
             return;
         };
         if dragged {
@@ -522,6 +521,9 @@ impl App {
         // Plain click: clear the zero-width selection we anchored on
         // press, then maybe toggle a fold on the header row.
         self.clear_selection();
+        let Some(anchor_idx) = block else {
+            return;
+        };
         let mut buf = lock(&self.buffer);
         if buf.screen_top_of(anchor_idx) == Some(row) {
             if buf.is_following() {

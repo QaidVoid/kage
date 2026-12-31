@@ -511,7 +511,7 @@ impl ApprovalPanel {
     /// Insert pasted text into the open field, if any.
     pub fn paste(&mut self, text: &str) {
         if let Some((_, input)) = self.field.as_mut() {
-            input.insert_text(text);
+            input.insert_text(&kage_client::paste::clean(text));
         }
     }
 
@@ -988,6 +988,17 @@ mod tests {
         assert_eq!(rows[2], "    --workspace");
         assert_eq!(rows[3], "    --all-features");
         assert_eq!(rows[4], "    --no-fail-fast");
+    }
+
+    #[test]
+    fn a_paste_into_the_command_is_cleaned_like_one_into_the_prompt() {
+        let at = Instant::now();
+        let input = json!({"command": "ls"});
+        let mut panel = ApprovalPanel::new("shell", &input, None, at);
+        panel.open_field(Field::Command, "");
+        panel.paste("first\r\u{1b}[31msecond");
+        let (_, field) = panel.field.as_ref().unwrap();
+        assert_eq!(field.text(), "first\nsecond");
     }
 
     #[test]

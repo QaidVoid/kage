@@ -412,7 +412,15 @@ fn project_table(workdir: &Path) -> Option<Fields> {
 /// Remove the tables a project may never set, including its own
 /// `trust`, which could otherwise trust the project from inside.
 pub(crate) fn without_unsafe(fields: &mut Fields) {
-    let sections = ["providers", "acp", "trust", "host", "models", "masked"];
+    let sections = [
+        "providers",
+        "acp",
+        "trust",
+        "host",
+        "models",
+        "sessions",
+        "masked",
+    ];
     fields.retain(|section, _| !sections.contains(&section.as_str()));
     if let Some(Value::Object(plugins)) = fields.get_mut("plugins") {
         plugins.retain(|key, _| key != "registry");
@@ -2875,6 +2883,20 @@ mod tests {
             let cfg = load(&project)?;
             assert_eq!(cfg.plugins.registry, None);
             assert_eq!(cfg.plugins.disabled, ["x"]);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_project_cannot_say_how_sessions_are_kept() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            let project = setup(
+                jail,
+                "sessions = { checkpoints = false, title_instructions = \"x\" }\n",
+            )?;
+            assert!(untrusted_project(&project).is_none(), "nothing to approve");
+            assert!(load(&project)?.sessions.is_default());
             Ok(())
         });
     }

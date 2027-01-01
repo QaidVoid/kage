@@ -47,7 +47,7 @@ pub struct ReplayResult {
     /// the `ToolCallId` as a string; value is milliseconds from the
     /// call's `MessageEntry.ts` to the matching result's `ts`.
     pub tool_durations: HashMap<String, u64>,
-    /// Sum of persisted message usage and [`crate::RejectedUsage`] on the
+    /// Sum of persisted message usage and [`crate::ExtraUsage`] on the
     /// active chain, including usage preceding compactions. Returned as four
     /// scalars instead of a `TokenUsage` to keep this crate's public surface free of
     /// `kage-core` types in result-only positions; the host folds it
@@ -443,7 +443,7 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
                     own_marker_seen = true;
                 }
                 let rejected =
-                    crate::RejectedUsage::from_custom(&c).map_err(|source| SessionError::Io {
+                    crate::ExtraUsage::from_custom(&c).map_err(|source| SessionError::Io {
                         path: path.to_path_buf(),
                         source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
                     })?;
@@ -756,7 +756,7 @@ mod tests {
         let before = replay(&path).unwrap();
         let mut writer = SessionWriter::open(&path).unwrap();
         writer
-            .append(&crate::RejectedUsage { usage }.into_entry(EntryId::new(), Utc::now()))
+            .append(&crate::ExtraUsage { usage }.into_entry(EntryId::new(), Utc::now()))
             .unwrap();
         let after = replay(&path).unwrap();
         assert_eq!(history(&after), history(&before));
@@ -788,7 +788,7 @@ mod tests {
         assert_eq!(card.after, Some(26));
         writer
             .append(
-                &crate::RejectedUsage {
+                &crate::ExtraUsage {
                     usage: TokenUsage {
                         input: 1000,
                         ..usage
@@ -954,8 +954,8 @@ mod tests {
             &path,
             fresh_header(),
             &[
-                crate::RejectedUsage { usage }.into_entry(EntryId::new(), Utc::now()),
-                crate::RejectedUsage { usage }.into_entry(EntryId::new(), Utc::now()),
+                crate::ExtraUsage { usage }.into_entry(EntryId::new(), Utc::now()),
+                crate::ExtraUsage { usage }.into_entry(EntryId::new(), Utc::now()),
             ],
         );
         assert_eq!(
@@ -975,7 +975,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("source.jsonl");
         let rejected = |input| {
-            crate::RejectedUsage {
+            crate::ExtraUsage {
                 usage: TokenUsage {
                     input,
                     output: input * 2,

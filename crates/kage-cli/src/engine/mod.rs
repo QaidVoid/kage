@@ -101,7 +101,7 @@ use mcp::{McpDone, restart_failed};
 use plan_tool::ExitPlanTool;
 use plugin_tools::PluginTools;
 use question_tool::{Answers, QuestionTool, Questions};
-use runner::{Budget, Finished, Inbox, Limits, McpLease, Run, Spend, Steering, Work};
+use runner::{Budget, Charge, Finished, Inbox, Limits, McpLease, Run, Spend, Steering, Work};
 use shell::ShellDone;
 use swarm_tool::{SWARM_TOOL, SwarmTool};
 
@@ -387,6 +387,7 @@ enum Input {
     Title {
         session: SessionId,
         title: String,
+        spent: Option<Charge>,
     },
     /// The judge's verdict on whether a session's finished turn met its
     /// goal.
@@ -394,6 +395,7 @@ enum Input {
         session: SessionId,
         goal: String,
         verdict: crate::goal::Verdict,
+        spent: Option<Charge>,
     },
     SetRegistry(Arc<ProviderRegistry>),
     /// The agents under the main session `root` used the agent budget.
@@ -706,6 +708,9 @@ struct Session {
     /// A generated title that arrived while a run or an idle restart held
     /// the recorder, written when the recorder comes back.
     late_title: Option<String>,
+    /// What requests the engine made for the session used while a run or an
+    /// idle restart held the recorder, settled when the recorder comes back.
+    late_charges: Vec<Charge>,
     plugin_tools: PluginTools,
     agents: Option<AgentSetup>,
     /// Present on sessions an `agent` call started.
@@ -903,19 +908,18 @@ impl Dispatcher {
                     Ok(out) => self.info(session, format!("Exported to {}", out.display())),
                     Err(err) => self.error(session, format!("Could not export the session: {err}")),
                 },
-                Input::Title { session, title } => {
-                    if let Some(s) = self.sessions.get_mut(&session)
-                        && s.title.is_some()
-                    {
-                        s.title_pending = false;
-                        self.record_title(session, title);
-                    }
-                }
+                Input::Title {
+                    session,
+                    title,
+                    spent,
+                } => self.titled(session, title, spent),
                 Input::GoalChecked {
                     session,
                     goal,
                     verdict,
+                    spent,
                 } => {
+                    self.charge(session, spent);
                     self.goal_checked(session, &goal, verdict);
                 }
                 Input::SetRegistry(registry) => self.registry = registry,
@@ -1044,6 +1048,7 @@ impl Dispatcher {
                 goal_met: false,
                 goal_turns: 0,
                 late_title: None,
+                late_charges: Vec::new(),
                 plugin_tools: PluginTools::default(),
                 agents,
                 link,
@@ -1495,6 +1500,25 @@ impl Dispatcher {
             (false, false) => "Plan approved. Plan mode is off.",
         };
         notice(&self.bus, id, NoticeLevel::Info, text.to_owned());
+    }
+
+    /// Adds what a request of the engine used to the totals of session `id`.
+    fn charge(&mut self, id: SessionId, spent: Option<Charge>) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.late_charges.extend(spent);
+            settle_charges(&self.bus, id, session);
+        }
+    }
+
+    /// Takes the title generated for session `id` and what asking for it used.
+    fn titled(&mut self, id: SessionId, title: String, spent: Option<Charge>) {
+        self.charge(id, spent);
+        if let Some(session) = self.sessions.get_mut(&id)
+            && session.title.is_some()
+        {
+            session.title_pending = false;
+            self.record_title(id, title);
+        }
     }
 
     fn record_title(&mut self, id: SessionId, title: String) {
@@ -2349,7 +2373,7 @@ impl Dispatcher {
         let workdir = workdir.to_path_buf();
         let env = env.clone();
         if self.sessions.get(&id).is_some_and(|s| !s.interactive) {
-            let title = kage_plugin::Invocation::session(id).scope(|| {
+            let (title, spent) = kage_plugin::Invocation::session(id).scope(|| {
                 crate::title::generate(
                     &style,
                     resolved.provider.as_ref(),
@@ -2360,6 +2384,9 @@ impl Dispatcher {
                     &env,
                 )
             });
+            let spent =
+                spent.map(|used| Charge::new(resolved.provider.as_ref(), &resolved.model, used));
+            self.charge(id, spent);
             self.record_title(id, title);
             return;
         }
@@ -2367,7 +2394,7 @@ impl Dispatcher {
         let bare_model = resolved.model;
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let title = kage_plugin::Invocation::session(id).scope(|| {
+            let (title, spent) = kage_plugin::Invocation::session(id).scope(|| {
                 crate::title::generate(
                     &style,
                     provider.as_ref(),
@@ -2378,7 +2405,12 @@ impl Dispatcher {
                     &env,
                 )
             });
-            let _ = tx.send(Input::Title { session: id, title });
+            let spent = spent.map(|used| Charge::new(provider.as_ref(), &bare_model, used));
+            let _ = tx.send(Input::Title {
+                session: id,
+                title,
+                spent,
+            });
         });
     }
 
@@ -2396,22 +2428,29 @@ impl Dispatcher {
         let workdir = cx.workdir.clone();
         let env = cx.env.clone();
         thread::spawn(move || {
-            let verdict = kage_plugin::Invocation::session(id).scope(|| match resolved {
-                Ok((provider, bare_model)) => crate::goal::judge(
-                    provider.as_ref(),
-                    &bare_model,
-                    &goal,
-                    &history,
-                    &workdir,
-                    &env,
-                    &CancelFlag::new(),
-                ),
-                Err(e) => crate::goal::Verdict::Unknown(e.to_string()),
-            });
+            let (verdict, spent) = match &resolved {
+                Ok((provider, bare_model)) => {
+                    let (verdict, used) = kage_plugin::Invocation::session(id).scope(|| {
+                        crate::goal::judge(
+                            provider.as_ref(),
+                            bare_model,
+                            &goal,
+                            &history,
+                            &workdir,
+                            &env,
+                            &CancelFlag::new(),
+                        )
+                    });
+                    let charge = |used| Charge::new(provider.as_ref(), bare_model, used);
+                    (verdict, used.map(charge))
+                }
+                Err(e) => (crate::goal::Verdict::Unknown(e.to_string()), None),
+            };
             let _ = tx.send(Input::GoalChecked {
                 session: id,
                 goal,
                 verdict,
+                spent,
             });
         });
     }
@@ -2694,6 +2733,7 @@ fn come_to_rest(
     }
     session.idle = Some(idle);
     record_late_title(bus, id, session);
+    settle_charges(bus, id, session);
     session.state.working = !session.shells.is_empty();
     session.cancel.reset();
     session.sync_state();
@@ -2817,6 +2857,24 @@ fn record_late_title(bus: &Bus, id: SessionId, session: &mut Session) {
     if let Some(recorder) = session.idle.as_mut().and_then(|i| i.recorder.as_mut()) {
         report_write(bus, id, recorder.append(&title_entry(title)));
     }
+}
+
+/// Adds what the engine's own requests used to the totals of `session`, once
+/// its recorder is there to keep them.
+fn settle_charges(bus: &Bus, id: SessionId, session: &mut Session) {
+    let Some(idle) = session.idle.as_mut() else {
+        return;
+    };
+    if session.late_charges.is_empty() {
+        return;
+    }
+    for charge in session.late_charges.drain(..) {
+        let recorder = idle.recorder.as_mut();
+        let settled = charge.settle(&mut session.usage, &session.numbers, recorder);
+        report_write(bus, id, settled);
+    }
+    let usage = session.usage;
+    bus.publish(id, HostEvent::UsageUpdated { usage });
 }
 
 /// Append `messages` to `cx`'s history, each after the one before, and

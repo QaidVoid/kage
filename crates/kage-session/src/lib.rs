@@ -44,8 +44,8 @@ pub use blobs::BlobStore;
 pub use catalog::CATALOG_FILE;
 pub use cost::UsageCost;
 pub use entry::{
-    BranchEntry, Compaction, Custom, EntryId, ExternalAcpSession, FORMAT_VERSION, Header, Label,
-    MessageEntry, ModelChange, RejectedUsage, SessionBackend, SessionEntry, SessionId,
+    BranchEntry, Compaction, Custom, EntryId, ExternalAcpSession, ExtraUsage, FORMAT_VERSION,
+    Header, Label, MessageEntry, ModelChange, SessionBackend, SessionEntry, SessionId,
     SessionTitle, ThinkingLevelChange,
 };
 pub use error::SessionError;

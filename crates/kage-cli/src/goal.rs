@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use kage_core::environment::Environment;
-use kage_core::{CancelFlag, Content, Message, Role};
+use kage_core::{CancelFlag, Content, Message, Role, TokenUsage};
 use kage_provider::{Provider, ProviderEvent, StreamRequest};
 
 /// System instruction for the goal check.
@@ -47,7 +47,8 @@ pub(crate) enum Verdict {
 
 /// Judges whether the work in `history` met `goal`. The request
 /// carries `workdir` and `env` like a normal turn, since the ACP
-/// client launches the model subprocess with them.
+/// client launches the model subprocess with them. What the request used
+/// comes along, when the provider said.
 #[must_use]
 pub(crate) fn judge(
     provider: &dyn Provider,
@@ -57,7 +58,7 @@ pub(crate) fn judge(
     workdir: &std::path::Path,
     env: &Environment,
     cancel: &CancelFlag,
-) -> Verdict {
+) -> (Verdict, Option<TokenUsage>) {
     let mut prompt = format!("Goal:\n{}\n\nWork so far:\n", clip(goal, 800));
     prompt.push_str(&work(history));
     prompt.push_str("\n\nWas the goal met?");
@@ -73,8 +74,8 @@ pub(crate) fn judge(
     req.workdir = Some(workdir.to_path_buf());
     req.env = env.clone();
     match answer(provider, req, cancel) {
-        Ok(text) => verdict(&text),
-        Err(why) => Verdict::Unknown(why),
+        Ok((text, spent)) => (verdict(&text), spent),
+        Err(why) => (Verdict::Unknown(why), None),
     }
 }
 
@@ -82,7 +83,7 @@ fn answer(
     provider: &dyn Provider,
     req: StreamRequest,
     cancel: &CancelFlag,
-) -> Result<String, String> {
+) -> Result<(String, Option<TokenUsage>), String> {
     let stream = provider.stream(req, cancel).map_err(|e| e.to_string())?;
     let mut text = String::new();
     for event in stream {
@@ -91,11 +92,11 @@ fn answer(
         }
         match event.map_err(|e| e.to_string())? {
             ProviderEvent::TextDelta { delta } => text.push_str(&delta),
-            ProviderEvent::MessageEnd { .. } => break,
+            ProviderEvent::MessageEnd { usage, .. } => return Ok((text, Some(usage))),
             _ => {}
         }
     }
-    Ok(text)
+    Ok((text, None))
 }
 
 /// The verdict a judge's reply reads as: its first word, past any
@@ -225,7 +226,7 @@ mod tests {
     #[test]
     fn a_failed_check_gives_no_verdict() {
         let mock = MockProvider::replaying(vec![Err(ProviderError::Auth("boom".into()))]);
-        let verdict = judge(
+        let (verdict, _) = judge(
             &mock,
             "mock:m",
             "ship",
@@ -242,7 +243,7 @@ mod tests {
     #[test]
     fn the_goal_request_carries_the_session_context() {
         let mock = MockProvider::replaying(verdict_script("YES"));
-        let verdict = judge(
+        let (verdict, _) = judge(
             &mock,
             "mock:m",
             "ship",
@@ -301,7 +302,8 @@ mod tests {
                 std::path::Path::new("."),
                 &Environment::inherit(),
                 &CancelFlag::new(),
-            ),
+            )
+            .0,
             Verdict::Met
         );
         let req = mock.last_request().expect("one call");
@@ -345,7 +347,8 @@ mod tests {
                 std::path::Path::new("."),
                 &Environment::inherit(),
                 &CancelFlag::new(),
-            ),
+            )
+            .0,
             Verdict::Met
         );
         let req = mock.last_request().expect("one call");

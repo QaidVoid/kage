@@ -174,8 +174,8 @@ where
                     }
                     let parent = cx.history.last().map(|m| m.id);
                     let result = stream_one_attempt(provider, req, parent, cancel, &mut |event| {
-                        if let LoopEvent::RejectedUsage { usage } = &event {
-                            cx.budget.add_rejected(*usage);
+                        if let LoopEvent::ExtraUsage { usage } = &event {
+                            cx.budget.add_extra(*usage);
                         }
                         emit(event);
                     });

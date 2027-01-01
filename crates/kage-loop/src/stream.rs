@@ -76,7 +76,7 @@ pub(crate) fn collect_turn<F: FnMut(LoopEvent)>(
     for event in stream {
         if cancel.is_cancelled() {
             if let Ok(ProviderEvent::MessageEnd { usage, .. }) = event {
-                emit(LoopEvent::RejectedUsage { usage });
+                emit(LoopEvent::ExtraUsage { usage });
             }
             return Err(TurnFailure::Fatal(LoopError::Cancelled));
         }
@@ -401,7 +401,7 @@ impl Assembler {
             _ => false,
         });
         if self.tool_calls.is_empty() && !visible {
-            emit(LoopEvent::RejectedUsage { usage });
+            emit(LoopEvent::ExtraUsage { usage });
             let message = format!(
                 "model ended its turn with no visible output or tool calls ({stop_reason:?})"
             );

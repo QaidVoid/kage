@@ -471,32 +471,33 @@ impl ExternalAcpPresentation {
     }
 }
 
-const REJECTED_USAGE_KIND: &str = "kage:rejected_usage";
+const EXTRA_USAGE_KIND: &str = "kage:rejected_usage";
 
-/// Usage charged for a rejected provider response, without a completed message.
+/// Usage charged for a request that added no message: a reply kage refused, or
+/// the summary of a compaction.
 ///
 /// Stored as a reserved custom record so readers that do not recognize the
 /// kind can still read the session. Replay includes this usage in cumulative
 /// totals without changing history, context fill, or compaction cards. The
 /// payload is a flat object containing the four token-usage fields.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(from = "RejectedUsageData", into = "RejectedUsageData")]
-pub struct RejectedUsage {
-    /// Provider-reported usage charged for the rejected response.
+#[serde(from = "ExtraUsageData", into = "ExtraUsageData")]
+pub struct ExtraUsage {
+    /// The usage the provider reported for the reply.
     pub usage: TokenUsage,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RejectedUsageData {
+struct ExtraUsageData {
     input: u64,
     output: u64,
     cache_read: u64,
     cache_write: u64,
 }
 
-impl From<RejectedUsageData> for RejectedUsage {
-    fn from(data: RejectedUsageData) -> Self {
+impl From<ExtraUsageData> for ExtraUsage {
+    fn from(data: ExtraUsageData) -> Self {
         Self {
             usage: TokenUsage {
                 input: data.input,
@@ -508,8 +509,8 @@ impl From<RejectedUsageData> for RejectedUsage {
     }
 }
 
-impl From<RejectedUsage> for RejectedUsageData {
-    fn from(record: RejectedUsage) -> Self {
+impl From<ExtraUsage> for ExtraUsageData {
+    fn from(record: ExtraUsage) -> Self {
         Self {
             input: record.usage.input,
             output: record.usage.output,
@@ -519,14 +520,14 @@ impl From<RejectedUsage> for RejectedUsageData {
     }
 }
 
-impl RejectedUsage {
+impl ExtraUsage {
     /// Wrap rejected usage in an appendable accounting-only custom entry.
     #[must_use]
     pub fn into_entry(self, id: EntryId, ts: DateTime<Utc>) -> SessionEntry {
         SessionEntry::Custom(Custom {
             id,
             ts,
-            kind: REJECTED_USAGE_KIND.to_owned(),
+            kind: EXTRA_USAGE_KIND.to_owned(),
             data: serde_json::to_value(self).expect("rejected usage serializes to JSON"),
         })
     }
@@ -536,7 +537,7 @@ impl RejectedUsage {
     /// Malformed or unsupported reserved payloads return an error. Callers
     /// must not discard such errors or infer usage from an invalid payload.
     pub fn from_custom(custom: &Custom) -> Result<Option<Self>, serde_json::Error> {
-        if custom.kind != REJECTED_USAGE_KIND {
+        if custom.kind != EXTRA_USAGE_KIND {
             return Ok(None);
         }
         if !custom.data.is_object() {
@@ -672,7 +673,7 @@ impl TryFrom<UncheckedCustom> for Custom {
     fn try_from(value: UncheckedCustom) -> Result<Self, Self::Error> {
         if matches!(
             value.kind.as_str(),
-            EXTERNAL_ACP_PRESENTATION_KIND | REJECTED_USAGE_KIND | crate::cost::USAGE_COST_KIND
+            EXTERNAL_ACP_PRESENTATION_KIND | EXTRA_USAGE_KIND | crate::cost::USAGE_COST_KIND
         ) && value.data.duplicate_field
         {
             return Err(serde::de::Error::custom(
@@ -686,7 +687,7 @@ impl TryFrom<UncheckedCustom> for Custom {
             data: value.data.value,
         };
         ExternalAcpPresentation::from_custom(&custom)?;
-        RejectedUsage::from_custom(&custom)?;
+        ExtraUsage::from_custom(&custom)?;
         crate::UsageCost::from_custom(&custom)?;
         Ok(custom)
     }
@@ -702,7 +703,7 @@ impl Serialize for Custom {
             data: &'a serde_json::Value,
         }
         ExternalAcpPresentation::from_custom(self).map_err(serde::ser::Error::custom)?;
-        RejectedUsage::from_custom(self).map_err(serde::ser::Error::custom)?;
+        ExtraUsage::from_custom(self).map_err(serde::ser::Error::custom)?;
         crate::UsageCost::from_custom(self).map_err(serde::ser::Error::custom)?;
         CustomRef {
             id: self.id,
@@ -910,7 +911,7 @@ mod tests {
             data: serde_json::Value,
         }
 
-        let record = crate::RejectedUsage {
+        let record = crate::ExtraUsage {
             usage: TokenUsage {
                 input: 11,
                 output: 7,
@@ -927,7 +928,7 @@ mod tests {
         let SessionEntry::Custom(custom) = decoded else {
             panic!("expected a custom record");
         };
-        assert_eq!(RejectedUsage::from_custom(&custom).unwrap(), Some(record));
+        assert_eq!(ExtraUsage::from_custom(&custom).unwrap(), Some(record));
         let legacy: LegacyCustom = serde_json::from_str(&line).unwrap();
         assert_eq!(legacy.id, id);
         assert_eq!(legacy.ts, ts);
@@ -952,7 +953,7 @@ mod tests {
             kind: "plugin:rejected_usage".into(),
             data: serde_json::json!({"input": 1}),
         };
-        assert_eq!(RejectedUsage::from_custom(&custom).unwrap(), None);
+        assert_eq!(ExtraUsage::from_custom(&custom).unwrap(), None);
         assert!(serde_json::to_string(&custom).is_ok());
     }
 
@@ -977,7 +978,7 @@ mod tests {
             };
             let raw = serde_json::json!({"type": "custom", "id": custom.id, "ts": custom.ts, "kind": custom.kind, "data": custom.data});
             assert!(serde_json::from_value::<SessionEntry>(raw).is_err());
-            assert!(RejectedUsage::from_custom(&custom).is_err());
+            assert!(ExtraUsage::from_custom(&custom).is_err());
             assert!(serde_json::to_string(&custom).is_err());
         }
     }

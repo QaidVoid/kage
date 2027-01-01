@@ -5489,7 +5489,7 @@ fn a_loaded_session_reports_saved_costs_without_the_original_provider() {
         vec![text("saved answer")],
         Some(usage(100, 20)),
     );
-    let rejected = kage_session::RejectedUsage {
+    let rejected = kage_session::ExtraUsage {
         usage: usage(50, 10),
     }
     .into_entry(EntryId::new(), chrono::Utc::now());
@@ -12236,7 +12236,7 @@ fn provider_retry_rolls_back_only_provisional_tool_ids() {
         bridge_event(
             &mut bridge,
             h.id,
-            LoopEvent::RejectedUsage {
+            LoopEvent::ExtraUsage {
                 usage: usage(137_000, 300),
             },
         );
@@ -12355,7 +12355,7 @@ fn retry_clears_the_live_flight_before_an_attach_during_backoff() {
     live.observe(&kage_core::protocol::Envelope {
         session: h.id,
         seq: 0,
-        event: LoopEvent::RejectedUsage {
+        event: LoopEvent::ExtraUsage {
             usage: usage(137_000, 300),
         }
         .into(),

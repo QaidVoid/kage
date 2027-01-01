@@ -477,12 +477,13 @@ pub enum LoopEvent {
         #[serde(default)]
         stats: ReplyStats,
     },
-    /// Usage charged for a rejected provider response. Durable.
+    /// Usage charged for a request that added no message: a reply kage
+    /// refused, or the summary of a compaction. Durable.
     ///
     /// Accounting only: this does not complete an assistant message, append
     /// history, update context fill, or finish a pending compaction card.
-    RejectedUsage {
-        /// Token usage reported for the rejected response.
+    ExtraUsage {
+        /// Token usage the provider reported for the reply.
         usage: TokenUsage,
     },
     /// A message was appended to the conversation history: the initial
@@ -653,8 +654,8 @@ mod tests {
     }
 
     #[test]
-    fn rejected_usage_roundtrips_without_message_identity() {
-        let event = LoopEvent::RejectedUsage {
+    fn extra_usage_roundtrips_without_message_identity() {
+        let event = LoopEvent::ExtraUsage {
             usage: TokenUsage {
                 input: 11,
                 output: 7,
@@ -663,7 +664,7 @@ mod tests {
             },
         };
         let value = serde_json::to_value(&event).unwrap();
-        assert_eq!(value["type"], "rejected_usage");
+        assert_eq!(value["type"], "extra_usage");
         assert!(value.get("id").is_none());
         assert_eq!(serde_json::from_value::<LoopEvent>(value).unwrap(), event);
     }

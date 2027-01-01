@@ -38,7 +38,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use kage_core::{CancelFlag, Content, LoopError, LoopEvent, Message, MessageId, Role};
+use kage_core::{CancelFlag, Content, LoopError, LoopEvent, Message, MessageId, Role, TokenUsage};
 use kage_provider::{Provider, ProviderEvent, StreamRequest};
 
 use crate::{AgentContext, CompactionPrep, Hooks, LoopConfig, TokenBudget};
@@ -280,20 +280,7 @@ fn run_compaction<F: FnMut(LoopEvent)>(
     let summary_text = if let Some(text) = prep.summary_override {
         text
     } else {
-        emit(LoopEvent::CompactionStarted {
-            summarized: prep.summarized,
-            kept: prep.kept,
-        });
-        let prompt = std::mem::take(&mut prep.prompt);
-        summarize_with_retry(
-            provider,
-            &prep.model,
-            &prompt,
-            &prep.instruction,
-            cx,
-            cancel,
-        )
-        .map_err(|kind| CompactionFailure::Recoverable(wrap_compaction_error(kind)))?
+        ask_for_summary(cx, provider, cancel, emit, &mut prep)?
     };
     // An empty summary (a provider stream that ended without text, or an
     // override of blanks) must not splice an empty frame over the
@@ -356,6 +343,37 @@ fn run_compaction<F: FnMut(LoopEvent)>(
         estimate,
     });
     Ok(true)
+}
+
+/// Has the model write the summary `prep` plans, and charges what it cost
+/// whether or not that worked.
+fn ask_for_summary<F: FnMut(LoopEvent)>(
+    cx: &mut AgentContext,
+    provider: &dyn Provider,
+    cancel: &CancelFlag,
+    emit: &mut F,
+    prep: &mut CompactionPrep,
+) -> Result<String, CompactionFailure> {
+    emit(LoopEvent::CompactionStarted {
+        summarized: prep.summarized,
+        kept: prep.kept,
+    });
+    let prompt = std::mem::take(&mut prep.prompt);
+    let mut spent = None;
+    let summary = summarize_with_retry(
+        provider,
+        &prep.model,
+        &prompt,
+        &prep.instruction,
+        cx,
+        cancel,
+        &mut spent,
+    );
+    if let Some(usage) = spent {
+        cx.budget.add_extra(usage);
+        emit(LoopEvent::ExtraUsage { usage });
+    }
+    summary.map_err(|kind| CompactionFailure::Recoverable(wrap_compaction_error(kind)))
 }
 
 /// Name the summarizer's failure as a compaction failure so hosts can
@@ -641,11 +659,12 @@ fn summarize_with_retry(
     instruction: &str,
     cx: &AgentContext,
     cancel: &CancelFlag,
+    spent: &mut Option<TokenUsage>,
 ) -> Result<String, LoopError> {
     let mut shrunk: Option<String> = None;
     for attempt in 0..SUMMARIZE_ATTEMPTS {
         let current = shrunk.as_deref().unwrap_or(prompt);
-        match summarize(provider, model, current, instruction, cx, cancel) {
+        match summarize(provider, model, current, instruction, cx, cancel, spent) {
             Ok(text) => return Ok(text),
             Err(err) => {
                 if attempt + 1 == SUMMARIZE_ATTEMPTS {
@@ -741,7 +760,9 @@ fn summary_output_ceiling(
 /// One summarizer model call: the framed transcript as the single user
 /// message, the instruction as the system prompt. The request carries
 /// the context's `workdir` and `env` like a normal turn, since the ACP
-/// client launches the model subprocess with them.
+/// client launches the model subprocess with them. What the call cost goes
+/// to `spent` once the provider reports it, also when the call was
+/// cancelled by then.
 fn summarize(
     provider: &dyn Provider,
     model: &str,
@@ -749,6 +770,7 @@ fn summarize(
     instruction: &str,
     cx: &AgentContext,
     cancel: &CancelFlag,
+    spent: &mut Option<TokenUsage>,
 ) -> Result<String, LoopError> {
     let payload = vec![Arc::new(Message::new(
         Role::User,
@@ -770,6 +792,9 @@ fn summarize(
 
     let mut text = String::new();
     for event in stream {
+        if let Ok(ProviderEvent::MessageEnd { usage, .. }) = &event {
+            *spent = Some(*usage);
+        }
         if cancel.is_cancelled() {
             return Err(LoopError::Cancelled);
         }
@@ -801,7 +826,7 @@ const TRUNCATED_SUMMARY_NOTE: &str =
 mod tests {
     use std::cell::RefCell;
 
-    use kage_core::{Content, Role, TokenUsage};
+    use kage_core::{Content, Role};
     use kage_provider::testing::{MockProvider, user_msg};
     use kage_provider::{ProviderEvent, StopReason};
 
@@ -1032,6 +1057,42 @@ mod tests {
         let ran = maybe_compact(&mut cx, cfg, &provider, &cancel, &mut hooks, &mut |_| {}).unwrap();
         assert!(!ran);
         assert_eq!(cx.history.len(), 10);
+    }
+
+    #[test]
+    fn a_compaction_charges_what_its_summary_cost() {
+        let usage = TokenUsage {
+            input: 9_000,
+            output: 400,
+            cache_read: 30,
+            cache_write: 20,
+        };
+        let provider = MockProvider::replaying(vec![
+            Ok(ProviderEvent::TextDelta {
+                delta: "you discussed X".into(),
+            }),
+            Ok(ProviderEvent::MessageEnd {
+                stop_reason: StopReason::EndTurn,
+                usage,
+            }),
+        ]);
+        let mut cx = loaded_context(150_000, 10);
+        let before = cx.budget;
+
+        let mut events = Vec::new();
+        force_compact(
+            &mut cx,
+            &provider,
+            &CancelFlag::new(),
+            &mut NoopHooks,
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+
+        assert!(events.contains(&LoopEvent::ExtraUsage { usage }));
+        assert_eq!(cx.budget.used_input, before.used_input + 9_000);
+        assert_eq!(cx.budget.used_output, before.used_output + 400);
+        assert_eq!(cx.budget.current_context, 0);
     }
 
     #[test]

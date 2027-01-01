@@ -6,8 +6,8 @@ use std::sync::Arc;
 use chrono::Utc;
 use kage_core::{Content, CostStatus, Message, Role, TokenUsage};
 use kage_session::{
-    BranchEntry, Compaction, Custom, EntryId, FORMAT_VERSION, Header, MessageEntry, ModelChange,
-    RejectedUsage, SessionEntry, SessionId, SessionReader, SessionTree, SessionWriter, UsageCost,
+    BranchEntry, Compaction, Custom, EntryId, ExtraUsage, FORMAT_VERSION, Header, MessageEntry,
+    ModelChange, SessionEntry, SessionId, SessionReader, SessionTree, SessionWriter, UsageCost,
     fork, fork_as, replay, replay_tree,
 };
 use tempfile::tempdir;
@@ -70,7 +70,7 @@ fn annotation(target: &SessionEntry, amount: Option<f64>) -> SessionEntry {
 }
 
 fn rejected(input: u64) -> SessionEntry {
-    RejectedUsage {
+    ExtraUsage {
         usage: usage(input),
     }
     .into_entry(EntryId::new(), Utc::now())

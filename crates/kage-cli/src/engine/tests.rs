@@ -2614,16 +2614,21 @@ fn first_exchange_records_a_title() {
         shell: None,
     });
     prompt(&h.engine, id, "hi", Delivery::Steer);
-    let seen = wait_for(&h.events, |e| {
-        matches!(e.event, Event::Host(HostEvent::TitleChanged { .. }))
+    let titled = |e: &Envelope| matches!(e.event, Event::Host(HostEvent::TitleChanged { .. }));
+    let mut seen = until_runs_end(&h.events, 1);
+    if !seen.iter().any(titled) {
+        seen.extend(wait_for(&h.events, titled));
+    }
+    let title = seen.iter().find_map(|e| match &e.event {
+        Event::Host(HostEvent::TitleChanged { title }) => Some(title.as_str()),
+        _ => None,
     });
-    let Event::Host(HostEvent::TitleChanged { title }) = &seen.last().unwrap().event else {
-        unreachable!()
-    };
-    assert_eq!(title, "hello");
+    assert_eq!(title, Some("hello"));
     h.engine.shutdown();
-    let file = std::fs::read_to_string(&path).unwrap();
-    assert!(file.contains("\"type\":\"title\""), "{file}");
+    let replay = kage_session::replay(&path).unwrap();
+    assert_eq!(replay.title.as_deref(), Some("hello"));
+    let used = (replay.usage_total.input, replay.usage_total.output);
+    assert_eq!(used, (20, 4), "the title request counts too");
 }
 
 /// A session resumed from a recording that carries no title gets one
@@ -6224,7 +6229,7 @@ fn rejected_usage_is_priced_recorded_and_replayed_before_a_valid_response() {
             .iter()
             .filter(|entry| matches!(entry,
                 kage_session::SessionEntry::Custom(custom)
-                    if kage_session::RejectedUsage::from_custom(custom).unwrap().is_some()
+                    if kage_session::ExtraUsage::from_custom(custom).unwrap().is_some()
             ))
             .count(),
         1
@@ -7515,6 +7520,11 @@ fn a_set_goal_reaches_the_agent_and_keeps_the_session_working_until_met() {
     );
     assert!(seen.iter().any(|n| n == "Goal met: ship it"), "{seen:?}");
     assert_eq!(mock.call_count(), 4, "no turn after the goal is met");
+    let total = met.iter().rev().find_map(|e| match &e.event {
+        Event::Host(HostEvent::UsageUpdated { usage }) => Some(usage.total.input),
+        _ => None,
+    });
+    assert_eq!(total, Some(40), "the checks count as well as the turns");
 }
 
 #[test]

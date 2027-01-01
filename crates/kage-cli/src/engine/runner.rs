@@ -312,7 +312,7 @@ impl Run {
         let cache_ttl = self.provider.cache_ttl();
         let mut emit = |event: LoopEvent| {
             let amount = match &event {
-                LoopEvent::MessageEnd { usage, .. } | LoopEvent::RejectedUsage { usage } => {
+                LoopEvent::MessageEnd { usage, .. } | LoopEvent::ExtraUsage { usage } => {
                     attempt_cost(usage, price)
                 }
                 _ => None,
@@ -336,7 +336,7 @@ impl Run {
                 super::report_write(&self.bus, session, recorded);
             }
             let attempt_usage = match &event {
-                LoopEvent::MessageEnd { usage, .. } | LoopEvent::RejectedUsage { usage } => {
+                LoopEvent::MessageEnd { usage, .. } | LoopEvent::ExtraUsage { usage } => {
                     Some(*usage)
                 }
                 _ => None,
@@ -514,6 +514,40 @@ fn notice(bus: &Bus, session: SessionId, text: String) {
     );
 }
 
+/// What a request the engine made for itself used, such as the one that
+/// titles a session.
+pub(super) struct Charge {
+    model: String,
+    usage: TokenUsage,
+    cost: Option<AttemptCost>,
+}
+
+impl Charge {
+    /// The charge for a request that used `usage` on `model` of `provider`.
+    pub(super) fn new(provider: &dyn Provider, model: &str, usage: TokenUsage) -> Self {
+        Self {
+            model: format!("{}/{model}", provider.metadata().id),
+            usage,
+            cost: attempt_cost(&usage, kage_provider::model_cost(provider, model)),
+        }
+    }
+
+    /// Adds the charge to the totals of its session and records it there.
+    pub(super) fn settle(
+        &self,
+        totals: &mut Usage,
+        numbers: &SharedNumbers,
+        recorder: Option<&mut Recorder>,
+    ) -> Result<(), kage_session::SessionError> {
+        add_usage(totals, &self.usage, self.cost);
+        lock(numbers).usage = *totals;
+        let event = LoopEvent::ExtraUsage { usage: self.usage };
+        recorder.map_or(Ok(()), |recorder| {
+            recorder.observe(&event, &self.model, self.cost.map(|cost| cost.amount))
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct AttemptCost {
     amount: f64,
@@ -545,7 +579,7 @@ fn account(usage: &mut Usage, event: &LoopEvent, amount: Option<AttemptCost>) ->
             usage.context_estimated = false;
             add_usage(usage, turn, amount);
         }
-        LoopEvent::RejectedUsage { usage: turn } => add_usage(usage, turn, amount),
+        LoopEvent::ExtraUsage { usage: turn } => add_usage(usage, turn, amount),
         LoopEvent::Compaction { estimate, .. } if *estimate > 0 => {
             usage.context_used = *estimate;
             usage.context_estimated = true;

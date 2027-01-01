@@ -73,7 +73,7 @@ fn invisible_terminal_turns_fail_before_completion_and_report_usage() {
                 emitted
                     .iter()
                     .filter_map(|event| match event {
-                        LoopEvent::RejectedUsage { usage } => Some(*usage),
+                        LoopEvent::ExtraUsage { usage } => Some(*usage),
                         _ => None,
                     })
                     .collect::<Vec<_>>(),
@@ -123,7 +123,7 @@ fn visible_text_and_media_remain_valid_terminal_responses() {
             assert!(
                 !emitted
                     .iter()
-                    .any(|event| matches!(event, LoopEvent::RejectedUsage { .. }))
+                    .any(|event| matches!(event, LoopEvent::ExtraUsage { .. }))
             );
         }
     }
@@ -154,7 +154,7 @@ fn cancellation_at_the_terminal_event_keeps_reported_usage() {
         result,
         Err(TurnFailure::Fatal(LoopError::Cancelled))
     ));
-    assert_eq!(emitted, [LoopEvent::RejectedUsage { usage: USAGE }]);
+    assert_eq!(emitted, [LoopEvent::ExtraUsage { usage: USAGE }]);
 }
 
 #[test]
@@ -181,6 +181,6 @@ fn completed_tool_calls_do_not_need_visible_text() {
     assert!(
         !emitted
             .iter()
-            .any(|event| matches!(event, LoopEvent::RejectedUsage { .. }))
+            .any(|event| matches!(event, LoopEvent::ExtraUsage { .. }))
     );
 }

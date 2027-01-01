@@ -97,7 +97,7 @@ fn reasoning_only_attempt_retries_then_dispatches_only_structured_calls() {
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event, LoopEvent::RejectedUsage { .. }))
+            .filter(|event| matches!(event, LoopEvent::ExtraUsage { .. }))
             .count(),
         1
     );
@@ -177,7 +177,7 @@ fn cancellation_after_rejected_usage_keeps_the_charge_without_retrying() {
         &mut NoopHooks,
         &cancel,
         |event| {
-            if matches!(event, LoopEvent::RejectedUsage { .. }) {
+            if matches!(event, LoopEvent::ExtraUsage { .. }) {
                 cancel.cancel();
             }
             events.push(event);

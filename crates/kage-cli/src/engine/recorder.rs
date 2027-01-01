@@ -8,7 +8,7 @@ use chrono::Utc;
 use kage_core::{LoopEvent, Message, Role, TokenUsage, sync::lock};
 use kage_plugin::{LogLevel, PendingSessionOp, SharedHostLog, session_plugins::SessionPlugins};
 use kage_session::{
-    Compaction, Custom, EntryId, Header, Label, MessageEntry, ModelChange, RejectedUsage,
+    Compaction, Custom, EntryId, ExtraUsage, Header, Label, MessageEntry, ModelChange,
     SessionEntry, SessionError, SessionWriter, UsageCost,
 };
 
@@ -157,7 +157,7 @@ impl Recorder {
         amount: Option<f64>,
     ) -> Result<(), SessionError> {
         match event {
-            LoopEvent::RejectedUsage { usage } => {
+            LoopEvent::ExtraUsage { usage } => {
                 let id = EntryId::new();
                 let ts = Utc::now();
                 let cost = UsageCost {
@@ -171,7 +171,7 @@ impl Recorder {
                     source,
                 })?;
                 self.writer()?
-                    .append_many(&[cost, RejectedUsage { usage: *usage }.into_entry(id, ts)])
+                    .append_many(&[cost, ExtraUsage { usage: *usage }.into_entry(id, ts)])
             }
             LoopEvent::MessageEnd { usage, .. } => {
                 self.turn_usage = Some(PendingUsage {
@@ -478,7 +478,7 @@ mod tests {
                         .unwrap();
                     recorder.observe(&appended(Role::Assistant, "a"), "mock/m", None)
                 } else {
-                    recorder.observe(&LoopEvent::RejectedUsage { usage }, "mock/m", Some(amount))
+                    recorder.observe(&LoopEvent::ExtraUsage { usage }, "mock/m", Some(amount))
                 };
                 assert!(matches!(result, Err(SessionError::Encode { .. })));
                 assert!(!path.exists());
@@ -552,7 +552,7 @@ mod tests {
                 ..TokenUsage::default()
             };
             recorder
-                .observe(&LoopEvent::RejectedUsage { usage }, "mock/m", amount)
+                .observe(&LoopEvent::ExtraUsage { usage }, "mock/m", amount)
                 .unwrap();
             recorder
                 .observe(
@@ -578,7 +578,7 @@ mod tests {
                 let snapshot = UsageCost::from_custom(custom).unwrap().unwrap();
                 let target = match &pair[1] {
                     SessionEntry::Custom(custom) => {
-                        assert!(RejectedUsage::from_custom(custom).unwrap().is_some());
+                        assert!(ExtraUsage::from_custom(custom).unwrap().is_some());
                         custom.id
                     }
                     SessionEntry::Message(message) => message.id,
@@ -617,7 +617,7 @@ mod tests {
             .observe(&appended(Role::User, "q"), "mock/m", None)
             .unwrap();
         recorder
-            .observe(&LoopEvent::RejectedUsage { usage }, "mock/m", None)
+            .observe(&LoopEvent::ExtraUsage { usage }, "mock/m", None)
             .unwrap();
 
         let written = entries(&path);
@@ -626,7 +626,7 @@ mod tests {
             panic!("rejected usage must be an accounting entry");
         };
         assert_eq!(
-            RejectedUsage::from_custom(custom).unwrap().unwrap().usage,
+            ExtraUsage::from_custom(custom).unwrap().unwrap().usage,
             usage
         );
         let replay = kage_session::replay(&path).unwrap();

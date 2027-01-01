@@ -46,7 +46,7 @@ impl TokenBudget {
     /// Fold one turn's [`TokenUsage`] into the running totals and
     /// snapshot the per-turn context fill into [`Self::current_context`].
     pub fn add(&mut self, usage: TokenUsage) {
-        self.add_rejected(usage);
+        self.add_extra(usage);
         self.current_context = usage
             .input
             .saturating_add(usage.output)
@@ -54,9 +54,9 @@ impl TokenBudget {
             .saturating_add(usage.cache_write);
     }
 
-    /// Charge a rejected attempt without changing the accepted-history
+    /// Charge a request that added no message, without changing the
     /// context estimate used to build the next request.
-    pub fn add_rejected(&mut self, usage: TokenUsage) {
+    pub fn add_extra(&mut self, usage: TokenUsage) {
         self.used_input = self.used_input.saturating_add(usage.input);
         self.used_output = self.used_output.saturating_add(usage.output);
         self.used_cache_read = self.used_cache_read.saturating_add(usage.cache_read);
@@ -269,7 +269,7 @@ mod tests {
             used_cache_write: u64::MAX - 1,
             current_context: 57,
         };
-        budget.add_rejected(TokenUsage {
+        budget.add_extra(TokenUsage {
             input: 7,
             output: 3,
             cache_read: 11,

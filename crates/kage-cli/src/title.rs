@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use kage_core::config::SessionsConfig;
 use kage_core::environment::Environment;
-use kage_core::{CancelFlag, Content, Message, Role};
+use kage_core::{CancelFlag, Content, Message, Role, TokenUsage};
 use kage_provider::{Provider, ProviderEvent, StreamRequest};
 
 /// The built-in system instruction for the title call. Deliberately
@@ -86,7 +86,8 @@ pub(crate) fn source_text(history: &[Arc<Message>]) -> String {
 /// first reply only calls tools, is left out of the request. Tries the
 /// model; on any failure returns the heuristic. Never returns an empty
 /// string. The request carries `workdir` and `env` like a normal turn,
-/// since the ACP client launches the model subprocess with them.
+/// since the ACP client launches the model subprocess with them. What the
+/// request used comes along, when the provider said.
 #[must_use]
 pub(crate) fn generate(
     style: &Style,
@@ -96,8 +97,8 @@ pub(crate) fn generate(
     assistant_text: &str,
     workdir: &std::path::Path,
     env: &Environment,
-) -> String {
-    model_title(
+) -> (String, Option<TokenUsage>) {
+    let (title, spent) = model_title(
         style,
         provider,
         model,
@@ -106,9 +107,11 @@ pub(crate) fn generate(
         workdir,
         env,
     )
-    .map(|t| sanitize(&t, style.max_chars))
-    .filter(|t| !t.is_empty())
-    .unwrap_or_else(|| heuristic(user_text, style.max_chars))
+    .unwrap_or_default();
+    let title = Some(sanitize(&title, style.max_chars))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| heuristic(user_text, style.max_chars));
+    (title, spent)
 }
 
 /// Heuristic fallback: the first non-empty line of the user's first
@@ -149,7 +152,7 @@ fn model_title(
     assistant_text: &str,
     workdir: &std::path::Path,
     env: &Environment,
-) -> Option<String> {
+) -> Option<(String, Option<TokenUsage>)> {
     let mut prompt = format!("User asked:\n{}\n\n", clip(user_text, 800));
     if !assistant_text.trim().is_empty() {
         let _ = write!(
@@ -175,12 +178,12 @@ fn model_title(
     for event in stream {
         match event.ok()? {
             ProviderEvent::TextDelta { delta } => text.push_str(&delta),
-            ProviderEvent::MessageEnd { .. } => return Some(text),
+            ProviderEvent::MessageEnd { usage, .. } => return Some((text, Some(usage))),
             _ => {}
         }
     }
     // Stream ended without MessageEnd: use whatever text arrived.
-    Some(text)
+    Some((text, None))
 }
 
 /// Truncate `s` to at most `max` chars on a char boundary so the
@@ -265,7 +268,7 @@ mod tests {
         use kage_provider::ProviderError;
         use kage_provider::testing::MockProvider;
         let provider = MockProvider::replaying(vec![Err(ProviderError::Auth("nope".into()))]);
-        let title = generate(
+        let (title, _) = generate(
             &Style::default(),
             &provider,
             "mock:model",
@@ -283,7 +286,7 @@ mod tests {
         let provider = MockProvider::replaying(vec![Ok(ProviderEvent::TextDelta {
             delta: "[ABC-1] Repair the parser".into(),
         })]);
-        let title = generate(
+        let (title, _) = generate(
             &Style::of(&SessionsConfig {
                 title_instructions: Some("Start with the ticket.".to_owned()),
                 title_max_chars: 15,
@@ -314,7 +317,7 @@ mod tests {
                 usage: TokenUsage::default(),
             }),
         ]);
-        let title = generate(
+        let (title, _) = generate(
             &Style::default(),
             &provider,
             "m",
@@ -347,7 +350,7 @@ mod tests {
                 usage: TokenUsage::default(),
             }),
         ]);
-        let title = generate(
+        let (title, _) = generate(
             &Style::default(),
             &provider,
             "m",

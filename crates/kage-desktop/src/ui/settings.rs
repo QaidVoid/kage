@@ -5247,12 +5247,12 @@ fn rule_row(store: &Rc<StoreCell>, rule: &ToolRuleRow) -> AnyElement {
         height: 0.0,
     });
     for action in super::settings_data::RULE_ACTIONS {
-        let store = Rc::clone(store);
-        let now = rule.clone();
+        let (store, tool) = (Rc::clone(store), rule.tool.clone());
         defaults = defaults.child(action_chip(action, rule.default == action, move || {
-            let mut next = now.clone();
-            action.clone_into(&mut next.default);
-            write_rule(&store, &next);
+            store.borrow_mut().config_set(
+                &["permissions", "tools", &tool, "default"],
+                Some(serde_json::json!(action)),
+            );
         }));
     }
     let mut patterns = row().width(pct(100.0)).wrap(true).gap(Size {
@@ -5281,10 +5281,17 @@ fn rule_row(store: &Rc<StoreCell>, rule: &ToolRuleRow) -> AnyElement {
 /// The allow or deny patterns of `rule`: a chip for each, and one that
 /// opens a field for another.
 fn rule_patterns(store: &Rc<StoreCell>, rule: &ToolRuleRow, deny: bool) -> Element<Panel> {
-    let (title, list) = if deny {
-        ("Deny", &rule.deny)
+    let (title, key, list) = if deny {
+        ("Deny", "deny", &rule.deny)
     } else {
-        ("Allow", &rule.allow)
+        ("Allow", "allow", &rule.allow)
+    };
+    let write: Rc<dyn Fn(String, bool)> = {
+        let (store, tool) = (Rc::clone(store), rule.tool.clone());
+        Rc::new(move |pattern, on| {
+            let path = ["permissions", "tools", &tool, key];
+            store.borrow_mut().config_list(&path, &[pattern], on);
+        })
     };
     let mut chips = row()
         .max_width(pct(100.0))
@@ -5295,26 +5302,21 @@ fn rule_patterns(store: &Rc<StoreCell>, rule: &ToolRuleRow, deny: bool) -> Eleme
         })
         .align_items(Align::Center)
         .child(label(title).font_size(12.0).text_color(KAGE_MUTED));
-    for (index, pattern) in list.iter().enumerate() {
-        let (store, now) = (Rc::clone(store), rule.clone());
+    for pattern in list {
+        let (write, taken) = (Rc::clone(&write), pattern.clone());
         chips = chips.child(pattern_chip(pattern.clone(), deny, move || {
-            let mut next = now.clone();
-            next.patterns(deny).remove(index);
-            write_rule(&store, &next);
+            write(taken.clone(), false);
         }));
     }
     let adding = RwSignal::new(false);
     let text = RwSignal::new(String::new());
     let submit: Rc<dyn Fn()> = Rc::new({
-        let (store, now) = (Rc::clone(store), rule.clone());
         let (adding, text) = (adding.clone(), text.clone());
         move || {
             let pattern = text.get().trim().to_owned();
             adding.set(false);
             if !pattern.is_empty() {
-                let mut next = now.clone();
-                next.patterns(deny).push(pattern);
-                write_rule(&store, &next);
+                write(pattern, true);
             }
         }
     });
@@ -5381,18 +5383,6 @@ fn server_rule_row(store: &Rc<StoreCell>, server: &str, action: &str) -> AnyElem
         .child(action_chips(store, "mcp", server, action))
         .child(remove_rule_button(store, "mcp", server))
         .into_any()
-}
-
-/// Writes `rule` back under permissions.tools.<tool>.
-fn write_rule(store: &Rc<StoreCell>, rule: &ToolRuleRow) {
-    let path = ["permissions", "tools", &rule.tool];
-    let mut entry = saved_entry(store.borrow().config(), &path).unwrap_or_default();
-    put(&mut entry, "default", unless_empty(&rule.default));
-    put(&mut entry, "allow", Some(serde_json::json!(rule.allow)));
-    put(&mut entry, "deny", Some(serde_json::json!(rule.deny)));
-    store
-        .borrow_mut()
-        .config_set(&path, Some(serde_json::Value::Object(entry)));
 }
 
 /// The config option with `id`, when the store has one.
@@ -5593,8 +5583,7 @@ fn plugin_row(
         .cloned()
         .unwrap_or_default();
     let toggle_store = Rc::clone(store);
-    let toggle_snapshot = snapshot.clone();
-    let toggle_name = name.clone();
+    let toggled = [name.clone()];
     let switch_value = RwSignal::new(enabled);
     let expanded = open.get().as_deref() == Some(name.as_str());
     let missing: Vec<String> = plugin
@@ -5695,30 +5684,17 @@ fn plugin_row(
             .align_items(Align::Center);
         let asked = plugin.requests.iter();
         let extra = grants.iter().filter(|have| !plugin.requests.contains(have));
-        for cap in asked.chain(extra).cloned() {
-            let granted = grants.contains(&cap);
-            let write_store = Rc::clone(&toggle_store);
-            let write_name = name.clone();
-            let write_grants = grants.clone();
-            let shown = cap.clone();
-            chips = chips.child(grant_chip(shown, granted, move || {
-                let mut next: Vec<String> = write_grants
-                    .iter()
-                    .filter(|have| **have != cap)
-                    .cloned()
-                    .collect();
-                if !granted {
-                    next.push(cap.clone());
-                }
-                let value = (!next.is_empty()).then(|| serde_json::json!(next));
-                write_store
-                    .borrow_mut()
-                    .config_set(&["plugins", "capabilities", &write_name], value);
+        for cap in asked.chain(extra) {
+            let granted = grants.contains(cap);
+            let (store, name) = (Rc::clone(&toggle_store), name.clone());
+            let entry = [cap.clone()];
+            chips = chips.child(grant_chip(cap.clone(), granted, move || {
+                let path = ["plugins", "capabilities", &name];
+                store.borrow_mut().config_list(&path, &entry, !granted);
             }));
         }
         let several = missing.len() > 1;
         let (all_store, all_name) = (Rc::clone(&toggle_store), name.clone());
-        let all_grants: Vec<String> = grants.iter().chain(&missing).cloned().collect();
         let remove_store = Rc::clone(&toggle_store);
         let remove_name = name.clone();
         let (question, yes) = if plugin.linked {
@@ -5763,12 +5739,10 @@ fn plugin_row(
                     move || several,
                     move || {
                         let (store, name) = (Rc::clone(&all_store), all_name.clone());
-                        let all = all_grants.clone();
+                        let missing = missing.clone();
                         row().child(form_button("Grant all", Press::Plain, move || {
-                            store.borrow_mut().config_set(
-                                &["plugins", "capabilities", &name],
-                                Some(serde_json::json!(all)),
-                            );
+                            let path = ["plugins", "capabilities", &name];
+                            store.borrow_mut().config_list(&path, &missing, true);
                         }))
                     },
                 ))
@@ -5777,21 +5751,9 @@ fn plugin_row(
                 })),
         );
     }
-    // The switch writes the disabled list, and drops the deprecated
-    // allowlist once it is touched, as the egui page did.
     commit(switch_value.clone(), move |on| {
-        let list = super::settings_data::toggled_disabled(
-            &toggle_snapshot.installed_plugins,
-            &toggle_snapshot.plugins.disabled,
-            &toggle_name,
-            on,
-        );
-        let value = (!list.is_empty()).then(|| serde_json::json!(list));
-        let mut data = toggle_store.borrow_mut();
-        data.config_set(&["plugins", "disabled"], value);
-        if !toggle_snapshot.plugins.enabled.is_empty() {
-            data.config_set(&["plugins", "enabled"], None);
-        }
+        let mut store = toggle_store.borrow_mut();
+        store.config_list(&["plugins", "disabled"], &toggled, !on);
     });
     plugin_row
 }

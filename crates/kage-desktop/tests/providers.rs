@@ -100,6 +100,24 @@ fn write_config(path: &[Value], value: Option<Value>) {
     });
 }
 
+/// Puts the strings `entries` on the list at `path` of the test engine's
+/// config, or takes them off it.
+fn write_list(path: &[Value], entries: &Value, on: bool) {
+    let entries = entries.as_array().expect("an array of entries");
+    let keys = path.iter().map(|part| part.as_str().expect("a key"));
+    let pointer: String = keys.flat_map(|key| ["/", key]).collect();
+    let mut list = CONFIG.with(|config| {
+        let now = config.borrow().pointer(&pointer).cloned();
+        now.and_then(|now| now.as_array().cloned())
+            .unwrap_or_default()
+    });
+    list.retain(|entry| !entries.contains(entry));
+    if on {
+        list.extend(entries.iter().cloned());
+    }
+    write_config(path, Some(Value::from(list)));
+}
+
 /// Answers what the engine would: the config snapshot, a directory of
 /// one provider, a refused connection test, a registry, and config writes, which
 /// land in the snapshot. Returns what it was asked to write, test or
@@ -175,10 +193,13 @@ fn answer(store: &mut Store) -> Vec<Value> {
                 }
                 "_kage/config/set" => {
                     let path = params["path"].as_array().cloned().unwrap_or_default();
-                    write_config(
-                        &path,
-                        Some(params["value"].clone()).filter(|v| !v.is_null()),
-                    );
+                    match params["listed"].as_bool() {
+                        Some(on) => write_list(&path, &params["value"], on),
+                        None => write_config(
+                            &path,
+                            Some(params["value"].clone()).filter(|v| !v.is_null()),
+                        ),
+                    }
                     writes.push(params);
                     CONFIG.with(|config| config.borrow().clone())
                 }
@@ -697,10 +718,13 @@ fn closing_the_field_of_a_pattern_keeps_the_rule() {
     type_text(&mut app, "*.key");
     press(&mut app, Key::Enter, Modifiers::default());
     let writes = sync(&mut app, &state);
+    let deny = json!(["permissions", "tools", "grep", "deny"]);
     assert_eq!(
-        written(&writes, &json!(["permissions", "tools", "grep"])),
-        &json!({"default": "ask", "allow": [], "deny": ["*secret*", "*.key"]})
+        writes,
+        [json!({"path": deny, "value": ["*.key"], "listed": true})],
+        "only the new pattern goes out"
     );
+    assert!(find(&app, "*secret*").is_some());
 }
 
 #[test]
@@ -899,7 +923,8 @@ fn a_plugin_that_does_not_load_shows_what_it_asks_for() {
         writes,
         [json!({
             "path": ["plugins", "capabilities", "notes"],
-            "value": ["tools", "net:notes.example"]
+            "value": ["net:notes.example"],
+            "listed": true
         })]
     );
 }

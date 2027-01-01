@@ -1125,6 +1125,30 @@ impl Client {
                 session_id: session_id.map(str::to_owned),
                 path: path.iter().map(|key| (*key).to_owned()).collect(),
                 value,
+                listed: None,
+            }),
+            Pending::ConfigGet,
+        )
+    }
+
+    /// Puts `entries` on the user's own list at `path`, such as
+    /// `["plugins", "disabled"]`, or takes them off it when `on` is false,
+    /// and leaves the rest of the list alone. It is answered like
+    /// [`Self::config_set`].
+    pub fn config_list(
+        &mut self,
+        session_id: Option<&str>,
+        path: &[&str],
+        entries: &[String],
+        on: bool,
+    ) -> u64 {
+        self.request(
+            "_kage/config/set",
+            params(&kage_acp_wire::ConfigSetRequest {
+                session_id: session_id.map(str::to_owned),
+                path: path.iter().map(|key| (*key).to_owned()).collect(),
+                value: Some(serde_json::json!(entries)),
+                listed: Some(on),
             }),
             Pending::ConfigGet,
         )

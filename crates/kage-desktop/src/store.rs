@@ -2665,6 +2665,16 @@ impl Store {
         self.expect(request, "The setting was not saved");
     }
 
+    /// Puts `entries` on the user's own list at `path`, or takes them off
+    /// it when `on` is false. Lists are changed this way and never written
+    /// whole, because [`Store::config`] also holds what a project adds. It
+    /// is answered like [`Store::config_set`].
+    pub fn config_list(&mut self, path: &[&str], entries: &[String], on: bool) {
+        let active = self.active.as_deref();
+        let request = self.client.config_list(active, path, entries, on);
+        self.expect(request, "The setting was not saved");
+    }
+
     /// Writes the user config like [`Store::config_set`], for a form that
     /// says itself what became of it: [`Store::write_outcome`] reports it
     /// under the returned id.

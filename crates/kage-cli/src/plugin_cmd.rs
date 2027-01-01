@@ -462,30 +462,9 @@ impl Ctx {
         Ok(())
     }
 
-    /// Turns plugin `name` on or off in `plugins.disabled`. A config
-    /// still on the deprecated `enabled` allowlist is moved over first,
-    /// keeping every other plugin as it was.
     fn set_loads(&self, name: &str, on: bool) -> Result<bool, String> {
-        package::check_name(name)?;
-        let mut unlisted = Vec::new();
-        let legacy = !self.user.enabled.is_empty();
-        if legacy {
-            let found = package::discover(&self.plugins_dir).map_err(|e| e.to_string())?;
-            for entry in found {
-                if !self.user.enabled.contains(&entry.name) {
-                    unlisted.push(entry.name);
-                }
-            }
-        }
-        self.change_list(&["plugins", "disabled"], |disabled| {
-            disabled.append(&mut unlisted);
-            disabled.retain(|entry| entry != name);
-            if !on {
-                disabled.push(name.to_owned());
-            }
-        })?;
-        if legacy {
-            self.write(&["plugins", "enabled"], None)?;
+        let names = [name.to_owned()];
+        if set_loads(&self.plugins_dir, &self.config_path, &names, on)? {
             eprintln!("kage: moved the deprecated plugins enabled list to disabled");
         }
         println!("{name} {}", if on { "enabled" } else { "disabled" });
@@ -519,16 +498,64 @@ impl Ctx {
             change(&mut names);
             names.sort();
             names.dedup();
-            (!names.is_empty()).then(|| json!(names))
+            Ok((!names.is_empty()).then(|| json!(names)))
         })
         .map_err(|e| e.message)?;
         Ok(names)
     }
+}
 
-    fn write(&self, keys: &[&str], value: Option<&serde_json::Value>) -> Result<(), String> {
-        let keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
-        crate::rpc::config_set::set(&self.config_path, &keys, value).map_err(|e| e.message)
+/// Turns the plugins `names` on or off in the `plugins.disabled` of the
+/// settings at `config_path`. Settings still on the deprecated `enabled`
+/// allowlist are moved over first, keeping every other plugin in
+/// `plugins_dir` as it was. Returns whether they were.
+pub(crate) fn set_loads(
+    plugins_dir: &Path,
+    config_path: &Path,
+    names: &[String],
+    on: bool,
+) -> Result<bool, String> {
+    for name in names {
+        package::check_name(name)?;
     }
+    let found = package::discover(plugins_dir).map_err(|e| e.to_string())?;
+    files::edit(config_path, |settings| {
+        let enabled = names_at(settings, &["plugins", "enabled"]);
+        let mut disabled = names_at(settings, &["plugins", "disabled"]);
+        if !enabled.is_empty() {
+            let unlisted = found.into_iter().map(|package| package.name);
+            disabled.extend(unlisted.filter(|name| !enabled.contains(name)));
+            settings.set(&["plugins", "enabled"], None)?;
+        }
+        disabled.retain(|entry| !names.contains(entry));
+        if !on {
+            disabled.extend_from_slice(names);
+        }
+        set_names(settings, &["plugins", "disabled"], disabled)?;
+        Ok(!enabled.is_empty())
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// The list of names `settings` hold at `keys`, empty without one.
+fn names_at(settings: &files::Edits, keys: &[&str]) -> Vec<String> {
+    settings
+        .current(keys)
+        .and_then(|names| serde_json::from_value(names).ok())
+        .unwrap_or_default()
+}
+
+/// Puts `names` at `keys` of `settings`, sorted, or nothing when there are
+/// none.
+fn set_names(
+    settings: &mut files::Edits,
+    keys: &[&str],
+    mut names: Vec<String>,
+) -> kage_core::Result<()> {
+    names.sort();
+    names.dedup();
+    let value = (!names.is_empty()).then(|| json!(names));
+    settings.set(keys, value.as_ref())
 }
 
 /// Removes package `name` from `plugins_dir`, with what the settings at
@@ -541,15 +568,9 @@ pub(crate) fn remove(plugins_dir: &Path, config_path: &Path, name: &str) -> Resu
     files::edit(config_path, |settings| {
         settings.set(&["plugins", "capabilities", name], None)?;
         let disabled = ["plugins", "disabled"];
-        let mut names: Vec<String> = settings
-            .current(&disabled)
-            .and_then(|names| serde_json::from_value(names).ok())
-            .unwrap_or_default();
+        let mut names = names_at(settings, &disabled);
         names.retain(|entry| entry != name);
-        settings.set(
-            &disabled,
-            (!names.is_empty()).then(|| json!(names)).as_ref(),
-        )
+        set_names(settings, &disabled, names)
     })
     .map_err(|e| format!("{name} is removed, but its grants are still in the settings: {e}"))?;
     Ok(true)

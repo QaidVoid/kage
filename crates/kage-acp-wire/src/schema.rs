@@ -1413,6 +1413,13 @@ pub struct ConfigSetRequest {
     /// entry. A string the snapshot redacted keeps the value on file.
     #[serde(default)]
     pub value: Option<serde_json::Value>,
+    /// Changes single entries of the list at `path` instead of the whole
+    /// list: each string of the array `value` is on the list afterwards, or
+    /// off it when this is false. The snapshot holds what a project adds,
+    /// so a client that wrote the whole list back would make that the
+    /// user's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed: Option<bool>,
 }
 
 /// `_kage/sessions/changed` notification params: the recorded sessions of

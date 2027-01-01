@@ -194,10 +194,6 @@ pub struct ToolRules {
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
 pub struct Plugins {
-    /// Plugins held off.
-    pub disabled: Vec<String>,
-    /// The deprecated allowlist.
-    pub enabled: Vec<String>,
     /// Capability grants by plugin.
     pub capabilities: BTreeMap<String, Vec<String>>,
 }
@@ -620,33 +616,6 @@ pub fn is_http_url(url: &str) -> bool {
         .is_some_and(|rest| {
             !rest.is_empty() && !rest.starts_with('/') && !rest.contains(char::is_whitespace)
         })
-}
-
-/// The disabled list after plugin `name` is switched to `on`.
-///
-/// A plugin the engine reports as not loading joins the list, and one that
-/// loads leaves it, so the switch and the list agree. The deprecated
-/// allowlist is not consulted.
-#[must_use]
-pub fn toggled_disabled(
-    installed: &[InstalledPlugin],
-    disabled: &[String],
-    name: &str,
-    on: bool,
-) -> Vec<String> {
-    let mut list: Vec<String> = installed
-        .iter()
-        .filter(|plugin| !plugin.enabled)
-        .map(|plugin| plugin.name.clone())
-        .chain(disabled.iter().cloned())
-        .filter(|entry| entry != name)
-        .collect();
-    if !on {
-        list.push(name.to_owned());
-    }
-    list.sort();
-    list.dedup();
-    list
 }
 
 #[cfg(test)]

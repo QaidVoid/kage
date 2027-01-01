@@ -12,6 +12,7 @@ use std::path::Path;
 use kage_core::config::{Config, files};
 use kage_core::keymap::Rhs;
 use kage_jsonrpc::RpcError;
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use super::REDACTED;
@@ -40,7 +41,56 @@ pub(crate) fn set(path: &Path, keys: &[String], value: Option<&Value>) -> Result
     {
         return bind(path, lhs, value);
     }
-    update(path, keys, |_| value.cloned())
+    update(path, keys, |_| Ok(value.cloned()))
+}
+
+/// Puts `names` on the list at `keys` of the user whose settings file is at
+/// `path`, or takes them off it when `on` is false. Only the user's own
+/// settings count, so a name a project put on the list cannot be taken off
+/// here. `plugins.disabled` turns the plugins in `plugins_dir` off and on.
+pub(super) fn set_listed(
+    path: &Path,
+    plugins_dir: &Path,
+    keys: &[String],
+    names: Option<&Value>,
+    on: bool,
+) -> Result<(), RpcError> {
+    let invalid = |message: String| RpcError::new(-32602, message);
+    let not_own = |name: &str| {
+        invalid(format!(
+            "{name} is not in your own settings, so the project sets it"
+        ))
+    };
+    let names = names
+        .and_then(|names| Vec::<String>::deserialize(names).ok())
+        .ok_or_else(|| invalid("a list takes an array of strings".to_owned()))?;
+    if keys == ["plugins", "disabled"] {
+        let own = Config::load_raw(path).map_err(|e| invalid(e.to_string()))?;
+        if let Some(name) = names.iter().find(|name| !on && own.plugins.loads(name)) {
+            return Err(not_own(name));
+        }
+        return crate::plugin_cmd::set_loads(plugins_dir, path, &names, !on)
+            .map(|_| ())
+            .map_err(invalid);
+    }
+    update(path, keys, |now| {
+        let mut list = match now {
+            Some(now) => Vec::<String>::deserialize(now)
+                .map_err(|_| invalid(format!("`{}` is no list of names", keys.join("."))))?,
+            None => Vec::new(),
+        };
+        for name in names {
+            match list.iter().position(|entry| *entry == name) {
+                Some(_) if on => {}
+                Some(at) => {
+                    list.remove(at);
+                }
+                None if on => list.push(name),
+                None => return Err(not_own(&name)),
+            }
+        }
+        Ok((!list.is_empty()).then(|| Value::from(list)))
+    })
 }
 
 fn bind(path: &Path, lhs: &str, value: Option<&Value>) -> Result<(), RpcError> {
@@ -59,12 +109,12 @@ fn bind(path: &Path, lhs: &str, value: Option<&Value>) -> Result<(), RpcError> {
     })
 }
 
-/// Like [`set`], with a value made from the one there now. No other
-/// change to the settings can come between the two.
+/// Like [`set`], with a value made from the one there now, unless that
+/// fails. No other change to the settings can come between the two.
 pub(crate) fn update(
     path: &Path,
     keys: &[String],
-    value: impl FnOnce(Option<&Value>) -> Option<Value>,
+    value: impl FnOnce(Option<&Value>) -> Result<Option<Value>, RpcError>,
 ) -> Result<(), RpcError> {
     let invalid = |message: String| RpcError::new(-32602, message);
     let Some(section) = keys.first() else {
@@ -86,8 +136,11 @@ pub(crate) fn update(
     let result = files::edit(path, |settings| {
         let old = settings.current(&keys);
         let value = value(old.as_ref())
-            .map(|value| unredacted(&value, old.as_ref(), &keys.join(".")))
-            .transpose()
+            .and_then(|value| {
+                value
+                    .map(|value| unredacted(&value, old.as_ref(), &keys.join(".")))
+                    .transpose()
+            })
             .map_err(|e| kage_core::Error::ConfigWrite(e.message))?;
         let before = settings.config()?.plugins.capabilities;
         settings.set(&keys, value.as_ref())?;
@@ -283,6 +336,50 @@ mod tests {
         assert_eq!(err.code, -32602);
         assert!(err.message.contains("does not compile"), "{}", err.message);
         assert!(!managed_path(&fresh).exists());
+    }
+
+    #[test]
+    fn one_entry_of_a_list_changes_and_the_rest_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(
+            &path,
+            "plugins.capabilities.web = [\"tools\"]\npermissions.tools.shell.deny = [\"rm *\"]\n",
+        )
+        .unwrap();
+        let list = |at: &str, name: &str, on: bool| {
+            set_listed(&path, dir.path(), &keys(at), Some(&json!([name])), on)
+        };
+        list("plugins.capabilities.web", "mcp", true).unwrap();
+        list("permissions.tools.shell.deny", "dd *", true).unwrap();
+        list("permissions.tools.shell.deny", "rm *", false).unwrap();
+        let config = saved(&path);
+        assert_eq!(config.plugins.capabilities["web"], ["tools", "mcp"]);
+        assert_eq!(config.permissions.tools["shell"].deny, ["dd *"]);
+
+        let theirs = list("plugins.capabilities.web", "context", false).unwrap_err();
+        assert!(theirs.message.contains("the project"), "{}", theirs.message);
+        assert!(list("plugins.capabilities.web", "telepathy", true).is_err());
+        assert_eq!(saved(&path).plugins.capabilities["web"], ["tools", "mcp"]);
+    }
+
+    #[test]
+    fn a_plugin_is_turned_off_and_on_without_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "plugins.disabled = [\"other\"]\n").unwrap();
+        let disabled = |name: &str, on: bool| {
+            let at = keys("plugins.disabled");
+            set_listed(&path, dir.path(), &at, Some(&json!([name])), on)
+        };
+        disabled("web", true).unwrap();
+        assert_eq!(saved(&path).plugins.disabled, ["other", "web"]);
+        disabled("web", false).unwrap();
+        assert_eq!(saved(&path).plugins.disabled, ["other"]);
+        assert!(
+            disabled("web", false).is_err(),
+            "the user's settings do not turn it off"
+        );
     }
 
     #[test]

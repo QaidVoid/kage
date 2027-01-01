@@ -1517,7 +1517,13 @@ impl Agent for CliAcpAgent {
     fn config_set(&self, req: ConfigSetRequest) -> Result<ConfigGetResult, RpcError> {
         let path =
             Config::default_path().ok_or_else(|| RpcError::internal("no user config directory"))?;
-        config_set::set(&path, &req.path, req.value.as_ref())?;
+        match req.listed {
+            Some(on) => {
+                let plugins = crate::plugins_dir().map_err(RpcError::internal)?;
+                config_set::set_listed(&path, &plugins, &req.path, req.value.as_ref(), on)?;
+            }
+            None => config_set::set(&path, &req.path, req.value.as_ref())?,
+        }
         self.host.news.config();
         let path: Vec<&str> = req.path.iter().map(String::as_str).collect();
         if matches!(

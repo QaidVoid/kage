@@ -167,17 +167,6 @@ pub struct ToolRuleRow {
     pub deny: Vec<String>,
 }
 
-impl ToolRuleRow {
-    /// The globs the rule denies or allows.
-    pub fn patterns(&mut self, deny: bool) -> &mut Vec<String> {
-        if deny {
-            &mut self.deny
-        } else {
-            &mut self.allow
-        }
-    }
-}
-
 /// One row of the transcript view.
 ///
 /// Assistant text is a growing Markdown document, so a reply streams as it

@@ -380,12 +380,21 @@ fn close(out: &OutSlot) {
     *kage_core::sync::lock(out) = None;
 }
 
-/// The `id` of `body` when it is a JSON-RPC request, that is, a
-/// message carrying both `method` and a non-null `id`.
-fn request_id(body: &[u8]) -> Option<serde_json::Value> {
-    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    value.get("method")?;
-    value.get("id").filter(|id| !id.is_null()).cloned()
+/// The `id` of `message` when it is a JSON-RPC request, that is, one
+/// carrying both `method` and a non-null `id`.
+fn request_id(message: &serde_json::Value) -> Option<serde_json::Value> {
+    message.get("method")?;
+    message.get("id").filter(|id| !id.is_null()).cloned()
+}
+
+/// The message in `body`, or null when it holds none.
+fn parsed(body: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(body).unwrap_or_default()
+}
+
+/// Whether `message` is the notice that a request was given up.
+fn gives_up(message: &serde_json::Value) -> bool {
+    message["method"] == "notifications/cancelled"
 }
 
 /// A failed POST, whether it leaves the transport unusable, and the
@@ -556,7 +565,7 @@ fn post_and_forward(
         Ok(message) => message,
         // Nobody waits for the reply to a notification, and some servers
         // answer one with plain text.
-        Err(_) if request_id(body).is_none() => return Ok(()),
+        Err(_) if request_id(&parsed(body)).is_none() => return Ok(()),
         Err(err) => {
             return Err(PostFailure::request(format!(
                 "mcp post {url}: the reply is not JSON: {err}"
@@ -589,13 +598,25 @@ impl Write for HttpPoster {
     /// response so the caller does not wait forever. Notifications
     /// and responses are posted inline, which keeps
     /// `notifications/initialized` ordered after the `initialize`
-    /// reply.
+    /// reply. The notice that a request was given up needs no such order
+    /// and is posted on its own thread, so that a server which stopped
+    /// answering does not hold up the user who pressed Stop.
     fn flush(&mut self) -> io::Result<()> {
         if self.buf.is_empty() {
             return Ok(());
         }
         let body = std::mem::take(&mut self.buf);
-        let Some(id) = request_id(&body) else {
+        let message = parsed(&body);
+        if gives_up(&message) {
+            let endpoint = self.endpoint.clone();
+            let (shared, out) = (Arc::clone(&self.shared), Arc::clone(&self.out));
+            std::thread::spawn(move || {
+                let agent = &endpoint.notifications;
+                let _ = post_and_forward(&endpoint, agent, &shared, &out, &body);
+            });
+            return Ok(());
+        }
+        let Some(id) = request_id(&message) else {
             return post_and_forward(
                 &self.endpoint,
                 &self.endpoint.notifications,
@@ -1149,6 +1170,39 @@ mod tests {
             let last = opened.load(Ordering::SeqCst);
             std::thread::sleep(REOPEN_FIRST * 3);
             assert_eq!(opened.load(Ordering::SeqCst), last);
+        }
+
+        #[test]
+        fn a_call_to_a_server_that_stopped_answering_is_cancelled_at_once() {
+            let handler: Handler = Arc::new(|request, stream| {
+                let answer = if request.method == "GET" {
+                    response_bytes("HTTP/1.1 405 Method Not Allowed", None, &[], "")
+                } else if request.body.contains("initialize\"") {
+                    initialize_response()
+                } else if request.body.contains("notifications/initialized") {
+                    response_bytes("HTTP/1.1 202 Accepted", None, &[], "")
+                } else {
+                    std::thread::sleep(Duration::from_secs(20));
+                    return;
+                };
+                let _ = stream.write_all(&answer);
+            });
+            let agent = fake_agent(handler, usize::MAX);
+            let (peer, inbound, _reader) =
+                open_http(agent, TEST_URL, &BTreeMap::new(), None).unwrap();
+            let conn = McpConnection::initialize("srv", peer, inbound, &[], None).unwrap();
+            let cancel = kage_core::CancelFlag::new();
+            let pressed = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                pressed.cancel();
+            });
+            let call = move || {
+                conn.request_cancellable("tools/call", serde_json::json!({}), &cancel)
+                    .map_err(|err| err.to_string())
+            };
+            let answer = within(call).expect("the cancel does not wait for the server");
+            assert!(answer.is_err());
         }
 
         #[test]

@@ -28,7 +28,7 @@ use super::kage_palette::{
     KAGE_INK_STRONG, KAGE_MUTED, KAGE_SUBTLE, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_SOFT,
 };
 use super::pickers::choice_picker;
-use super::workbench::{ChangeEntry, change_entries};
+use super::workbench::{ChangeEntry, add_change, change_entries};
 use crate::package_dialog::{DialogBody, PackageDialog};
 use crate::store::RewindAsk;
 
@@ -153,13 +153,8 @@ where
             continue;
         };
         for mut entry in change_entries(&child) {
-            if let Some(known) = files.iter_mut().find(|known| known.path == entry.path) {
-                known.add += entry.add;
-                known.del += entry.del;
-                continue;
-            }
             entry.by = agent.name.clone();
-            files.push(entry);
+            add_change(&mut files, entry);
         }
     }
     let counts = RewindCounts {

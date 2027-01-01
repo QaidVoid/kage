@@ -131,7 +131,7 @@ fn a_replay_edit_is_extracted_from_its_raw_input() {
     let changes: Vec<ChangeEntry> = change_entries(&items);
     assert_eq!(changes.len(), 1, "the replay's one edited file");
     assert_eq!(changes[0].path, "src/main.rs");
-    assert_eq!(changes[0].call_id, "call-edit");
+    assert_eq!(changes[0].calls, ["call-edit"]);
     assert_eq!((changes[0].add, changes[0].del), (1, 1), "one line swapped");
     assert!(!changes[0].created);
 }
@@ -166,6 +166,16 @@ fn repeated_edits_of_one_path_fold_into_one_row() {
     assert_eq!(changes.len(), 2);
     assert_eq!(changes[0].path, "a.rs");
     assert_eq!((changes[0].add, changes[0].del), (3, 2));
+    assert_eq!(changes[0].calls, ["c1", "c2"], "each has its diff");
+}
+
+#[test]
+fn an_edit_that_failed_is_no_change() {
+    let failed = ToolCallItem {
+        status: ToolCallStatus::Failed,
+        ..raw_edit("c1", "a.rs", "one", "two")
+    };
+    assert!(change_entries(&[TranscriptItem::ToolCall(failed)]).is_empty());
 }
 
 #[test]
@@ -518,6 +528,54 @@ mod pointer {
     fn reply(app: &mut App, state: &AppState, id: RequestId, result: Value) {
         state.apply_event(&Event::Frame(Frame::Success { id, result }));
         settle(app);
+    }
+
+    /// A finished edit of `src/a.rs` that replaces `old` by `new`.
+    fn edit(app: &mut App, state: &AppState, id: &str, old: &str, new: &str) {
+        update(
+            app,
+            state,
+            "parent",
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": id, "title": "edit",
+                "kind": "edit", "status": "completed",
+                "rawInput": {"path": "/work/src/a.rs", "oldText": old, "newText": new},
+            }),
+        );
+    }
+
+    #[test]
+    fn the_changes_tab_shows_every_edit_until_a_restore_puts_it_back() {
+        let (mut app, state) = mount();
+        let prompt = |app: &mut App, text: &str| {
+            let chunk = json!({"sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": text}});
+            update(app, &state, "parent", chunk);
+        };
+        prompt(&mut app, "first turn");
+        edit(&mut app, &state, "one", "a", "b");
+        prompt(&mut app, "second turn");
+        edit(&mut app, &state, "two", "b", "c");
+        edit(&mut app, &state, "three", "c", "d");
+        for title in ["Change 1 of 3", "Change 2 of 3", "Change 3 of 3"] {
+            visible(&app, title);
+        }
+
+        let restore = |app: &mut App, redo: bool| {
+            let mut store = state.store.borrow_mut();
+            store.restore_files(redo, kage_client::wire::ChangedFiles::Ask);
+            let (id, _) = outgoing(&mut store, "_kage/session/restore");
+            drop(store);
+            let wrote = json!({"files": ["src/a.rs"], "changed": []});
+            reply(app, &state, id, wrote);
+        };
+        restore(&mut app, false);
+        visible(&app, "/work/src/a.rs");
+        assert!(node(&app, "Change 1 of 3").is_none(), "one edit is left");
+        restore(&mut app, false);
+        assert!(node(&app, "/work/src/a.rs").is_none(), "nothing is left");
+        restore(&mut app, true);
+        visible(&app, "/work/src/a.rs");
     }
 
     #[test]

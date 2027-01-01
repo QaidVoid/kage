@@ -94,9 +94,41 @@ impl Changes {
         }
     }
 
+    /// The `changes` that several calls made to the file at `path`, each
+    /// under its number.
+    #[must_use]
+    pub fn of_calls(changes: Vec<EditDiff>, path: &str) -> Self {
+        let count = changes.len();
+        let mut hunks = Vec::new();
+        let files = changes
+            .into_iter()
+            .enumerate()
+            .map(|(at, change)| {
+                let first = hunks.len();
+                hunks.extend(change.hunks);
+                let note = change.note.map(|note| format!(". {note}"));
+                File {
+                    path: path.to_owned(),
+                    title: Some(format!(
+                        "Change {} of {count}{}",
+                        at + 1,
+                        note.unwrap_or_default()
+                    )),
+                    hunks: first..hunks.len(),
+                }
+            })
+            .collect();
+        Self {
+            diff: EditDiff::from_hunks(hunks),
+            files,
+        }
+    }
+
     fn name(&self) -> String {
         match self.files.as_slice() {
-            [file] => format!("Changes to {}", file.path),
+            [file, more @ ..] if more.iter().all(|it| it.path == file.path) => {
+                format!("Changes to {}", file.path)
+            }
             files => format!("Changes to {} files", files.len()),
         }
     }

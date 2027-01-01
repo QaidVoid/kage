@@ -76,11 +76,11 @@ pub fn change_path(call: &ToolCallItem) -> String {
         .map_or_else(|| call.title.clone(), str::to_owned)
 }
 
-/// What a file change row reports, collected from one tool call.
+/// What the edits of one file add up to.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChangeEntry {
-    /// The tool call the entry came from, so the pane can fold its diff.
-    pub call_id: String,
+    /// The tool calls that changed the file, the first one at the start.
+    pub calls: Vec<String>,
     /// The file path the change names.
     pub path: String,
     /// Lines only the new text has.
@@ -258,32 +258,45 @@ pub fn select_on_press(current: Option<&str>, id: &str) -> Option<String> {
     Some(id.to_owned())
 }
 
+/// The edit, delete and move calls of `items` that went through.
+pub(crate) fn made_edits(items: &[TranscriptItem]) -> impl Iterator<Item = &ToolCallItem> {
+    tools(items).filter(|call| {
+        call.status == ToolCallStatus::Completed
+            && matches!(
+                call.kind,
+                ToolKind::Edit | ToolKind::Delete | ToolKind::Move
+            )
+    })
+}
+
+/// Adds `entry` to the one of the same file in `entries`, which keeps its
+/// first author, or to their end.
+pub(super) fn add_change(entries: &mut Vec<ChangeEntry>, entry: ChangeEntry) {
+    match entries.iter_mut().find(|known| known.path == entry.path) {
+        Some(known) => {
+            known.add += entry.add;
+            known.del += entry.del;
+            known.calls.extend(entry.calls);
+        }
+        None => entries.push(entry),
+    }
+}
+
 /// The changed files the transcript holds: the edit, delete and move
-/// calls, in transcript order, folded onto their paths.
+/// calls that went through, in transcript order, folded onto their paths.
 ///
 /// An edit call whose only diff evidence is a raw `oldText`/`newText`
 /// pair still counts: the replay fixture carries no `Diff` content, so
 /// its stats come from the input.
 #[must_use]
 pub fn change_entries(items: &[TranscriptItem]) -> Vec<ChangeEntry> {
+    entries_of(made_edits(items))
+}
+
+fn entries_of<'a>(calls: impl Iterator<Item = &'a ToolCallItem>) -> Vec<ChangeEntry> {
     let mut out: Vec<ChangeEntry> = Vec::new();
-    for item in items {
-        let TranscriptItem::ToolCall(call) = item else {
-            continue;
-        };
-        if !matches!(
-            call.kind,
-            ToolKind::Edit | ToolKind::Delete | ToolKind::Move
-        ) {
-            continue;
-        }
+    for call in calls {
         let (add, del) = call_counts(call);
-        let path = change_path(call);
-        if let Some(entry) = out.iter_mut().find(|entry| entry.path == path) {
-            entry.add += add;
-            entry.del += del;
-            continue;
-        }
         let created = call.content.iter().any(
             |content| matches!(content, ToolCallContent::Diff(diff) if diff.old_text.is_none()),
         ) || (call
@@ -296,36 +309,36 @@ pub fn change_entries(items: &[TranscriptItem]) -> Vec<ChangeEntry> {
                 .as_ref()
                 .and_then(|input| input.get("content"))
                 .is_some());
-        out.push(ChangeEntry {
-            call_id: call.tool_call_id.clone(),
-            path,
+        let entry = ChangeEntry {
+            calls: vec![call.tool_call_id.clone()],
+            path: change_path(call),
             add,
             del,
             created,
             by: None,
-        });
+        };
+        add_change(&mut out, entry);
     }
     out
 }
 
 /// The changes of `session` and of the children it announced, in that
-/// order. A path two of them touched keeps its first author and sums the
-/// lines.
+/// order, without those a restore put back. A path two of them touched
+/// keeps its first author and sums the lines.
 #[must_use]
 pub fn session_changes(store: &Store, session: &Session) -> Vec<ChangeEntry> {
-    let mut out = change_entries(&session.items);
+    let standing = |items| {
+        let edits = made_edits(items);
+        entries_of(edits.filter(|call| !store.was_put_back(&call.tool_call_id)))
+    };
+    let mut out = standing(&session.items);
     for (id, agent) in &session.agents {
         let Some(child) = store.state().session(id) else {
             continue;
         };
-        for mut entry in change_entries(&child.items) {
-            if let Some(known) = out.iter_mut().find(|known| known.path == entry.path) {
-                known.add += entry.add;
-                known.del += entry.del;
-                continue;
-            }
+        for mut entry in standing(&child.items) {
             entry.by = agent.name.clone();
-            out.push(entry);
+            add_change(&mut out, entry);
         }
     }
     out
@@ -748,22 +761,27 @@ fn find_call<'a>(store: &'a Store, session: &'a Session, id: &str) -> Option<&'a
         .find_map(|session| tools(&session.items).find(|call| call.tool_call_id == id))
 }
 
-fn diff_content(call: &ToolCallItem, page: &DiffPage) -> AnyElement {
-    match call_change(call) {
-        Some(change) => {
-            let path = change_path(call);
-            change_view(
-                Changes::of_file(change, &path),
-                DIFF_MAX_H,
-                &call.tool_call_id,
-                page,
-            )
+/// The diffs of every call that changed the file of `entry`, in order.
+fn diff_content(
+    entry: &ChangeEntry,
+    store: &Store,
+    session: &Session,
+    page: &DiffPage,
+) -> AnyElement {
+    let calls = entry.calls.iter();
+    let calls = calls.filter_map(|id| find_call(store, session, id));
+    let mut changes: Vec<_> = calls.filter_map(call_change).collect();
+    let changes = match changes.len() {
+        0 => {
+            return label("No diff text reported.")
+                .padding(px(14.0))
+                .text_color(KAGE_FAINT)
+                .into_any();
         }
-        None => label("No diff text reported.")
-            .padding(px(14.0))
-            .text_color(KAGE_FAINT)
-            .into_any(),
-    }
+        1 => Changes::of_file(changes.remove(0), &entry.path),
+        _ => Changes::of_calls(changes, &entry.path),
+    };
+    change_view(changes, DIFF_MAX_H, &entry.calls[0], page)
 }
 
 fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> AnyElement {
@@ -782,12 +800,12 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
     let picked = state.selected.get();
     let chosen = entries
         .iter()
-        .find(|entry| Some(&entry.call_id) == picked.as_ref())
+        .find(|entry| picked.as_ref().is_some_and(|id| entry.calls.contains(id)))
         .unwrap_or(&entries[0]);
     for entry in &entries {
-        let on = entry.call_id == chosen.call_id;
+        let on = entry.path == chosen.path;
         let selected = state.selected.clone();
-        let id = entry.call_id.clone();
+        let id = entry.calls[0].clone();
         let mut band = row()
             .height(px(34.0))
             .gap(Size::new(8.0, 0.0))
@@ -832,10 +850,8 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
             },
         ));
     list = list.child(spacer().height(px(8.0))).child(bar);
-    if let Some(call) = find_call(store, session, &chosen.call_id) {
-        list = list.child(diff_content(call, &state.diff_page));
-    }
-    list.into_any()
+    list.child(diff_content(chosen, store, session, &state.diff_page))
+        .into_any()
 }
 
 fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> AnyElement {

@@ -29,6 +29,7 @@ use crate::gate::{self, Report};
 use crate::modes::{PLAN_MODE, active_mode, next_mode_value};
 use crate::package_dialog::PackageDialog;
 use crate::prefs::{HostPrefs, Prefs, PrefsChange};
+use crate::put_back::PutBack;
 use crate::shortcuts::Shortcuts;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -503,6 +504,8 @@ pub struct Store {
     closing: HashMap<u64, String>,
     /// The sessions being deleted, by request id.
     deleting: HashMap<u64, String>,
+    /// The edits whose files a restore put back.
+    put_back: PutBack,
     /// What package commands inserted, for the composer to take.
     inserted: String,
     /// Messages for the user the shell has not shown yet.
@@ -598,6 +601,7 @@ impl Store {
             rewind_rev: 0,
             closing: HashMap::new(),
             deleting: HashMap::new(),
+            put_back: PutBack::default(),
             inserted: String::new(),
             notes: Vec::new(),
             kept_notes: Vec::new(),
@@ -1214,6 +1218,12 @@ impl Store {
         true
     }
 
+    /// Whether a restore put back what the edit call `id` changed.
+    #[must_use]
+    pub fn was_put_back(&self, id: &str) -> bool {
+        self.put_back.has(id)
+    }
+
     /// Says what a restore wrote, or which files keep it from writing.
     fn settle_restore(
         &mut self,
@@ -1557,12 +1567,18 @@ impl Store {
                 }
                 Change::Dialog => self.sort_dialogs(),
                 Change::Restored {
+                    session_id,
                     redo,
                     asked,
                     files,
                     changed,
-                    ..
-                } => self.settle_restore(*redo, *asked, files, changed),
+                } => {
+                    let state = self.client.state();
+                    if let Some(session) = state.session(session_id).filter(|_| !files.is_empty()) {
+                        self.put_back.note(state, session, *redo, files);
+                    }
+                    self.settle_restore(*redo, *asked, files, changed);
+                }
                 Change::Folders { request, result } => {
                     self.folders.insert(*request, Some(Ok(result.clone())));
                 }

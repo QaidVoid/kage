@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::store::Modes;
 use kage_client::wire::{ModelProvider, SessionConfigOption, SessionConfigSelectOption};
 use kage_core::permissions::PermissionMode;
 use smudge::core::element::Value;
@@ -102,66 +103,44 @@ pub fn attachment_rows() -> Vec<AttachmentRow> {
     ]
 }
 
-/// The rows the plus popover draws under the MODES header.
-///
-/// `goal_set` names whether a goal is set, `plan_on` and `swarm_on` the two
-/// toggles. `swarm_known` is false when the agent sent no swarm option: the
-/// row still shows, with no key cap and a description that says why.
+/// The rows the plus popover draws under the MODES header, one for each
+/// mode of `modes`.
 #[must_use]
-pub fn plus_mode_rows(
-    goal_set: bool,
-    plan_on: bool,
-    swarm_on: bool,
-    swarm_known: bool,
-) -> Vec<AttachmentRow> {
+pub fn plus_mode_rows(modes: Modes) -> Vec<AttachmentRow> {
     let onoff = |on: bool| if on { "on" } else { "off" };
-    vec![
-        AttachmentRow {
-            icon: "target",
-            label: "Goal",
-            description: "Set a goal to keep pursuing",
-            keycap: if goal_set { "set" } else { "none" },
+    let goal = modes.goal.map(|set| AttachmentRow {
+        icon: "target",
+        label: "Goal",
+        description: "Set a goal to keep pursuing",
+        keycap: if set { "set" } else { "none" },
+    });
+    let plan = modes.plan.map(|on| AttachmentRow {
+        icon: "pen-line",
+        label: "Plan",
+        description: if on {
+            "Turn plan mode off"
+        } else {
+            "Turn plan mode on"
         },
-        AttachmentRow {
-            icon: "pen-line",
-            label: "Plan",
-            description: if plan_on {
-                "Turn plan mode off"
-            } else {
-                "Turn plan mode on"
-            },
-            keycap: onoff(plan_on),
+        keycap: onoff(on),
+    });
+    let swarm = modes.swarm.map(|on| AttachmentRow {
+        icon: "waypoints",
+        label: "Swarm",
+        description: if on {
+            "Turn swarm mode off"
+        } else {
+            "Turn swarm mode on"
         },
-        AttachmentRow {
-            icon: "waypoints",
-            label: "Swarm",
-            description: if swarm_known {
-                if swarm_on {
-                    "Turn swarm mode off"
-                } else {
-                    "Turn swarm mode on"
-                }
-            } else {
-                "The agent sent no swarm option"
-            },
-            keycap: if swarm_known { onoff(swarm_on) } else { "" },
-        },
-    ]
+        keycap: onoff(on),
+    });
+    [goal, plan, swarm].into_iter().flatten().collect()
 }
 
 /// The labels of the plus menu's attach rows, in the order they draw.
 #[must_use]
 pub fn attachment_labels() -> Vec<&'static str> {
     attachment_rows().iter().map(|row| row.label).collect()
-}
-
-/// The labels of the plus menu's mode rows, in the order they draw.
-#[must_use]
-pub fn plus_mode_labels() -> Vec<&'static str> {
-    plus_mode_rows(false, false, false, false)
-        .iter()
-        .map(|row| row.label)
-        .collect()
 }
 
 /// Steps a highlighted row by `delta`, clamped at both ends.
@@ -741,13 +720,7 @@ fn policy_dots(mode: &str) -> Element<Panel> {
 /// the prompt when none is there.
 pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElement {
     let store = Rc::clone(&state.store);
-    let has_swarm = store.borrow().composer_option("swarm").is_some();
-    let plan_on = store.borrow().plan_on();
-    let swarm_on = store.borrow().swarm_on();
-    let goal_set = store
-        .borrow()
-        .composer_option("goal")
-        .is_some_and(|option| !option.current_value.trim().is_empty());
+    let modes = store.borrow().modes();
 
     let mut list = column()
         .gap(Size {
@@ -802,35 +775,28 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             });
         list = list.child(item_row);
     }
-    list = list.child(section_label("MODES"));
-
-    for item in plus_mode_rows(goal_set, plan_on, swarm_on, has_swarm) {
+    let mode_rows = plus_mode_rows(modes);
+    if !mode_rows.is_empty() {
+        list = list.child(section_label("MODES"));
+    }
+    for item in mode_rows {
         let store = Rc::clone(&store);
         let close = close.clone();
         let goal_open = state.goal_dialog_open.clone();
         let swarm_open = state.swarm_dialog_open.clone();
         let label = item.label;
-        let on = match label {
-            "Plan" => plan_on,
-            "Swarm" => swarm_on,
-            _ => false,
+        let tail = match item.keycap {
+            "on" => onoff_chip(true).into_any(),
+            "off" => onoff_chip(false).into_any(),
+            other => keycap(other).into_any(),
         };
-        let tail = if item.keycap.is_empty() {
-            row().into_any()
-        } else if item.keycap == "on" || item.keycap == "off" {
-            onoff_chip(on).into_any()
-        } else {
-            keycap(item.keycap).into_any()
-        };
-        let inert = label == "Swarm" && !has_swarm;
-        let mut mode_row = panel()
+        let mode_row = panel()
             .width(pct(100.0))
             .height(px(PLUS_ROW_H))
             .padding(px(0.0))
             .role(Role::Button)
             .accessible_label(label)
             .activate_on_keys()
-            .disabled(inert)
             .corner_radius(ROW_RADIUS)
             .child(list_row(
                 item.icon,
@@ -841,12 +807,12 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 RowMetrics {
                     height: PLUS_ROW_H,
                     pad_x: 7.0,
-                    name_tint: inert.then_some(KAGE_FAINT),
+                    name_tint: None,
                 },
                 tail,
-            ));
-        if !inert {
-            mode_row = mode_row.cursor(Cursor::Pointer).on_press(move || {
+            ))
+            .cursor(Cursor::Pointer)
+            .on_press(move || {
                 match label {
                     "Goal" => goal_open.set(true),
                     "Plan" => {
@@ -872,7 +838,6 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 }
                 close.set(false);
             });
-        }
         list = list.child(mode_row);
     }
 

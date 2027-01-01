@@ -101,6 +101,18 @@ const RELOAD_TRIES: u8 = 2;
 /// The name of a session with neither a title nor a prompt to name it by.
 const UNTITLED: &str = "untitled session";
 
+/// The modes of a session besides its permissions, and whether each is on.
+/// `None` for one the session does not have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modes {
+    /// Whether a goal is set.
+    pub goal: Option<bool>,
+    /// Whether plan mode is on.
+    pub plan: Option<bool>,
+    /// Whether swarm mode is on.
+    pub swarm: Option<bool>,
+}
+
 /// What the user hears once a project is trusted.
 const TRUSTED: &str = "Project trusted. New sessions here use all its settings.";
 
@@ -3988,7 +4000,25 @@ impl Store {
     pub fn plan_on(&self) -> bool {
         match self.active_session() {
             Some(session) => active_mode(session).is_some_and(|mode| mode == PLAN_MODE),
-            None => self.held.plan,
+            None => self.held.plan && self.composer_agent().is_none(),
+        }
+    }
+
+    /// The modes what the composer sends to has, for the menus that offer
+    /// them. An external agent has those it offers options for.
+    #[must_use]
+    pub fn modes(&self) -> Modes {
+        let own = self.composer_agent().is_none();
+        let has = |id: &str, value: &str| {
+            own || self.composer_option(id).is_some_and(|option| {
+                option.options.is_empty()
+                    || option.options.iter().any(|choice| choice.value == value)
+            })
+        };
+        Modes {
+            goal: has("goal", "").then(|| self.goal().is_some()),
+            plan: has("mode", PLAN_MODE).then(|| self.plan_on()),
+            swarm: has("swarm", "on").then(|| self.swarm_on()),
         }
     }
 

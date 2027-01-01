@@ -281,10 +281,11 @@ instead of the kage engine, and the session keeps its conversation
 between turns. See
 [external sessions](/editors/acp-client#external-sessions). The toolbar
 shows the agent's name, and the model, thinking level and mode menus list
-what the agent itself offers. Prompts, cancelling and permission answers
+what the agent itself offers. Goals, plan mode and swarm mode, with their
+slash commands, are there only for an agent that has them. Prompts, cancelling and permission answers
 work as usual. The agent keeps its own history and files, so its sessions
 cannot be forked, renamed, compacted, exported or rewound here, and the
-Files tab and swarms are not available. Pressing Ctrl+Enter sends a plain
+Files tab is not available. Pressing Ctrl+Enter sends a plain
 prompt, as external agents cannot be steered.
 
 ## where preferences live

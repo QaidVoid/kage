@@ -8,12 +8,13 @@ use kage_client::wire::{
     ModelEntry, ModelProvider, SessionConfigKind, SessionConfigOption, SessionConfigSelectOption,
 };
 use kage_core::permissions::PermissionMode;
+use kage_desktop::store::Modes;
 use kage_desktop::ui::detail::fold_icon_name;
 use kage_desktop::ui::pickers::{
     CACHE_NOTE, PICKER_MODE, PICKER_MODEL, PICKER_PLUS, POLICY_NOTE, attachment_labels,
     attachment_rows, level_label, mode_pill_label, mode_rows, mode_value_at, model_pill_label,
-    model_rows, model_short_id, picker_query, plus_mode_labels, plus_mode_rows, policy_grid,
-    provider_tile, star_label, step_highlight, toggle_label, toggle_picker,
+    model_rows, model_short_id, picker_query, plus_mode_rows, policy_grid, provider_tile,
+    star_label, step_highlight, toggle_label, toggle_picker,
 };
 
 /// One select option with `value` and `name`, no description.
@@ -172,25 +173,34 @@ fn plus_attach_rows_have_the_new_labels_and_keycaps() {
 }
 
 #[test]
-fn plus_mode_rows_have_the_new_labels_and_descriptions() {
-    assert_eq!(plus_mode_labels(), ["Goal", "Plan", "Swarm"]);
-    let rows = plus_mode_rows(false, false, false, false);
-    assert_eq!(rows[0].icon, "target");
-    assert_eq!(rows[0].description, "Set a goal to keep pursuing");
-    assert_eq!(rows[0].keycap, "none");
-    assert_eq!(rows[1].icon, "pen-line");
-    assert_eq!(rows[1].description, "Turn plan mode on");
-    assert_eq!(rows[1].keycap, "off");
-    assert_eq!(rows[2].icon, "waypoints");
-    assert_eq!(rows[2].description, "The agent sent no swarm option");
-    assert_eq!(rows[2].keycap, "");
-
-    let on = plus_mode_rows(true, true, true, true);
-    assert_eq!(on[0].keycap, "set");
-    assert_eq!(on[1].description, "Turn plan mode off");
-    assert_eq!(on[1].keycap, "on");
-    assert_eq!(on[2].description, "Turn swarm mode off");
-    assert_eq!(on[2].keycap, "on");
+fn plus_mode_rows_say_what_pressing_them_does() {
+    let modes = |on| Modes {
+        goal: Some(on),
+        plan: Some(on),
+        swarm: Some(on),
+    };
+    let words = |modes| -> Vec<_> {
+        let rows = plus_mode_rows(modes).into_iter();
+        rows.map(|row| (row.label, row.description, row.keycap))
+            .collect()
+    };
+    let goal = "Set a goal to keep pursuing";
+    assert_eq!(
+        words(modes(false)),
+        [
+            ("Goal", goal, "none"),
+            ("Plan", "Turn plan mode on", "off"),
+            ("Swarm", "Turn swarm mode on", "off"),
+        ]
+    );
+    assert_eq!(
+        words(modes(true)),
+        [
+            ("Goal", goal, "set"),
+            ("Plan", "Turn plan mode off", "on"),
+            ("Swarm", "Turn swarm mode off", "on"),
+        ]
+    );
 }
 
 #[test]

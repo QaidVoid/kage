@@ -3,7 +3,7 @@
 //! None of these need a window or a reactive runtime.
 
 use kage_desktop::shortcuts::Shortcuts;
-use kage_desktop::store::Store;
+use kage_desktop::store::{Modes, Store};
 use kage_desktop::ui::bridge::{AppState, PaletteAction, palette_commands};
 use kage_desktop::ui::composer::{CommandOrigin, SlashCommand};
 use kage_desktop::ui::palette::palette;
@@ -15,9 +15,16 @@ use kage_desktop::ui::theme::theme_for;
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::prelude::{Color, IntoElement, Set, Size, TextSystem};
 
+/// The modes of a session kage runs itself, none of them on.
+const KAGE: Modes = Modes {
+    goal: Some(false),
+    plan: Some(false),
+    swarm: Some(false),
+};
+
 #[test]
 fn the_command_list_keeps_the_reference_order() {
-    let rows = palette_commands(true, false, false);
+    let rows = palette_commands(true, KAGE);
     let labels: Vec<&str> = rows.iter().map(|row| row.label).collect();
     assert_eq!(
         labels,
@@ -38,7 +45,7 @@ fn the_command_list_keeps_the_reference_order() {
 
 #[test]
 fn session_commands_disappear_without_a_session() {
-    let rows = palette_commands(false, false, false);
+    let rows = palette_commands(false, KAGE);
     let labels: Vec<&str> = rows.iter().map(|row| row.label).collect();
     assert_eq!(
         labels,
@@ -50,7 +57,14 @@ fn session_commands_disappear_without_a_session() {
             "Change theme",
         ]
     );
-    let rows = palette_commands(true, true, true);
+    let rows = palette_commands(
+        true,
+        Modes {
+            plan: Some(true),
+            swarm: Some(true),
+            ..KAGE
+        },
+    );
     let labels: Vec<&str> = rows.iter().map(|row| row.label).collect();
     assert!(labels.contains(&"Turn swarm mode off"));
     assert!(labels.contains(&"Turn plan mode off"));
@@ -58,7 +72,7 @@ fn session_commands_disappear_without_a_session() {
 
 #[test]
 fn a_query_narrows_commands_and_sessions_case_insensitively() {
-    let commands = palette_commands(true, false, false);
+    let commands = palette_commands(true, KAGE);
     let sessions = vec![
         (
             "s1".to_owned(),
@@ -119,7 +133,7 @@ fn session_rows_follow_the_display_title() {
         ),
         ("s2".to_owned(), "untitled session".to_owned(), "Recorded"),
     ];
-    let rows = palette_rows(&palette_commands(false, false, false), &[], &sessions, "");
+    let rows = palette_rows(&palette_commands(false, KAGE), &[], &sessions, "");
     assert_eq!(rows[5].label(), "Fix the null dereference");
     assert_eq!(rows[6].label(), "untitled session");
     let keys = Shortcuts::default();
@@ -145,7 +159,7 @@ fn the_footer_and_search_hint_name_every_key() {
 
 #[test]
 fn every_reference_action_has_a_row() {
-    let rows = palette_commands(true, false, false);
+    let rows = palette_commands(true, KAGE);
     let actions: Vec<PaletteAction> = rows.iter().map(|row| row.action).collect();
     assert_eq!(
         actions,
@@ -188,7 +202,7 @@ fn the_palette_mounts_and_narrows_a_query_in_a_headless_frame() {
 
 #[test]
 fn agent_commands_join_before_sessions_and_rows_carry_their_kind() {
-    let commands = palette_commands(false, false, false);
+    let commands = palette_commands(false, KAGE);
     let agents = vec![SlashCommand {
         name: "compact".to_owned(),
         arguments: "",

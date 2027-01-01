@@ -154,6 +154,19 @@ pub const SUGGESTIONS: [(&str, Option<(&str, &str)>); 4] = [
     ("Delegate a docs check to subagents", None),
 ];
 
+/// The mode `option` of a suggestion card turns on, if what the prompt goes
+/// to has it. An external agent gets the text alone.
+fn offered(state: &AppState, option: Option<(&'static str, &str)>) -> Option<&'static str> {
+    let modes = state.store.borrow().modes();
+    let (id, _) = option?;
+    let has = if id == "swarm" {
+        modes.swarm
+    } else {
+        modes.plan
+    };
+    has.map(|_| id)
+}
+
 /// Turns on the mode of a pressed suggestion card, which `option` names, in
 /// place of the one `suggested` says the card before it turned on. Swarm
 /// mode asks first where the user wants that.
@@ -992,12 +1005,19 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                                     .text_color(super::kage_palette::KAGE_MUTED),
                             );
                         if let Some(tag) = suggestion_tag(option) {
-                            card = card.child(suggestion_tag_view(tag));
+                            let (app, tick) = (Rc::clone(&app), app.engine_tick.clone());
+                            card = card.child(show(
+                                move || {
+                                    tick.with(|_| ());
+                                    offered(&app, option).is_some()
+                                },
+                                move || suggestion_tag_view(tag),
+                            ));
                         }
                         cards = cards.child(card.cursor(Cursor::Pointer).on_press(move || {
                             app.draft.replace(text.into());
                             app.composer_focus.request_focus(None);
-                            take_mode(&app, &suggested, option.map(|(id, _)| id));
+                            take_mode(&app, &suggested, offered(&app, option));
                         }));
                     }
                     cards

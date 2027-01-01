@@ -540,17 +540,8 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
 
         let (commands, offered, sessions) = {
             let store = app.store.borrow();
-            let active = store.active_session();
-            let mut commands = palette_commands(
-                active.is_some(),
-                store.plan_on(),
-                active.is_some_and(|session| {
-                    session
-                        .config_options
-                        .iter()
-                        .any(|option| option.id == "swarm" && option.current_value == "on")
-                }),
-            );
+            let session = store.active_session().is_some();
+            let mut commands = palette_commands(session, store.modes());
             let mut offered = slash_commands(&store);
             offered.retain(|command| command.origin != CommandOrigin::Builtin);
             commands.retain(|command| {

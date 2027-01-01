@@ -328,12 +328,19 @@ fn is_builtin(name: &str) -> bool {
     BUILTIN_ROWS.iter().any(|(builtin, ..)| *builtin == name)
 }
 
-/// Whether the built-in `name` runs in the session on screen. An external
-/// agent's session leaves out the file restores, which kage keeps only for
-/// its own sessions, so the agent can have commands of those names.
+/// Whether the built-in `name` runs for what the composer sends to. An
+/// external agent leaves out the file restores, which kage keeps only for
+/// its own sessions, and the modes it does not have, so the agent can have
+/// commands of those names.
 fn runs_here(store: &Store, name: &str) -> bool {
-    let external = store.active_external_agent().is_some();
-    is_builtin(name) && !(external && matches!(name, "restore" | "redo"))
+    let modes = store.modes();
+    match name {
+        "restore" | "redo" => store.composer_agent().is_none(),
+        "swarm" => modes.swarm.is_some(),
+        "plan" => modes.plan.is_some(),
+        "goal" => modes.goal.is_some(),
+        _ => is_builtin(name),
+    }
 }
 
 /// The commands of the attached packages under the names they run by here.

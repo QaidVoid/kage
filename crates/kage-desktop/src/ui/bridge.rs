@@ -26,7 +26,7 @@ use crate::gate::Report;
 use crate::package_dialog::PackageDialog;
 use crate::project_trust::TrustAsk;
 use crate::shortcuts::Shortcuts;
-use crate::store::{FoldersRead, Store};
+use crate::store::{FoldersRead, Modes, Store};
 use crate::transport::{Event, State, Transport};
 use crate::ui::detail::DetailState;
 use crate::ui::find;
@@ -1183,35 +1183,37 @@ pub struct PaletteCommand {
 
 /// The app commands the palette lists, in display order.
 ///
-/// Session commands appear only while a session shows; the label names the
-/// state the row flips so a query can find both spellings.
+/// Session commands appear only while a session shows, and its modes only
+/// where `modes` has them. The label names the state the row flips, so a
+/// query can find both spellings.
 #[must_use]
-pub fn palette_commands(session: bool, plan_on: bool, swarm_on: bool) -> Vec<PaletteCommand> {
+pub fn palette_commands(session: bool, modes: Modes) -> Vec<PaletteCommand> {
     let mut rows = vec![PaletteCommand {
         action: PaletteAction::NewSession,
         label: "New session",
     }];
     if session {
-        rows.push(PaletteCommand {
+        let swarm = modes.swarm.map(|on| PaletteCommand {
             action: PaletteAction::Swarm,
-            label: if swarm_on {
+            label: if on {
                 "Turn swarm mode off"
             } else {
                 "Turn swarm mode on"
             },
         });
-        rows.push(PaletteCommand {
+        let plan = modes.plan.map(|on| PaletteCommand {
             action: PaletteAction::Plan,
-            label: if plan_on {
+            label: if on {
                 "Turn plan mode off"
             } else {
                 "Turn plan mode on"
             },
         });
-        rows.push(PaletteCommand {
+        let goal = modes.goal.map(|_| PaletteCommand {
             action: PaletteAction::Goal,
             label: "Set goal",
         });
+        rows.extend([swarm, plan, goal].into_iter().flatten());
     }
     rows.extend([
         PaletteCommand {

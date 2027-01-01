@@ -451,6 +451,52 @@ fn an_external_agent_keeps_its_own_restore_command() {
 }
 
 #[test]
+fn an_external_agent_is_offered_only_the_modes_it_has() {
+    let mut desktop = Desktop::with_commands(&json!([]));
+    let commands = |desktop: &Desktop| -> Vec<String> {
+        let offered = slash_commands(&desktop.state.store.borrow()).into_iter();
+        offered.map(|command| command.name).collect()
+    };
+    desktop.state.store.borrow_mut().show_welcome();
+    desktop.state.refresh_all();
+    desktop.settle();
+    assert!(desktop.shows("swarm") && desktop.shows("plan"));
+
+    desktop
+        .state
+        .store
+        .borrow_mut()
+        .set_option("model", "acp:claude");
+    desktop.state.refresh_all();
+    desktop.settle();
+    assert!(!desktop.shows("swarm") && !desktop.shows("plan"));
+    assert_eq!(commands(&desktop), ["new"]);
+    desktop.click("Review every module for unhandled errors");
+    assert_eq!(desktop.draft(), "Review every module for unhandled errors");
+    assert!(!desktop.shows("Enable swarm mode?"));
+
+    desktop.answer(
+        "session/list",
+        json!({ "sessions": [{
+            "sessionId": "ext", "cwd": "/project",
+            "_meta": { "kage": { "externalAgent": "claude" } },
+        }] }),
+    );
+    desktop.state.store.borrow_mut().set_active("ext");
+    desktop.answer(
+        "session/load",
+        json!({ "configOptions": [{
+            "id": "mode", "name": "Mode", "type": "select", "currentValue": "default",
+            "options": [
+                { "value": "default", "name": "Default" },
+                { "value": "plan", "name": "Plan" },
+            ],
+        }] }),
+    );
+    assert_eq!(commands(&desktop), ["plan", "new"]);
+}
+
+#[test]
 fn a_package_command_replaces_a_builtin_only_when_it_overrides_it() {
     let mut desktop = Desktop::with_commands(&json!([
         { "name": "new", "aliases": ["tidy.new"], "description": "Starts a tidy session" },

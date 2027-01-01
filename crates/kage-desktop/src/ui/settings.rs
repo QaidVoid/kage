@@ -1197,9 +1197,12 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
             providers(store, &handles.providers, &handles.provider_logos).into_any()
         }
         Section::Mcp => mcp(store, &handles.config_ready, &handles.mcp_servers).into_any(),
-        Section::Permissions => {
-            permissions(store, &handles.permission_mode, &handles.tool_rules).into_any()
-        }
+        Section::Permissions => permissions(
+            store,
+            &handles.permission_mode,
+            &handles.tool_rules,
+            &handles.engine_tick,
+        ),
         Section::Plugins => plugins(store, &handles.engine_tick).into_any(),
         Section::Connection => connection(store, &handles.engine_tick),
         Section::Keyboard => super::keyboard::page(
@@ -4596,8 +4599,8 @@ impl McpPanel {
     }
 }
 
-/// Permissions: the session's mode cards and the rules in the config
-/// snapshot, edited in place.
+/// Permissions: the session's mode cards, the mode new sessions start in and
+/// the rules in the config snapshot, edited in place.
 ///
 /// The rules for commands, files and sites come first, each with one action.
 /// A tool rule's default is one of three chips, each pattern is a chip that
@@ -4607,12 +4610,18 @@ fn permissions(
     store: &Rc<StoreCell>,
     mode: &RwSignal<Option<String>>,
     rules: &RwSignal<Vec<ToolRuleRow>>,
+    tick: &RwSignal<u64>,
 ) -> AnyElement {
     let mut content = column().gap(Size {
         width: 0.0,
         height: 8.0,
     });
     if let Some(option) = options_for(store, "mode") {
+        let title = if store.borrow().active_session().is_some() {
+            "This session"
+        } else {
+            "Next session"
+        };
         let (store, mode) = (Rc::clone(store), mode.clone());
         let selected = synced(
             mode.get().unwrap_or_default(),
@@ -4633,10 +4642,16 @@ fn permissions(
                 choice.value.clone(),
             ));
         }
-        content = content.child(settings_group("This session", cards));
+        content = content.child(settings_group(title, cards));
     } else {
         content = content.child(note(
             "Open a session to see and change its permission mode.",
+        ));
+    }
+    if let Some(option) = starting_mode(store) {
+        content = content.child(settings_group(
+            "New sessions",
+            settings_box().child(starting_mode_row(store, option, tick)),
         ));
     }
 
@@ -4682,6 +4697,49 @@ fn permissions(
             "Rules are saved in your own settings and apply to sessions you open afterwards. Deny beats Ask, Ask beats Allow, and the mode decides where no rule matches.",
         ))
         .into_any()
+}
+
+/// The mode new sessions start in and the modes there are, as the engine
+/// reports them.
+fn starting_mode(store: &Rc<StoreCell>) -> Option<kage_client::wire::SessionConfigOption> {
+    let store = store.borrow();
+    let defaults = &store.state().agent_defaults;
+    defaults.iter().find(|option| option.id == "mode").cloned()
+}
+
+/// The row that picks the mode new sessions start in, which `option` holds
+/// when the page opens. It follows the engine, and a pick goes into the
+/// user's settings.
+fn starting_mode_row(
+    store: &Rc<StoreCell>,
+    option: kage_client::wire::SessionConfigOption,
+    tick: &RwSignal<u64>,
+) -> Element<Panel> {
+    let (follow, tick, store) = (Rc::clone(store), tick.clone(), Rc::clone(store));
+    let picked = synced(
+        option.current_value,
+        move || {
+            let _ = tick.get();
+            starting_mode(&follow).map(|option| option.current_value)
+        },
+        move |mode| {
+            let mode = Some(serde_json::Value::from(mode));
+            store
+                .borrow_mut()
+                .config_set(&["permissions", "mode"], mode);
+        },
+    );
+    let choices: Vec<(String, String)> = option
+        .options
+        .into_iter()
+        .map(|choice| (choice.value, choice.name))
+        .collect();
+    let name = "Permission mode";
+    preference_row(
+        name,
+        "The mode a session starts in. You can change it in each session.",
+        select_control(name, move || choices.clone(), picked),
+    )
 }
 
 /// The rules of one kind that the config snapshot holds.

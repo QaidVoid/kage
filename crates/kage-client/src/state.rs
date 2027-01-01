@@ -39,7 +39,7 @@ pub struct State {
     /// a kage agent reported it at `initialize`.
     pub agent_cwd: Option<String>,
     /// The config options a new session opens with, as a kage agent
-    /// reported them at `initialize`.
+    /// reported them at `initialize` and with each list of its models.
     pub agent_defaults: Vec<kage_acp_wire::SessionConfigOption>,
     /// Whether the current host advertised external session creation.
     pub external_sessions: bool,

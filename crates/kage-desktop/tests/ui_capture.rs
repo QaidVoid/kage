@@ -354,7 +354,14 @@ fn answer_pending(store: &mut Store) {
                         {"id": "openai", "name": "OpenAI", "models": [
                             {"id": "openai/gpt-5.2", "name": "GPT 5.2", "context": 400000, "inputCost": 1.25, "outputCost": 10.0}
                         ]}
-                    ]}),
+                    ], "configOptions": [{
+                        "id": "mode", "name": "Mode", "type": "select",
+                        "currentValue": "accept-edits", "options": [
+                            {"value": "ask", "name": "Ask First"},
+                            {"value": "accept-edits", "name": "Accept Edits"},
+                            {"value": "plan", "name": "Plan"}
+                        ]
+                    }]}),
                 }),
                 "_kage/providers/directory" => store.absorb(Frame::Success {
                     id,

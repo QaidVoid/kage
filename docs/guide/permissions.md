@@ -46,6 +46,9 @@ kage --permission-mode plan
 kage -p --permission-mode bypass "run the tests and fix what fails"
 ```
 
+The desktop app sets the same under **Settings**, **Permissions**, **New
+sessions**.
+
 `--permission-mode` works with `kage`, `kage -p`, `kage resume` and
 `kage rpc`, and wins over the setting. `--yolo` is short for
 `--permission-mode bypass`. A mode you pick while kage runs lasts for

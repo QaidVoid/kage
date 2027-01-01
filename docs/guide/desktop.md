@@ -161,7 +161,7 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 | Agent & Sessions | Thinking default, compaction, the model of subagents and the subagent and swarm limits |
 | Model Providers | The providers that are set up and the ACP agents, and adding one: a known provider given its key, an import from models.dev or an `api.json` directory, a local server, a custom endpoint or an ACP agent |
 | MCP Servers | The configured MCP servers with their live status, and editing them |
-| Permissions | The permission mode and the allow, ask and deny rules |
+| Permissions | The permission mode, the mode new sessions start in, and the allow, ask and deny rules |
 | Plugins | The installed plugins, and installing one |
 | Connection | How the client reaches the engine, and the `kage` binary the desktop app runs |
 | Keyboard | Every [shortcut](#keyboard-shortcuts), to change by pressing the new key, and the vim keys |

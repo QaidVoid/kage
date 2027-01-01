@@ -1322,6 +1322,41 @@ fn a_running_host_follows_provider_config_edits() {
     assert!(after.contains(&"fake/big".to_owned()), "{after:?}");
 }
 
+/// The mode a client sets for new sessions is in effect for the next one,
+/// and comes with the list of models.
+#[test]
+fn the_mode_of_new_sessions_applies_at_once() {
+    let env = Env::new();
+    env.write_config(
+        "provider.default_model = \"local/small\"\n\
+         providers.custom.local.base_url = \"http://127.0.0.1:1/v1\"\n\
+         providers.custom.local.api_key_env = \"\"\n\
+         providers.custom.local.models = [{ id = \"small\" }]\n",
+    );
+    let mut rpc = env.rpc(&[]);
+    rpc.request(
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {"_meta": {"kage": {}}}}),
+    );
+    let mode = |options: &Value| {
+        let options = options.as_array().unwrap();
+        let mode = options.iter().find(|option| option["id"] == "mode");
+        mode.unwrap()["currentValue"].clone()
+    };
+    rpc.request(
+        "_kage/config/set",
+        json!({"path": ["permissions", "mode"], "value": "ask"}),
+    );
+    let created = rpc.request(
+        "session/new",
+        json!({"cwd": env.dir.path(), "mcpServers": []}),
+    );
+    assert_eq!(mode(&created["result"]["configOptions"]), "ask");
+    let models = rpc.request("_kage/models/list", json!({}));
+    assert_eq!(mode(&models["result"]["configOptions"]), "ask");
+    assert!(rpc.close().success());
+}
+
 /// A provider whose models live in the `models_url` cache registers on
 /// the host before the cache exists, so the host's model list lacks the
 /// model a client already picks. The pick is accepted because the host

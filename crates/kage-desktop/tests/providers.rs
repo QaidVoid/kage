@@ -213,6 +213,31 @@ fn answer(store: &mut Store) -> Vec<Value> {
     }
 }
 
+/// Lets the engine say that new sessions start in `mode`.
+fn starts_in(store: &mut Store, mode: &str) {
+    answer(store);
+    store.absorb(Frame::Notification {
+        method: "_kage/models/changed".to_owned(),
+        params: json!({}),
+    });
+    let result = json!({"providers": [], "configOptions": [
+        {"id": "mode", "name": "Mode", "type": "select", "currentValue": mode, "options": [
+            {"value": "ask", "name": "Ask First"},
+            {"value": "accept-edits", "name": "Accept Edits"},
+            {"value": "plan", "name": "Plan"}
+        ]}
+    ]});
+    for frame in store.take_outgoing() {
+        let Frame::Request { id, method, .. } = frame else {
+            continue;
+        };
+        if method == "_kage/models/list" {
+            let result = result.clone();
+            store.absorb(Frame::Success { id, result });
+        }
+    }
+}
+
 /// A refusal long enough to wrap, as a missing key reads.
 const TEST_FAILURE: &str =
     "no key: ZAI_CODING_API_KEY is not set and no key is saved for zai-coding-plan";
@@ -1020,4 +1045,32 @@ fn a_theme_of_the_user_has_a_card_and_is_offered_for_system() {
     click(&mut app, &state, "mine");
     let theme = state.store.borrow().prefs().theme.clone();
     assert_eq!(String::from(theme), "mine");
+}
+
+#[test]
+fn the_mode_of_new_sessions_is_picked_on_the_permissions_page() {
+    let (mut app, state) = mount_at(0);
+    starts_in(&mut state.store.borrow_mut(), "ask");
+    state.settings_section.set(4);
+    sync(&mut app, &state);
+    let mode = |app: &App| {
+        let mut nodes = app.semantics_nodes().into_iter();
+        let field = nodes.find(|node| node.label.as_deref() == Some("Permission mode"));
+        field.expect("the field of the mode")
+    };
+    assert_eq!(mode(&app).value.as_deref(), Some("Ask First"));
+
+    let field = mode(&app).bounds;
+    click_at(&mut app, &state, field);
+    press(&mut app, Key::ArrowDown, Modifiers::default());
+    press(&mut app, Key::Enter, Modifiers::default());
+    app.frame();
+    assert_eq!(
+        sync(&mut app, &state),
+        [json!({"path": ["permissions", "mode"], "value": "accept-edits"})]
+    );
+
+    starts_in(&mut state.store.borrow_mut(), "plan");
+    assert!(sync(&mut app, &state).is_empty());
+    assert_eq!(mode(&app).value.as_deref(), Some("Plan"));
 }

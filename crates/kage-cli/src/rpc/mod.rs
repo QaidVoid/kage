@@ -1511,19 +1511,19 @@ impl Agent for CliAcpAgent {
     }
 
     /// Writes the entry into the user config and answers with the
-    /// snapshot after it. An edited `providers` section is reloaded
-    /// at once; MCP servers, permissions and plugins apply to sessions
-    /// opened after the write.
+    /// snapshot after it. An edited `providers` section and the mode
+    /// sessions start in are reloaded at once; MCP servers, other
+    /// permissions and plugins apply to sessions opened after the write.
     fn config_set(&self, req: ConfigSetRequest) -> Result<ConfigGetResult, RpcError> {
         let path =
             Config::default_path().ok_or_else(|| RpcError::internal("no user config directory"))?;
         config_set::set(&path, &req.path, req.value.as_ref())?;
         self.host.news.config();
-        if req
-            .path
-            .first()
-            .is_some_and(|section| section == "providers" || section == "acp")
-        {
+        let path: Vec<&str> = req.path.iter().map(String::as_str).collect();
+        if matches!(
+            path[..],
+            ["providers" | "acp", ..] | ["permissions", "mode"]
+        ) {
             self.host.reload_providers().map_err(RpcError::internal)?;
             self.host.fetch_missing_lists();
         }

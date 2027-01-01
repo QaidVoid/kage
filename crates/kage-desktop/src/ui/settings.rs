@@ -32,8 +32,8 @@ use super::StoreCell;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DANGER, KAGE_DANGER_BD, KAGE_DANGER_SOFT,
     KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_LINE_STRONG,
-    KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SIDEBAR, KAGE_SUBTLE,
-    KAGE_SUNKEN, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
+    KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SEND_BG, KAGE_SEND_ICON,
+    KAGE_SIDEBAR, KAGE_SUBTLE, KAGE_SUNKEN, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
 };
 use crate::prefs::Prefs;
 use crate::theme::ThemeChoice;
@@ -1427,9 +1427,9 @@ pub(super) fn form_button(
             ColorValue::from(KAGE_LINE),
         ),
         Press::Primary => (
-            ColorValue::from(ColorToken::ACCENT_TEXT),
-            ColorValue::from(KAGE_ACCENT),
-            ColorValue::from(KAGE_ACCENT),
+            ColorValue::from(KAGE_SEND_ICON),
+            ColorValue::from(KAGE_SEND_BG),
+            ColorValue::from(KAGE_SEND_BG),
         ),
         Press::Danger => (
             ColorValue::from(KAGE_DANGER),
@@ -1637,14 +1637,18 @@ fn preference_row_badged(
 }
 
 /// The 36x20 track and knob of a switch, on the accent while `value`
-/// holds. It draws only; the caller owns the press.
+/// holds and an outline while it does not. It draws only. The caller owns
+/// the press.
 fn switch_track(value: RwSignal<bool>) -> Element<Panel> {
-    let side = value.clone();
+    let (side, line, knob) = (value.clone(), value.clone(), value.clone());
+    let filled = move |on: &RwSignal<bool>, off: ColorToken| {
+        ColorValue::from(if on.get() { KAGE_ACCENT } else { off })
+    };
     row()
         .width(px(36.0))
         .height(px(20.0))
         .shrink(0.0)
-        .padding(px(2.0))
+        .padding(px(1.0))
         .align_items(Align::Center)
         .justify_content(move || {
             if side.get() {
@@ -1653,20 +1657,22 @@ fn switch_track(value: RwSignal<bool>) -> Element<Panel> {
                 Justify::Start
             }
         })
-        .background(move || {
-            ColorValue::from(if value.get() {
-                ColorToken::ACCENT
-            } else {
-                KAGE_FILL_HOVER
-            })
-        })
+        .border(1.0)
+        .border_color(move || filled(&line, KAGE_FAINT))
+        .background(move || filled(&value, KAGE_FILL))
         .corner_radius(10.0)
         .child(
             panel()
                 .width(px(16.0))
                 .height(px(16.0))
                 .corner_radius(8.0)
-                .background(Color::WHITE),
+                .background(move || {
+                    if knob.get() {
+                        ColorValue::from(Color::WHITE)
+                    } else {
+                        ColorValue::from(KAGE_FAINT)
+                    }
+                }),
         )
 }
 
@@ -6367,41 +6373,11 @@ fn update_lines(store: &Rc<StoreCell>) -> Vec<(String, ColorToken)> {
     lines
 }
 
-/// One small Updates button: a bordered pill that fills with the accent
-/// when it is the active channel.
+/// One Updates button, filled when it is the active channel.
 #[cfg(not(target_arch = "wasm32"))]
 fn update_button(text: &'static str, accent: bool, press: impl Fn() + 'static) -> Element<Panel> {
-    let tint = if accent {
-        ColorToken::ACCENT_TEXT
-    } else {
-        KAGE_INK
-    };
-    let mut pill = panel()
-        .shrink(0.0)
-        .height(px(26.0))
-        .padding_xy(Size {
-            width: 10.0,
-            height: 0.0,
-        })
-        .corner_radius(8.0)
-        .border(1.0)
-        .border_color(if accent {
-            ColorToken::ACCENT
-        } else {
-            KAGE_LINE
-        })
-        .role(Role::Button)
-        .accessible_label(text)
-        .cursor(Cursor::Pointer)
-        .align_items(Align::Center)
-        .justify_content(Justify::Center)
-        .child(label(text).font_size(12.0).text_color(tint));
-    if accent {
-        pill = pill.background(ColorToken::ACCENT);
-    } else {
-        pill = pill.background(KAGE_FILL);
-    }
-    pill.on_press(press)
+    let kind = if accent { Press::Primary } else { Press::Plain };
+    form_button(text, kind, press)
 }
 
 /// About's Updates card: what the last release check saw, the channel
@@ -6541,7 +6517,7 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
     buttons = buttons.child(
         panel()
             .shrink(0.0)
-            .height(px(26.0))
+            .height(px(28.0))
             .padding_xy(Size {
                 width: 10.0,
                 height: 0.0,
@@ -6556,6 +6532,7 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
             .border_color(KAGE_LINE)
             .corner_radius(8.0)
             .role(Role::Button)
+            .activate_on_keys()
             .accessible_label("Releases")
             .cursor(Cursor::Pointer)
             .on_press(crate::update::open_releases)

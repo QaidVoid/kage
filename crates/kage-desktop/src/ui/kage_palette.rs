@@ -8,7 +8,9 @@
 //!
 //! The tables are generated from the egui `Palette` constructors: one line
 //! per role, in source order, with the design's unmultiplied RGBA. The
-//! design writes colors as `0xRRGGBBAA`, alpha last.
+//! design writes colors as `0xRRGGBBAA`, alpha last. Only `faint` is
+//! stronger than the design has it, so that small text keeps a contrast of
+//! 4.5 on every background.
 
 use smudge::core::theme::ColorToken;
 use smudge::prelude::Color;
@@ -60,7 +62,7 @@ pub const SHADOW: &[Role] = &[
     ("kage_done", [169, 139, 250, 255]),
     ("kage_done_bd", [169, 139, 250, 87]),
     ("kage_done_soft", [169, 139, 250, 31]),
-    ("kage_faint", [236, 232, 246, 107]),
+    ("kage_faint", [236, 232, 246, 127]),
     ("kage_fg", [232, 201, 106, 255]),
     ("kage_fill", [232, 226, 245, 13]),
     ("kage_fill_hover", [232, 226, 245, 22]),
@@ -120,7 +122,7 @@ pub const DAWN: &[Role] = &[
     ("kage_done", [106, 71, 204, 255]),
     ("kage_done_bd", [106, 71, 204, 77]),
     ("kage_done_soft", [106, 71, 204, 26]),
-    ("kage_faint", [26, 20, 46, 125]),
+    ("kage_faint", [26, 20, 46, 155]),
     ("kage_fg", [131, 100, 9, 255]),
     ("kage_fill", [26, 20, 46, 11]),
     ("kage_fill_hover", [26, 20, 46, 18]),
@@ -180,7 +182,7 @@ pub const KIMI_DARK: &[Role] = &[
     ("kage_done", [163, 113, 247, 255]),
     ("kage_done_bd", [163, 113, 247, 71]),
     ("kage_done_soft", [163, 113, 247, 36]),
-    ("kage_faint", [255, 255, 255, 107]),
+    ("kage_faint", [255, 255, 255, 122]),
     ("kage_fg", [255, 255, 255, 214]),
     ("kage_fill", [255, 255, 255, 13]),
     ("kage_fill_hover", [255, 255, 255, 26]),
@@ -240,7 +242,7 @@ pub const KIMI_LIGHT: &[Role] = &[
     ("kage_done", [130, 80, 223, 255]),
     ("kage_done_bd", [224, 204, 255, 255]),
     ("kage_done_soft", [243, 232, 255, 255]),
-    ("kage_faint", [0, 0, 0, 115]),
+    ("kage_faint", [0, 0, 0, 138]),
     ("kage_fg", [0, 0, 0, 230]),
     ("kage_fill", [0, 0, 0, 8]),
     ("kage_fill_hover", [0, 0, 0, 13]),

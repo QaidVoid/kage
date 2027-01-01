@@ -180,6 +180,52 @@ fn removing_a_package_takes_its_grants_and_its_disabled_entry_along() {
     assert_eq!(saved.disabled, ["other"]);
     assert_eq!(saved.capabilities.keys().collect::<Vec<_>>(), ["other"]);
     assert!(!super::remove(&plugins, &config, "web").unwrap());
+
+    let left = super::remove(&plugins, &config, "other").unwrap();
+    assert!(left, "its folder is gone, but its settings were not");
+    let saved = super::Config::load(&config).unwrap().plugins;
+    assert!(saved.disabled.is_empty() && saved.capabilities.is_empty());
+}
+
+#[test]
+fn a_plugin_whose_grants_cannot_be_taken_back_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let (plugins, config) = (
+        root.path().join("plugins"),
+        root.path().join("kage.config.stav"),
+    );
+    install(&plugins, SOURCE, "web", 1);
+    std::fs::write(&config, "plugins.capabilities = {").unwrap();
+    assert!(super::remove(&plugins, &config, "web").is_err());
+    assert!(plugins.join("web").exists());
+}
+
+#[test]
+fn removing_asks_about_every_folder_it_would_delete() {
+    let root = tempfile::tempdir().unwrap();
+    let plugins = root.path().join("plugins");
+    install(&plugins, SOURCE, "web", 1);
+    let ctx = Ctx {
+        plugins_dir: plugins.clone(),
+        config_path: root.path().join("kage.config.stav"),
+        user: super::PluginsConfig::default(),
+        registry: Registry::new(SOURCE.to_owned(), None),
+    };
+    let asked = |name: &str| ctx.removal_question(name).unwrap();
+    assert!(asked("web").unwrap().contains("brings it back"));
+
+    std::fs::remove_file(plugins.join("web/kage.plugin.stav")).unwrap();
+    std::fs::write(plugins.join("web/notes.txt"), "mine").unwrap();
+    assert!(asked("web").unwrap().contains("Your changes"));
+
+    std::fs::create_dir(plugins.join("folder")).unwrap();
+    assert_eq!(asked("folder"), None, "it is no plugin, so it stays");
+    #[cfg(unix)]
+    {
+        std::fs::rename(plugins.join("web"), root.path().join("checkout")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("checkout"), plugins.join("web")).unwrap();
+        assert_eq!(asked("web"), None, "only the link goes");
+    }
 }
 
 #[test]

@@ -346,21 +346,13 @@ impl Ctx {
 
     fn remove(&self, name: &str, yes: bool) -> Result<bool, String> {
         package::check_name(name)?;
-        let dir = self.plugins_dir.join(name);
-        if !yes && package::is_package(&dir) && !dir.is_symlink() {
-            let lock = Lock::load(&self.plugins_dir).map_err(|e| e.to_string())?;
-            let after = match lock.plugins.get(name) {
-                None => "kage did not install it, so it cannot bring it back.".to_owned(),
-                Some(locked) if !locked.changed_files(&dir).is_empty() => {
-                    "Your changes to it are lost.".to_owned()
-                }
-                Some(_) => format!("`kage plugin install {name}` brings it back."),
-            };
-            if !ask(&format!("Delete {}? {after}", dir.display())) {
-                return Err(format!(
-                    "{name} is still there. `kage plugin remove {name} --yes` deletes it without asking"
-                ));
-            }
+        if !yes
+            && let Some(question) = self.removal_question(name)?
+            && !ask(&question)
+        {
+            return Err(format!(
+                "{name} is still there. `kage plugin remove {name} --yes` deletes it without asking"
+            ));
         }
         if remove(&self.plugins_dir, &self.config_path, name)? {
             println!("removed {name}");
@@ -368,6 +360,27 @@ impl Ctx {
         } else {
             Err(format!("no plugin named {name} is installed"))
         }
+    }
+
+    /// What to ask before plugin `name` is removed, when that deletes a
+    /// folder: a package, or what is left of one kage installed. A link goes
+    /// without a question, because what it points at stays.
+    fn removal_question(&self, name: &str) -> Result<Option<String>, String> {
+        let dir = self.plugins_dir.join(name);
+        let lock = Lock::load(&self.plugins_dir).map_err(|e| e.to_string())?;
+        let locked = lock.plugins.get(name);
+        let is_plugin = locked.is_some() || package::is_package(&dir);
+        if !is_plugin || !dir.is_dir() || dir.is_symlink() {
+            return Ok(None);
+        }
+        let after = match locked {
+            None => "kage did not install it, so it cannot bring it back.".to_owned(),
+            Some(locked) if !locked.changed_files(&dir).is_empty() => {
+                "Your changes to it are lost.".to_owned()
+            }
+            Some(_) => format!("`kage plugin install {name}` brings it back."),
+        };
+        Ok(Some(format!("Delete {}? {after}", dir.display())))
     }
 
     /// Grants plugin `name` the `capabilities` given, or every one its
@@ -558,22 +571,30 @@ fn set_names(
     settings.set(keys, value.as_ref())
 }
 
-/// Removes package `name` from `plugins_dir`, with what the settings at
-/// `config_path` grant it and whether they turn it off, so a later package
-/// of that name starts with no rights. Returns whether there was one.
+/// Takes back what the settings at `config_path` grant plugin `name`, and
+/// whether they turn it off, then removes its package from `plugins_dir`.
+/// The grants go first, and also when the folder is gone already, so a later
+/// plugin of that name never inherits them. Returns whether there was
+/// anything to remove.
 pub(crate) fn remove(plugins_dir: &Path, config_path: &Path, name: &str) -> Result<bool, String> {
-    if !kage_kura::remove(plugins_dir, name).map_err(|e| e.to_string())? {
-        return Ok(false);
-    }
-    files::edit(config_path, |settings| {
-        settings.set(&["plugins", "capabilities", name], None)?;
-        let disabled = ["plugins", "disabled"];
+    package::check_name(name)?;
+    let had_settings = files::edit(config_path, |settings| {
+        let (grants, disabled) = (["plugins", "capabilities", name], ["plugins", "disabled"]);
+        let granted = settings.current(&grants).is_some();
+        if granted {
+            settings.set(&grants, None)?;
+        }
         let mut names = names_at(settings, &disabled);
-        names.retain(|entry| entry != name);
-        set_names(settings, &disabled, names)
+        let turned_off = names.iter().any(|entry| entry == name);
+        if turned_off {
+            names.retain(|entry| entry != name);
+            set_names(settings, &disabled, names)?;
+        }
+        Ok(granted || turned_off)
     })
-    .map_err(|e| format!("{name} is removed, but its grants are still in the settings: {e}"))?;
-    Ok(true)
+    .map_err(|e| format!("{name} is still there, because its grants cannot be taken back: {e}"))?;
+    let had_package = kage_kura::remove(plugins_dir, name).map_err(|e| e.to_string())?;
+    Ok(had_package || had_settings)
 }
 
 /// The registry `plugins.registry` in the user config names, kura

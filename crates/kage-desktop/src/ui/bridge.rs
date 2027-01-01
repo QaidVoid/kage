@@ -632,7 +632,7 @@ impl AppState {
             (false, &self.system_light_theme),
         ] {
             let name = crate::themes::system(dark, store.system_theme(dark), store.themes());
-            if pick.read(|picked| *picked != name) {
+            if store.config_settled() && pick.read(|picked| *picked != name) {
                 pick.set(name);
             }
         }

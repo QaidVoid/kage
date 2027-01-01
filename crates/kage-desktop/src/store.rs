@@ -465,6 +465,12 @@ pub struct Store {
     writes: HashMap<u64, Option<Result<(), String>>>,
     /// The option writes the engine has not answered.
     option_writes: HashSet<u64>,
+    /// The writes of [`Store::config_set`] and [`Store::config_list`] the
+    /// engine has not answered.
+    config_writes: HashSet<u64>,
+    /// The write of the mode new sessions start in, until the engine sent
+    /// what a new session starts with after it.
+    mode_write: Option<u64>,
     /// The writes of new shortcuts the engine has not answered.
     shortcut_writes: HashSet<u64>,
     /// The keys as the host last sent them.
@@ -596,6 +602,8 @@ impl Store {
             options_error: None,
             writes: HashMap::new(),
             option_writes: HashSet::new(),
+            config_writes: HashSet::new(),
+            mode_write: None,
             shortcut_writes: HashSet::new(),
             shortcuts: Shortcuts::default(),
             shortcuts_rev: 0,
@@ -1356,7 +1364,7 @@ impl Store {
         }
         if changes.contains(&Change::Connection) {
             self.boot_asked = false;
-            self.option_writes.clear();
+            self.forget_writes();
             self.leave_host_prefs();
             self.gate = gate::check(self.client.state());
             self.gate_dismissed = false;
@@ -1489,6 +1497,7 @@ impl Store {
                 Change::Deleted { session_id } => self.forget_marks(session_id),
                 Change::Config { request, config } => {
                     self.shortcut_writes.remove(request);
+                    self.config_writes.remove(request);
                     self.config = Some(config.clone());
                     if let Some(outcome) = self.writes.get_mut(request) {
                         *outcome = Some(Ok(()));
@@ -1548,6 +1557,8 @@ impl Store {
                         self.options_rev += 1;
                     }
                     self.option_writes.remove(request);
+                    self.config_writes.remove(request);
+                    self.mode_write.take_if(|write| write == request);
                     let refused = self.resending.take_if(|it| it.request == *request);
                     if let Some(refused) = refused {
                         self.returned_prompt = Some(refused.prompt);
@@ -1658,7 +1669,11 @@ impl Store {
                     self.options_request = None;
                     self.options_error = None;
                 }
-                Change::Models { providers } => self.models = Some(providers.clone()),
+                Change::Models { providers } => {
+                    self.models = Some(providers.clone());
+                    let writes = &self.config_writes;
+                    self.mode_write.take_if(|write| !writes.contains(write));
+                }
                 Change::Session { id } => self.settle_fork(id),
                 Change::Fs {
                     session_id,
@@ -1891,6 +1906,7 @@ impl Store {
             self.attachment = None;
             self.completion = Completion::default();
             self.asked.clear();
+            self.forget_writes();
             self.closing.clear();
             self.deleting.clear();
         }
@@ -2662,7 +2678,7 @@ impl Store {
     /// [`Store::config`], and a refusal is a note for the user.
     pub fn config_set(&mut self, path: &[&str], value: Option<serde_json::Value>) {
         let request = self.client.config_set(self.active.as_deref(), path, value);
-        self.expect(request, "The setting was not saved");
+        self.expect_write(request);
     }
 
     /// Puts `entries` on the user's own list at `path`, or takes them off
@@ -2672,7 +2688,42 @@ impl Store {
     pub fn config_list(&mut self, path: &[&str], entries: &[String], on: bool) {
         let active = self.active.as_deref();
         let request = self.client.config_list(active, path, entries, on);
+        self.expect_write(request);
+    }
+
+    /// Saves `mode` as the one new sessions start in.
+    pub fn set_starting_mode(&mut self, mode: String) {
+        let (path, mode) = (["permissions", "mode"], Some(mode.into()));
+        let request = self.client.config_set(self.active.as_deref(), &path, mode);
+        self.expect_write(request);
+        self.mode_write = Some(request);
+    }
+
+    /// Follows the config write `request`, whose refusal is a note.
+    fn expect_write(&mut self, request: u64) {
+        self.config_writes.insert(request);
         self.expect(request, "The setting was not saved");
+    }
+
+    /// Whether the engine answered every change of the user config, so
+    /// [`Store::config`] is not behind what the user picked.
+    #[must_use]
+    pub fn config_settled(&self) -> bool {
+        self.config_writes.is_empty()
+    }
+
+    /// Whether what a new session starts with shows the last
+    /// [`Store::set_starting_mode`].
+    #[must_use]
+    pub fn starting_mode_settled(&self) -> bool {
+        self.mode_write.is_none()
+    }
+
+    /// Stops waiting for answers that a lost link cannot bring.
+    fn forget_writes(&mut self) {
+        self.option_writes.clear();
+        self.config_writes.clear();
+        self.mode_write = None;
     }
 
     /// Writes the user config like [`Store::config_set`], for a form that

@@ -305,6 +305,20 @@ fn mount_at(section: usize) -> (App, Rc<AppState>) {
     (app, state)
 }
 
+/// Refuses the config write that was just made.
+fn refuse_write(app: &mut App, state: &AppState) {
+    let asked = state.store.borrow_mut().take_outgoing();
+    let [Frame::Request { id, method, .. }] = &asked[..] else {
+        panic!("one write went out: {asked:?}");
+    };
+    assert_eq!(method, "_kage/config/set");
+    state.store.borrow_mut().absorb(Frame::Failure {
+        id: id.clone(),
+        error: kage_client::RpcError::new(-32603, "the file is read-only"),
+    });
+    sync(app, state);
+}
+
 /// Lets the engine answer, then settles the frames that follow.
 fn sync(app: &mut App, state: &AppState) -> Vec<Value> {
     let writes = answer(&mut state.store.borrow_mut());
@@ -930,6 +944,22 @@ fn a_plugin_that_does_not_load_shows_what_it_asks_for() {
 }
 
 #[test]
+fn the_switch_of_a_plugin_goes_back_when_the_change_is_refused() {
+    let (mut app, state) = mount_at(5);
+    let loads = |app: &App| {
+        let mut nodes = app.semantics_nodes().into_iter();
+        let switch = nodes.find(|node| node.label.as_deref() == Some("Load notes"));
+        switch.expect("the switch of the plugin")
+    };
+    let was = loads(&app).checked;
+    let switch = loads(&app).bounds;
+    click_at(&mut app, &state, switch);
+    assert_ne!(loads(&app).checked, was);
+    refuse_write(&mut app, &state);
+    assert_eq!(loads(&app).checked, was);
+}
+
+#[test]
 fn a_failed_install_offers_to_replace_only_what_is_in_the_way() {
     let (mut app, state) = mount_at(5);
     sync(&mut app, &state);
@@ -1048,11 +1078,16 @@ fn a_choice_of_the_settings_is_picked_with_the_keyboard() {
     press(&mut app, Key::ArrowDown, Modifiers::default());
     press(&mut app, Key::Enter, Modifiers::default());
     app.frame();
+    state.refresh_all();
+    app.frame();
+    let shown = || state.system_dark_theme.read(String::clone);
+    assert_eq!(shown(), "kage-dawn", "the pick stays until kage answers");
     let writes = sync(&mut app, &state);
     assert_eq!(
         writes,
         [json!({"path": ["ui", "theme_dark"], "value": "kage-dawn"})]
     );
+    assert_eq!(shown(), "kage-dawn");
 }
 
 #[test]
@@ -1098,6 +1133,11 @@ fn the_mode_of_new_sessions_is_picked_on_the_permissions_page() {
         sync(&mut app, &state),
         [json!({"path": ["permissions", "mode"], "value": "accept-edits"})]
     );
+    assert_eq!(
+        mode(&app).value.as_deref(),
+        Some("Accept Edits"),
+        "the pick stays until the new defaults arrive"
+    );
 
     starts_in(&mut state.store.borrow_mut(), "plan");
     assert!(sync(&mut app, &state).is_empty());
@@ -1108,18 +1148,7 @@ fn the_mode_of_new_sessions_is_picked_on_the_permissions_page() {
     press(&mut app, Key::ArrowUp, Modifiers::default());
     press(&mut app, Key::Enter, Modifiers::default());
     app.frame();
-    let asked = state.store.borrow_mut().take_outgoing();
-    for frame in asked {
-        if let Frame::Request { id, method, .. } = frame {
-            assert_eq!(method, "_kage/config/set");
-            let error = kage_client::RpcError::new(-32603, "the file is read-only");
-            state
-                .store
-                .borrow_mut()
-                .absorb(Frame::Failure { id, error });
-        }
-    }
-    sync(&mut app, &state);
+    refuse_write(&mut app, &state);
     assert_eq!(
         mode(&app).value.as_deref(),
         Some("Plan"),

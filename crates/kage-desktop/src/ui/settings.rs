@@ -1898,7 +1898,7 @@ fn general(handles: &super::bridge::SettingsState) -> AnyElement {
         commit(picked.clone(), move |name| {
             let mut store = store.borrow_mut();
             let shown = crate::themes::system(dark, store.system_theme(dark), store.themes());
-            if shown != name {
+            if shown != name || !store.config_settled() {
                 let own = name != crate::themes::default_for(dark);
                 store.set_system_theme(dark, own.then_some(name.as_str()));
             }
@@ -4720,8 +4720,8 @@ fn starting_mode(store: &Rc<StoreCell>) -> Option<kage_client::wire::SessionConf
 }
 
 /// The row that picks the mode new sessions start in, which `option` holds
-/// when the page opens. It follows the engine, and a pick goes into the
-/// user's settings.
+/// when the page opens. A pick goes into the user's settings, and the row
+/// follows the engine again once it answered.
 fn starting_mode_row(
     store: &Rc<StoreCell>,
     option: kage_client::wire::SessionConfigOption,
@@ -4732,14 +4732,11 @@ fn starting_mode_row(
         option.current_value,
         move || {
             let _ = tick.get();
-            starting_mode(&follow).map(|option| option.current_value)
+            let settled = follow.borrow().starting_mode_settled();
+            let option = settled.then(|| starting_mode(&follow)).flatten()?;
+            Some(option.current_value)
         },
-        move |mode| {
-            let mode = Some(serde_json::Value::from(mode));
-            store
-                .borrow_mut()
-                .config_set(&["permissions", "mode"], mode);
-        },
+        move |mode| store.borrow_mut().set_starting_mode(mode),
     );
     let choices: Vec<(String, String)> = option
         .options
@@ -5424,7 +5421,8 @@ fn plugins(store: &Rc<StoreCell>, engine_tick: &RwSignal<u64>) -> AnyElement {
         let (store, tick, open) = (Rc::clone(store), engine_tick.clone(), open_plugin.clone());
         move || format!("{}|{:?}", plugins_now(&store, &tick), open.get())
     };
-    let (list_store, list_open) = (Rc::clone(store), open_plugin.clone());
+    let (list_store, list_tick) = (Rc::clone(store), engine_tick.clone());
+    let list_open = open_plugin.clone();
     content = content.child(rebuild_on(key, move || {
         let snapshot = snapshot_of(&list_store);
         let mut list = column()
@@ -5437,7 +5435,13 @@ fn plugins(store: &Rc<StoreCell>, engine_tick: &RwSignal<u64>) -> AnyElement {
         if !snapshot.installed_plugins.is_empty() {
             let mut rows = settings_box();
             for plugin in &snapshot.installed_plugins {
-                rows = rows.child(plugin_row(&list_store, &snapshot, plugin, &list_open));
+                rows = rows.child(plugin_row(
+                    &list_store,
+                    &snapshot,
+                    plugin,
+                    &list_open,
+                    &list_tick,
+                ));
             }
             list = list.child(rows);
         }
@@ -5564,13 +5568,26 @@ fn plugin_folder(snapshot: &super::settings_data::Snapshot) -> Element<Panel> {
         )
 }
 
+/// Whether the plugin `name` is turned on, for a switch that follows the
+/// engine: nothing while the engine still has a change to answer.
+fn plugin_enabled(store: &Rc<StoreCell>, name: &str) -> Option<bool> {
+    if !store.borrow().config_settled() {
+        return None;
+    }
+    let plugins = snapshot_of(store).installed_plugins;
+    let plugin = plugins.into_iter().find(|plugin| plugin.name == name)?;
+    Some(plugin.enabled)
+}
+
 /// One installed plugin: its name, version, load state, grants and switch.
 /// Pressing it opens what it may be granted and the button that removes it.
+/// The switch follows `engine_tick`, so a refused change goes back.
 fn plugin_row(
     store: &Rc<StoreCell>,
     snapshot: &super::settings_data::Snapshot,
     plugin: &super::settings_data::InstalledPlugin,
     open: &RwSignal<Option<String>>,
+    engine_tick: &RwSignal<u64>,
 ) -> Element<Panel> {
     let name = plugin.name.clone();
     let version = plugin.version.clone().unwrap_or_default();
@@ -5583,8 +5600,23 @@ fn plugin_row(
         .cloned()
         .unwrap_or_default();
     let toggle_store = Rc::clone(store);
-    let toggled = [name.clone()];
-    let switch_value = RwSignal::new(enabled);
+    let switch_value = synced(
+        enabled,
+        {
+            let (store, name, tick) = (Rc::clone(store), name.clone(), engine_tick.clone());
+            move || {
+                tick.get();
+                plugin_enabled(&store, &name)
+            }
+        },
+        {
+            let (store, toggled) = (Rc::clone(store), [name.clone()]);
+            move |on| {
+                let mut store = store.borrow_mut();
+                store.config_list(&["plugins", "disabled"], &toggled, !on);
+            }
+        },
+    );
     let expanded = open.get().as_deref() == Some(name.as_str());
     let missing: Vec<String> = plugin
         .requests
@@ -5673,7 +5705,7 @@ fn plugin_row(
                     }),
             ),
         )
-        .child(toggle_switch(&format!("Load {name}"), switch_value.clone()));
+        .child(toggle_switch(&format!("Load {name}"), switch_value));
     if expanded {
         let mut chips = row()
             .wrap(true)
@@ -5751,10 +5783,6 @@ fn plugin_row(
                 })),
         );
     }
-    commit(switch_value.clone(), move |on| {
-        let mut store = toggle_store.borrow_mut();
-        store.config_list(&["plugins", "disabled"], &toggled, !on);
-    });
     plugin_row
 }
 

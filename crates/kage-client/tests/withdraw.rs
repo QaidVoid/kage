@@ -170,22 +170,57 @@ fn a_prompt_waits_for_the_run_another_client_started() {
     assert!(client.state().session("s1").unwrap().queue.is_empty());
 }
 
+/// Answers the prompt sent as `id` with the error `code`.
+fn refuse(client: &mut Client, id: u64, code: i64) -> Vec<Change> {
+    client.handle(Frame::Failure {
+        id: RequestId::Number(id),
+        error: RpcError {
+            code,
+            message: "refused".into(),
+            data: None,
+        },
+    })
+}
+
 #[test]
 fn a_prompt_the_host_refused_comes_back_and_leaves_the_transcript() {
     let mut client = Client::new();
     connect(&mut client);
-    let sent = client.prompt("s1", say("go"));
-    let kage_client::PromptOutcome::Sent { request_id } = sent else {
+    let kage_client::PromptOutcome::Sent { request_id } = client.prompt("s1", say("go")) else {
         panic!("an idle session takes the prompt");
     };
-    let changes = client.handle(Frame::Failure {
-        id: RequestId::Number(request_id),
-        error: RpcError {
-            code: SESSION_BUSY,
-            message: "session is busy".into(),
-            data: None,
-        },
-    });
+    let changes = refuse(&mut client, request_id, -32_602);
     assert_eq!(returned(&changes), ["go"]);
     assert!(client.state().session("s1").unwrap().items.is_empty());
+}
+
+#[test]
+fn a_prompt_behind_another_clients_waits_and_goes_first_after_that_run() {
+    let mut client = Client::new();
+    connect(&mut client);
+    let kage_client::PromptOutcome::Sent { request_id } = client.prompt("s1", say("mine")) else {
+        panic!("an idle session takes the prompt");
+    };
+    let _ = client.prompt("s1", say("later"));
+    client.take_outgoing();
+
+    let changes = refuse(&mut client, request_id, SESSION_BUSY);
+    assert!(returned(&changes).is_empty());
+    assert!(
+        !changes
+            .iter()
+            .any(|change| matches!(change, Change::Failed { .. }))
+    );
+    assert!(sent_ids(&mut client).is_empty(), "the other run still goes");
+    let session = client.state().session("s1").unwrap();
+    assert!(session.items.is_empty());
+    assert!(!session.running);
+    assert_eq!(session.queue.len(), 2);
+
+    let run = |phase| json!({"sessionUpdate": "_kage/run", "phase": phase});
+    update(&mut client, &run("start"));
+    update(&mut client, &run("end"));
+    assert_eq!(sent_ids(&mut client).len(), 1);
+    let session = client.state().session("s1").unwrap();
+    assert_eq!(session.queue[0].prompt, say("later"));
 }

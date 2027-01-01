@@ -41,8 +41,8 @@ use kage_client::wire::UiCompletion;
 use kage_client::wire::{
     ApprovalMeta, BlobContent, ChangedFiles, ClientCapabilities, ClientMeta, ContentBlock,
     EnvironmentNotification, Implementation, KageClientCapabilities, NewSessionKage,
-    NewSessionMeta, PermissionOptionKind, PromptDelivery, RewindWhat, SessionNotification,
-    SessionOpt, SessionUpdate, SubagentState, TextContent, ToolCallStatus,
+    NewSessionMeta, PermissionOptionKind, PromptDelivery, RewindWhat, SESSION_BUSY,
+    SessionNotification, SessionOpt, SessionUpdate, SubagentState, TextContent, ToolCallStatus,
 };
 use kage_client::{Change, DialogAsk, Frame, PermissionDecision, RequestId, RpcError};
 use kage_core::keymap::{Keymap, MappingData};
@@ -1383,6 +1383,12 @@ impl Pump {
         frame: &Frame,
     ) -> Option<(String, Vec<ContentBlock>, String, bool)> {
         match frame {
+            Frame::Failure { id, error }
+                if error.code == SESSION_BUSY && self.store.client().prompted(id).is_some() =>
+            {
+                self.waits_again(id);
+                None
+            }
             Frame::Failure { id, error } => {
                 let steered = self.held.contains(id);
                 self.held.retain(|held| held != id);
@@ -1408,6 +1414,21 @@ impl Pump {
                 None
             }
             _ => None,
+        }
+    }
+
+    /// Forgets the sent prompt `id`, which the client keeps in its queue
+    /// because the prompt of another window reached the host first. Its
+    /// next sending shows it when a turn takes it.
+    fn waits_again(&mut self, id: &RequestId) {
+        self.prompts.remove(id);
+        let shown = !self.held.contains(id);
+        self.held.retain(|held| held != id);
+        if shown {
+            self.notice(
+                NoticeLevel::Info,
+                "Another window's run goes first. Your message is sent when it ends.".to_owned(),
+            );
         }
     }
 
@@ -9903,6 +9924,52 @@ mod tests {
             event,
             kage_core::protocol::Event::Host(HostEvent::PromptWithdrawn { .. })
         )));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A prompt that loses the race against another window waits for that
+    /// window's run and is sent again, without a failed run.
+    #[test]
+    fn a_prompt_behind_another_windows_run_is_sent_after_it() {
+        let (mut pump, app, _dialogs, _feed, dir) = test_pump();
+        pump.handle(RunRequest::Submit {
+            text: "mine".to_owned(),
+            images: Vec::new(),
+            pastes: Box::default(),
+            queue: false,
+            session: None,
+        });
+        let sent = pump.store.take_outgoing();
+        for frame in &sent {
+            pump.observe_outgoing(frame);
+        }
+        pump.absorb(Frame::Failure {
+            id: request_id(&sent, "session/prompt"),
+            error: RpcError::new(SESSION_BUSY, "session is busy"),
+        });
+        assert!(!has_request(&pump.store.take_outgoing(), "session/prompt"));
+        assert!(!host_events(&app).iter().any(|event| matches!(
+            event,
+            HostEvent::PromptWithdrawn { .. }
+                | HostEvent::RunEnded {
+                    outcome: RunOutcome::Failed { .. },
+                    ..
+                }
+        )));
+
+        for phase in ["start", "end"] {
+            pump.absorb(Frame::Notification {
+                method: "session/update".into(),
+                params: serde_json::json!({
+                    "sessionId": "s1",
+                    "update": {"sessionUpdate": "_kage/run", "phase": phase},
+                }),
+            });
+        }
+        assert_eq!(
+            request_params(&pump.store.take_outgoing(), "session/prompt")["prompt"][0]["text"],
+            "mine"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

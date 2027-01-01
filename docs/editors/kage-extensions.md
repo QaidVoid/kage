@@ -171,8 +171,8 @@ prompt joins the conversation under it. A client that lost its connection
 before its prompts were answered names them in `_meta.kage.sentPrompts` of
 `session/load` or `session/resume`, and `_kage/sent_prompts` answers before
 the session opens. A prompt sent while another client's run is in flight is
-refused with the error code `-32010`, and can be sent again once that run
-ends.
+refused with the error code `-32010`. The kage clients keep it and send it
+again once that run ends.
 
 `session/new` accepts `_meta.kage.externalAgent`, the name of an agent
 configured under `acp.agents`, to open the session on that agent

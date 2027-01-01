@@ -2541,8 +2541,13 @@ impl Client {
                 session_id,
                 owns_run: true,
                 sent,
+            } if error.code == SESSION_BUSY => return self.wait_again(&session_id, sent.prompt),
+            Pending::Prompt {
+                session_id,
+                owns_run: true,
+                sent,
             } => {
-                if was_refused(&error) {
+                if error.code == INVALID_PARAMS {
                     changes = self.return_refused(&session_id, sent.prompt);
                 }
                 if !self.owns_a_run(&session_id) {
@@ -2718,14 +2723,7 @@ impl Client {
     /// Gives back `prompt`, which the host refused before a run took it,
     /// and takes the copy it left in the transcript of `session_id` out.
     fn return_refused(&mut self, session_id: &str, prompt: Vec<ContentBlock>) -> Vec<Change> {
-        let shown = crate::paste::shown(&prompt);
-        let items = &mut self.session_mut(session_id).items;
-        let copy = items.iter().rposition(
-            |item| matches!(item, TranscriptItem::User { content, .. } if *content == shown),
-        );
-        if let Some(at) = copy {
-            items.remove(at);
-        }
+        self.remove_shown(session_id, &prompt);
         vec![
             Change::Transcript {
                 id: session_id.to_owned(),
@@ -2735,6 +2733,39 @@ impl Client {
                 content: prompt,
             },
         ]
+    }
+
+    /// Puts `prompt` back at the head of the queue of `session_id`, because
+    /// the prompt of another client reached the host first. The end of that
+    /// client's run sends it again. Its start may still be on the way here,
+    /// so nothing is sent now.
+    fn wait_again(&mut self, session_id: &str, prompt: Vec<ContentBlock>) -> Vec<Change> {
+        self.remove_shown(session_id, &prompt);
+        let owns_a_run = self.owns_a_run(session_id);
+        let session = self.session_mut(session_id);
+        session.queue.insert(0, QueuedPrompt { prompt });
+        session.running = owns_a_run;
+        vec![
+            Change::Session {
+                id: session_id.to_owned(),
+            },
+            Change::Transcript {
+                id: session_id.to_owned(),
+            },
+        ]
+    }
+
+    /// Takes the newest copy of `prompt` out of the transcript of
+    /// `session_id`.
+    fn remove_shown(&mut self, session_id: &str, prompt: &[ContentBlock]) {
+        let shown = crate::paste::shown(prompt);
+        let items = &mut self.session_mut(session_id).items;
+        let copy = items.iter().rposition(
+            |item| matches!(item, TranscriptItem::User { content, .. } if *content == shown),
+        );
+        if let Some(at) = copy {
+            items.remove(at);
+        }
     }
 
     /// Applies an update that lands in the transcript, reporting the
@@ -3261,12 +3292,6 @@ impl Client {
 
 /// A history cursor past every item, which asks for the latest page.
 const TAIL: u64 = u64::MAX;
-
-/// Whether `error` answers a prompt that no run took: one for a session
-/// that is busy, or one that is not valid.
-fn was_refused(error: &RpcError) -> bool {
-    matches!(error.code, SESSION_BUSY | INVALID_PARAMS)
-}
 
 /// Whether no run, turn or compaction of `session` is under way, so its
 /// recorded file holds everything it shows.

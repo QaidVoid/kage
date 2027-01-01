@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::{Color, Point, Rect, Size};
 use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge::core::semantics::Role;
 use smudge::prelude::*;
 
 thread_local! {
@@ -897,4 +898,45 @@ fn a_disabled_mcp_server_is_shown_as_disabled() {
     let (app, _state) = mount_at(3);
     assert!(find(&app, "resting").is_some());
     assert!(find(&app, "Disabled").is_some());
+}
+
+#[test]
+fn a_choice_of_the_settings_is_picked_with_the_keyboard() {
+    let (mut app, state) = mount_at(0);
+    let field = "System on a dark desktop";
+    let lists = |app: &App| {
+        app.semantics_nodes()
+            .iter()
+            .filter(|node| node.role == Role::ListBox)
+            .count()
+    };
+    for _ in 0..40 {
+        let focused = app
+            .semantics_nodes()
+            .into_iter()
+            .any(|node| node.focused && node.label.as_deref() == Some(field));
+        if focused {
+            break;
+        }
+        press(&mut app, Key::Tab, Modifiers::default());
+        app.frame();
+    }
+    press(&mut app, Key::Enter, Modifiers::default());
+    sync(&mut app, &state);
+    assert_eq!(lists(&app), 1, "Enter opens the list");
+    press(&mut app, Key::Escape, Modifiers::default());
+    sync(&mut app, &state);
+    assert_eq!(lists(&app), 0, "Escape closes it");
+    assert!(state.settings_open.get(), "and leaves the settings open");
+
+    press(&mut app, Key::Enter, Modifiers::default());
+    sync(&mut app, &state);
+    press(&mut app, Key::ArrowDown, Modifiers::default());
+    press(&mut app, Key::Enter, Modifiers::default());
+    app.frame();
+    let writes = sync(&mut app, &state);
+    assert_eq!(
+        writes,
+        [json!({"path": ["ui", "theme_dark"], "value": "kage-dawn"})]
+    );
 }

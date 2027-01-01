@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use smudge::core::element::{Placement, Value};
+use smudge::core::element::Value;
 use smudge::core::input::{Drag, Handled, Key, PointerButton};
 use smudge::core::path::Dash;
 use smudge::core::semantics::{Checked, Role, ValueRange};
@@ -25,14 +25,14 @@ use smudge::core::timer::{TimerHandle, after_cancellable, every};
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::TextAlign;
-use smudge::widgets::ImageExt;
+use smudge::widgets::{ImageExt, dropdown};
 
 use super::StoreCell;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DANGER, KAGE_DANGER_BD, KAGE_DANGER_SOFT,
     KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_LINE_STRONG,
-    KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SELECTED, KAGE_SIDEBAR,
-    KAGE_SUBTLE, KAGE_SUNKEN, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
+    KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SIDEBAR, KAGE_SUBTLE,
+    KAGE_SUNKEN, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
 };
 use crate::prefs::Prefs;
 use crate::theme::ThemeChoice;
@@ -41,7 +41,6 @@ use crate::transport::stdio::engine_program;
 
 mod directory;
 
-use super::brand;
 use super::bridge::{AppState, McpRow, OptionRow, ProviderRow, ToolRuleRow};
 #[cfg(not(target_arch = "wasm32"))]
 use super::images;
@@ -264,160 +263,36 @@ pub fn system_theme_index(dark: bool, stored: Option<&str>) -> usize {
     }
 }
 
-/// The trigger and menu of one System theme pick: the trigger leads with
-/// the picked theme's swatch and the menu rows lead with their own, with
-/// a check on the picked row, as the reference's select drew them.
-fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyElement {
+/// The field of one System theme pick, led by the swatch of the theme.
+fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> Element<Panel> {
     let labels = SYSTEM_THEME_CHOICES.map(str::to_owned).to_vec();
-    select_control(name, labels, selected, Some(system_theme_swatch))
-}
-
-/// A dropdown over `labels` that writes the picked index into `selected`.
-/// With `swatch`, the trigger and each menu row lead with that index's
-/// theme swatch. The menu marks the picked row with a check.
-fn select_control(
-    name: &str,
-    labels: Vec<String>,
-    selected: RwSignal<usize>,
-    swatch: Option<fn(usize) -> ThemeSwatch>,
-) -> AnyElement {
-    let labels: Rc<[String]> = labels.into();
-    let open = RwSignal::new(false);
-    let trigger_open = open.clone();
-    let toggle = move || trigger_open.update(|shown| *shown = !*shown);
-    let trigger_label = selected.clone();
-    let trigger_labels = Rc::clone(&labels);
-    let menu_open = open.clone();
-    let menu_selected = selected.clone();
-    let menu_close = open.clone();
-    let border_open = open.clone();
-    let mut trigger = panel()
-        .width(px(SELECT_WIDTH))
-        .height(px(32.0))
+    let picked = selected.clone();
+    row()
         .shrink(0.0)
-        .padding_xy(Size {
-            width: 10.0,
-            height: 0.0,
-        })
         .align_items(Align::Center)
         .gap(Size {
             width: 8.0,
             height: 0.0,
         })
-        .background(ColorToken::SURFACE)
-        .border(1.0)
-        .border_color(move || {
-            ColorValue::from(if border_open.get() {
-                KAGE_ACCENT
-            } else {
-                KAGE_LINE
-            })
-        })
-        .corner_radius(8.0)
-        .role(Role::ComboBox)
-        .accessible_label(name.to_owned())
-        .accessible_expanded(move || open.get())
-        .cursor(Cursor::Pointer)
-        .on_press(toggle);
-    if let Some(swatch) = swatch {
-        let picked = selected.clone();
-        trigger = trigger.child(theme_chip(move || swatch(picked.get())));
-    }
-    trigger
-        .child(
-            label(move || {
-                let index = trigger_label.get();
-                trigger_labels.get(index).cloned().unwrap_or_default()
-            })
-            .font_size(12.5)
-            .text_color(ColorToken::TEXT),
-        )
-        .child(spacer().grow(1.0))
-        .child(
-            image(brand::icon_image("chevron-down"))
-                .tint(ColorToken::TEXT_MUTED)
-                .width(px(12.0))
-                .height(px(12.0)),
-        )
-        .overlay(menu_open, Placement::Below, move || {
-            let close = menu_close.clone();
-            let menu_selected = menu_selected.clone();
-            let labels = Rc::clone(&labels);
-            let count = labels.len();
-            column()
-                .width(px(SELECT_WIDTH))
-                .padding(px(4.0))
-                .background(ColorToken::SURFACE)
-                .border(1.0)
-                .border_color(KAGE_LINE)
-                .corner_radius(10.0)
-                .child(
-                    for_each(
-                        move || (0..count).collect::<Vec<_>>(),
-                        |index: &usize| index.to_string(),
-                        move |index: usize| {
-                            let close = close.clone();
-                            let picked = menu_selected.clone();
-                            let shown = menu_selected.clone();
-                            let checked = menu_selected.clone();
-                            let fill = menu_selected.clone();
-                            let text = labels[index].clone();
-                            let mut item = panel()
-                                .width(pct(100.0))
-                                .height(px(32.0))
-                                .padding_xy(Size {
-                                    width: 8.0,
-                                    height: 0.0,
-                                })
-                                .align_items(Align::Center)
-                                .gap(Size {
-                                    width: 8.0,
-                                    height: 0.0,
-                                })
-                                .corner_radius(6.0)
-                                .background(move || {
-                                    if fill.get() == index {
-                                        ColorValue::from(KAGE_SELECTED)
-                                    } else {
-                                        ColorValue::Literal(Color::TRANSPARENT)
-                                    }
-                                })
-                                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                                .role(Role::ListBoxOption)
-                                .accessible_label(text.clone())
-                                .accessible_selected(move || checked.get() == index)
-                                .cursor(Cursor::Pointer)
-                                .on_press(move || {
-                                    picked.set(index);
-                                    close.set(false);
-                                });
-                            if let Some(swatch) = swatch {
-                                item = item.child(theme_chip(move || swatch(index)));
-                            }
-                            item.child(label(text).font_size(12.5).text_color(ColorToken::TEXT))
-                                .child(spacer().grow(1.0))
-                                .child(show(
-                                    move || shown.get() == index,
-                                    || {
-                                        image(brand::icon_image("check"))
-                                            .tint(ColorToken::ACCENT)
-                                            .width(px(13.0))
-                                            .height(px(13.0))
-                                    },
-                                ))
-                        },
-                    )
-                    .column()
-                    .gap(Size {
-                        width: 0.0,
-                        height: 0.0,
-                    }),
-                )
-        })
-        .into_any()
+        .child(theme_chip(move || system_theme_swatch(picked.get())))
+        .child(select_control(name, labels, selected))
 }
 
-/// The width of a [`select_control`]'s trigger and menu.
+/// A field named `name` that shows the label `selected` picks and opens the
+/// list of `labels` to pick another.
+fn select_control(name: &str, labels: Vec<String>, selected: RwSignal<usize>) -> Element<Panel> {
+    dropdown(move || labels.clone(), selected)
+        .width(px(SELECT_WIDTH))
+        .height(px(32.0))
+        .shrink(0.0)
+        .border_color(KAGE_LINE)
+        .corner_radius(8.0)
+        .font_size(12.5)
+        .accessible_label(name.to_owned())
+        .cursor(Cursor::Pointer)
+}
+
+/// The width of a [`select_control`].
 const SELECT_WIDTH: f32 = 220.0;
 
 /// The most choices an engine option shows as segments. Longer lists
@@ -1767,6 +1642,10 @@ fn preference_row(name: &str, hint: &str, control: impl IntoElement) -> Element<
     preference_row_badged(name, None, hint, control)
 }
 
+/// The least room the text of a [`preference_row`] keeps beside its control.
+/// A control that leaves less goes below the text.
+const ROW_TEXT_WIDTH: f32 = 180.0;
+
 /// A [`preference_row`] whose name can carry a trailing badge, as the
 /// reference marks options set in `kage.config.stav`.
 fn preference_row_badged(
@@ -1786,6 +1665,7 @@ fn preference_row_badged(
         name_line = name_line.child(small_badge(badge, Tone::plain()));
     }
     row()
+        .wrap(true)
         .min_height(px(58.0))
         .align_items(Align::Center)
         .padding_xy(Size {
@@ -1794,7 +1674,7 @@ fn preference_row_badged(
         })
         .gap(Size {
             width: 16.0,
-            height: 0.0,
+            height: 8.0,
         })
         .border_edges(Edges {
             top: 1.0,
@@ -1806,7 +1686,7 @@ fn preference_row_badged(
         .child(
             column()
                 .grow(1.0)
-                .basis(px(0.0))
+                .basis(px(ROW_TEXT_WIDTH))
                 .min_width(px(0.0))
                 .child(name_line)
                 .child(note(hint).font_size(12.0)),
@@ -2080,7 +1960,7 @@ fn option_row(store: &Rc<StoreCell>, option: OptionRow) -> Element<Panel> {
         });
         if choices.len() > MAX_SEGMENTS {
             let labels = choices.iter().map(|choice| choice_label(choice)).collect();
-            select_control(&option.label, labels, selected, None)
+            select_control(&option.label, labels, selected).into_any()
         } else {
             choice_segments(&choices, selected).into_any()
         }

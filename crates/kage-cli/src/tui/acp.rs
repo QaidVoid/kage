@@ -2376,6 +2376,7 @@ impl Pump {
             Change::Usage { session_id, report } => self.usage_answered(&session_id, *report),
             Change::Agents { id } => self.agents_moved(&id),
             Change::Config { .. }
+            | Change::ConfigChanged
             | Change::Connection
             | Change::Directory
             | Change::Folders { .. }
@@ -2389,6 +2390,7 @@ impl Pump {
             | Change::ProviderDirectory { .. }
             | Change::Registry { .. }
             | Change::RegistryInstalled { .. }
+            | Change::SessionsChanged
             | Change::Tested { .. }
             | Change::Themes { .. }
             | Change::Marks { .. } => {}

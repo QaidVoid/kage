@@ -57,7 +57,7 @@ pub use kage_acp_wire::schema::{
     SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate,
     SessionMode, SessionModes, SessionNotification, SessionOpt, SessionPromptsResponse,
     SessionRenameRequest, SessionReplacedUpdate, SessionRequest, SessionRewindRequest,
-    SessionUndoResponse, SessionUsageResponse, SetModeRequest, SetModeResponse,
+    SessionUndoResponse, SessionUsageResponse, SessionsChanged, SetModeRequest, SetModeResponse,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest, ShellUpdate,
     StopReason, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate,
     SubagentUsage, Supported, SwarmMeta, SwarmResumeRequest, SwarmResumeResponse, TerminalRef,

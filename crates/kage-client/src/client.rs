@@ -24,9 +24,9 @@ use kage_acp_wire::{
     RewindWhat, SelectedOption, SessionExportResponse, SessionForkRequest, SessionForkResponse,
     SessionHistoryRequest, SessionHistoryResponse, SessionNotification, SessionPromptsResponse,
     SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
-    SessionUsageResponse, SetSessionConfigOptionRequest, ShellRequest, SubagentState,
-    SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiCompleteRequest, UiCompletions,
-    UiDialogRequest, UiNotice, UiSnapshot, UiUpdate,
+    SessionUsageResponse, SessionsChanged, SetSessionConfigOptionRequest, ShellRequest,
+    SubagentState, SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiCompleteRequest,
+    UiCompletions, UiDialogRequest, UiNotice, UiSnapshot, UiUpdate,
 };
 
 use crate::change::Change;
@@ -141,6 +141,8 @@ enum Pending {
         /// Every cursor this listing has already requested, so an agent
         /// that hands an earlier one back cannot make it page forever.
         seen: BTreeSet<String>,
+        /// Whether the pages after this one are asked for too.
+        whole: bool,
     },
     WithdrawPrompt {
         session_id: String,
@@ -498,7 +500,19 @@ impl Client {
         if let Some(cursor) = cursor {
             seen.insert(cursor.to_owned());
         }
-        self.list_sessions_page(cwd, cursor, seen)
+        self.list_sessions_page(cwd, cursor, seen, true)
+    }
+
+    /// Asks for the newest page of recorded sessions alone, which brings
+    /// [`State::directory`] up to date after [`Change::SessionsChanged`].
+    pub fn list_newest_sessions(&mut self) -> u64 {
+        self.list_sessions_page(None, None, BTreeSet::new(), false)
+    }
+
+    /// Takes the session `id`, which is not recorded any more, out of
+    /// [`State::directory`].
+    pub fn unlist_session(&mut self, id: &str) {
+        self.state.directory.retain(|it| it.session_id != id);
     }
 
     /// Asks for one page of a listing that already requested `seen`.
@@ -507,6 +521,7 @@ impl Client {
         cwd: Option<&str>,
         cursor: Option<&str>,
         seen: BTreeSet<String>,
+        whole: bool,
     ) -> u64 {
         self.request(
             "session/list",
@@ -517,6 +532,7 @@ impl Client {
             Pending::List {
                 cwd: cwd.map(str::to_owned),
                 seen,
+                whole,
             },
         )
     }
@@ -1954,6 +1970,14 @@ impl Client {
                 self.models_list();
                 Vec::new()
             }
+            "_kage/config/changed" => vec![Change::ConfigChanged],
+            "_kage/sessions/changed" => {
+                let changed: SessionsChanged = serde_json::from_value(params).unwrap_or_default();
+                for id in &changed.deleted {
+                    self.unlist_session(id);
+                }
+                vec![Change::SessionsChanged]
+            }
             _ => Vec::new(),
         }
     }
@@ -2050,7 +2074,9 @@ impl Client {
                 external_agent,
             } => self.apply_new_session(id, cwd, external_agent, result),
             Pending::Open { session_id, .. } => self.apply_open_if_latest(id, session_id, result),
-            Pending::List { cwd, seen } => self.apply_list_page(id, cwd.as_deref(), seen, result),
+            Pending::List { cwd, seen, whole } => {
+                self.apply_list_page(id, cwd.as_deref(), seen, whole, result)
+            }
             Pending::Prompt {
                 session_id,
                 owns_run,
@@ -2081,9 +2107,7 @@ impl Client {
                 Ok(page) => self.apply_history_page(id, session_id, cursor, lands, page),
             },
             Pending::Delete { session_id } => {
-                self.state
-                    .directory
-                    .retain(|listed| listed.session_id != session_id);
+                self.unlist_session(&session_id);
                 vec![Change::Directory, Change::Deleted { session_id }]
             }
             pending @ (Pending::ConfigGet
@@ -2213,6 +2237,7 @@ impl Client {
         id: u64,
         cwd: Option<&str>,
         mut seen: BTreeSet<String>,
+        whole: bool,
         result: Value,
     ) -> Vec<Change> {
         let page = match answer::<kage_acp_wire::ListSessionsResponse>(
@@ -2235,7 +2260,10 @@ impl Client {
                 self.state.directory.push(info);
             }
         }
-        let Some(cursor) = page.next_cursor.filter(|cursor| !cursor.is_empty()) else {
+        let next = page
+            .next_cursor
+            .filter(|cursor| whole && !cursor.is_empty());
+        let Some(cursor) = next else {
             return vec![Change::Directory];
         };
         if seen.contains(&cursor) {
@@ -2248,7 +2276,7 @@ impl Client {
             ];
         }
         seen.insert(cursor.clone());
-        self.list_sessions_page(cwd, Some(&cursor), seen);
+        self.list_sessions_page(cwd, Some(&cursor), seen, true);
         vec![Change::Directory]
     }
 

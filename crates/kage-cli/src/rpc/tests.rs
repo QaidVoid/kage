@@ -9712,6 +9712,44 @@ fn delete_works_after_a_hosted_session_actually_closed() {
     );
 }
 
+#[test]
+fn every_client_hears_of_new_and_deleted_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve_agents(
+        vec![text_turn("done")],
+        dir.path(),
+        dir.path(),
+        default_agents(),
+    );
+    let other = h.connect();
+    let kage = serde_json::json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {"_meta": {"kage": {}}},
+    });
+    other.client.request("initialize", kage).unwrap();
+    let heard = || {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match other.inbox.recv_timeout(left).expect("the client is told") {
+                Inbound::Notification { method, params } if method == "_kage/sessions/changed" => {
+                    return params;
+                }
+                _ => {}
+            }
+        }
+    };
+
+    let prompt = prompt_async(&h.client, &h.session, "go");
+    assert_eq!(heard(), serde_json::json!({}));
+    prompt.recv_timeout(WAIT).unwrap().unwrap();
+    let id = serde_json::json!({"sessionId": h.session});
+    h.client.request("session/close", id.clone()).unwrap();
+    until(|| h.host.workdir(h.id).is_none());
+    h.client.request("_kage/session/delete", id).unwrap();
+    until(|| heard()["deleted"] == serde_json::json!([h.session]));
+}
+
 /// A close report naming a launch the host already replaced is
 /// skipped whole: a reopen keeps its records, and only a report
 /// naming the current launch clears them.

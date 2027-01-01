@@ -1370,6 +1370,15 @@ impl Store {
                 Change::UiCompletions { request, items } => {
                     self.settle_completion(*request, items);
                 }
+                Change::SessionsChanged => {
+                    self.client.list_newest_sessions();
+                }
+                Change::ConfigChanged => {
+                    self.ask_config();
+                    if self.engine_options.is_some() {
+                        self.ask_engine_options();
+                    }
+                }
                 Change::PromptReturned {
                     session_id,
                     content,
@@ -1522,7 +1531,8 @@ impl Store {
     /// success stops watching, a first failure re-issues the load
     /// once, and a second failure says the transcript could not be
     /// restored, with the engine's reason, instead of leaving an empty
-    /// transcript silently. `failure` is the engine's message when the
+    /// transcript silently. A session that is not recorded any more leaves
+    /// the list and the screen. `failure` is the engine's message when the
     /// load failed.
     ///
     /// Returns the session a successful load brought back.
@@ -1531,6 +1541,18 @@ impl Store {
         let Some(reason) = failure else {
             return Some(session);
         };
+        if reason.starts_with("unknown session") {
+            let title = self.display_title(&session);
+            self.client.unlist_session(&session);
+            if self.active.as_deref() == Some(session.as_str()) {
+                self.show_welcome();
+            }
+            self.note(
+                NoticeTone::Warn,
+                format!("\"{title}\" does not exist any more. It was probably deleted."),
+            );
+            return None;
+        }
         if retried {
             let title = self.display_title(&session);
             self.notes.push(Note::new(
@@ -4997,6 +5019,74 @@ mod tests {
             "reject"
         );
         assert_eq!(sent[1].to_value()["params"]["value"], "ask");
+    }
+
+    /// The id of the request for `wanted` among `frames`.
+    fn request_of(frames: &[Frame], wanted: &str) -> u64 {
+        let asked = frames.iter().find_map(|frame| match frame {
+            Frame::Request {
+                id: RequestId::Number(id),
+                method,
+                ..
+            } if method == wanted => Some(*id),
+            _ => None,
+        });
+        asked.expect("the request went out")
+    }
+
+    #[test]
+    fn the_list_follows_what_other_clients_do() {
+        let mut store = welcome_store();
+        let listed = |ids: &[&str]| {
+            let sessions: Vec<_> = ids
+                .iter()
+                .map(|id| serde_json::json!({"sessionId": id, "cwd": "/w"}))
+                .collect();
+            serde_json::json!({"sessions": sessions, "nextCursor": "50"})
+        };
+        let ids = |store: &Store| {
+            let directory = store.state().directory.iter();
+            directory
+                .map(|info| info.session_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let id = store.client.list_newest_sessions();
+        let _ = store.take_outgoing();
+        store.absorb(Frame::Success {
+            id: RequestId::Number(id),
+            result: listed(&["a", "b"]),
+        });
+        assert!(
+            store.take_outgoing().is_empty(),
+            "the older pages are there"
+        );
+
+        store.absorb(Frame::Notification {
+            method: "_kage/sessions/changed".into(),
+            params: serde_json::json!({"deleted": ["a"]}),
+        });
+        assert_eq!(ids(&store), ["b"]);
+        let asked = request_of(&store.take_outgoing(), "session/list");
+        store.absorb(Frame::Success {
+            id: RequestId::Number(asked),
+            result: listed(&["c", "b"]),
+        });
+        assert_eq!(ids(&store), ["b", "c"]);
+    }
+
+    #[test]
+    fn opening_a_deleted_session_says_so_and_leaves_it() {
+        let mut store = welcome_store();
+        store.set_active("gone");
+        let load = request_of(&store.take_outgoing(), "session/load");
+        store.absorb(Frame::Failure {
+            id: RequestId::Number(load),
+            error: kage_client::RpcError::new(-32602, "unknown session gone"),
+        });
+        assert!(store.active.is_none(), "the start screen is back");
+        assert!(store.take_outgoing().is_empty(), "no second try");
+        let notes = store.take_notes();
+        assert!(notes.iter().any(|note| note.text.contains("deleted")));
     }
 
     #[test]

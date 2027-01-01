@@ -438,6 +438,7 @@ impl super::CliAcpAgent {
             SessionError::ExternalFork { .. } => external_backend_error(),
             other => RpcError::internal(other.to_string()),
         })?;
+        self.host.news.sessions();
         Ok(SessionForkResponse {
             session_id: id.to_string(),
             truncated,

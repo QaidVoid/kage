@@ -1409,6 +1409,18 @@ pub struct ConfigSetRequest {
     pub value: Option<serde_json::Value>,
 }
 
+/// `_kage/sessions/changed` notification params: the recorded sessions of
+/// the host changed, whichever client caused it. A client that lists them
+/// asks for the newest page again, which holds every one that is new, was
+/// renamed or was worked on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionsChanged {
+    /// The sessions that were deleted, by id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<String>,
+}
+
 /// The marks the user puts on sessions and models, which every client of
 /// the host shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

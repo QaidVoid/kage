@@ -10,16 +10,17 @@ use std::thread;
 use std::time::Duration;
 
 use kage_acp::acp::SessionConfigSelectOption;
-use kage_acp::agent::{AgentPeer, serve_agent};
+use kage_acp::agent::serve_agent;
 use kage_core::ThinkingLevel;
 use kage_core::config::files::with_imports;
 use kage_core::config::{Config, McpServer as McpSpec};
 use kage_core::environment::Environment;
 use kage_core::permissions::PermissionMode;
 use kage_core::protocol::{
-    Command, CommandId, CommandKind, Event, HostEvent, PermissionDecision, SessionId,
+    Command, CommandId, CommandKind, Envelope, Event, HostEvent, PermissionDecision, SessionId,
 };
 use kage_core::sync::lock;
+use kage_core::{LoopEvent, Role};
 use kage_jsonrpc::RpcError;
 use kage_loop::{AgentContext, LoopConfig};
 use kage_plugin::{
@@ -27,6 +28,7 @@ use kage_plugin::{
 };
 use kage_provider::ProviderRegistry;
 
+use super::news::News;
 use super::options::{Settings, choice};
 use super::projects::Projects;
 use super::{
@@ -148,9 +150,8 @@ pub(crate) struct Host {
     /// The model choices `registry` offers, shared with every
     /// connection so a reload reaches the updates they send.
     models: Arc<RwLock<Arc<[SessionConfigSelectOption]>>>,
-    /// The connected kage clients by connection, told when a reload may
-    /// have changed the models.
-    listeners: Mutex<HashMap<u64, AgentPeer>>,
+    /// Tells every connected kage client what changed.
+    pub(super) news: News,
     /// Held across a reload of the providers, so two at once cannot
     /// leave the older build in effect.
     reloading: Mutex<()>,
@@ -448,7 +449,7 @@ impl Host {
             sessions,
             spec,
             models: Arc::new(RwLock::new(models)),
-            listeners: Mutex::default(),
+            news: News::start(),
             reloading: Mutex::default(),
             aliases: Arc::default(),
             live,
@@ -462,12 +463,10 @@ impl Host {
             projects: OnceLock::new(),
             system_role: Mutex::default(),
         });
-        let open = Arc::clone(&host.open);
+        let of_host = Arc::downgrade(&host);
         host.engine.subscribe(Box::new(move |envelope| {
-            if let Event::Host(HostEvent::StateChanged { state }) = &envelope.event
-                && let Some(open) = lock(&open).get_mut(&envelope.session)
-            {
-                open.settings = Settings::from(state);
+            if let Some(host) = of_host.upgrade() {
+                host.observe(envelope);
             }
         }));
         let live = Arc::clone(&host.live);
@@ -475,6 +474,28 @@ impl Host {
             .subscribe(Box::new(move |envelope| lock(&live).observe(envelope)));
         host.prune_closed_sessions();
         host
+    }
+
+    /// Keeps the settings of the open sessions, and tells the clients when
+    /// the list of recorded sessions shows something else. Agents are not
+    /// in that list.
+    fn observe(&self, envelope: &Envelope) {
+        let mut open = lock(&self.open);
+        let Some(open) = open.get_mut(&envelope.session) else {
+            return;
+        };
+        match &envelope.event {
+            Event::Host(HostEvent::StateChanged { state }) => {
+                open.settings = Settings::from(state);
+            }
+            Event::Host(HostEvent::TitleChanged { .. } | HostEvent::RunEnded { .. }) => {
+                self.news.sessions();
+            }
+            Event::Loop(LoopEvent::MessageAppended { message }) if message.role == Role::User => {
+                self.news.sessions();
+            }
+            _ => {}
+        }
     }
 
     /// Drops the bookkeeping of every hosted session the engine closed
@@ -576,36 +597,8 @@ impl Host {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = models;
         self.engine.commander().set_registry(registry);
-        self.tell_models_changed();
+        self.news.models();
         Ok(())
-    }
-
-    /// Tells the kage client of `connection` from now on when the models
-    /// may have changed.
-    pub(super) fn listen(&self, connection: u64, peer: AgentPeer) {
-        lock(&self.listeners).insert(connection, peer);
-    }
-
-    /// Stops telling the client of `connection`, which is gone.
-    pub(super) fn stop_listening(&self, connection: u64) {
-        lock(&self.listeners).remove(&connection);
-    }
-
-    /// Sends every listening client `_kage/models/changed`, off the
-    /// caller's thread because a client that stopped reading blocks the
-    /// write until its timeout.
-    fn tell_models_changed(&self) {
-        let peers: Vec<AgentPeer> = lock(&self.listeners).values().cloned().collect();
-        if peers.is_empty() {
-            return;
-        }
-        let _ = thread::Builder::new()
-            .name("kage-rpc-models".to_owned())
-            .spawn(move || {
-                for peer in peers {
-                    let _ = peer.notify("_kage/models/changed", serde_json::json!({}));
-                }
-            });
     }
 
     /// Fetches, off the caller's thread, the model list of each custom

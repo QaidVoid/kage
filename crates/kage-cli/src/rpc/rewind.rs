@@ -252,6 +252,7 @@ impl CliAcpAgent {
             }
             other => RpcError::internal(format!("{}: {other}", path.display())),
         })?;
+        self.host.news.session_deleted(client_id);
         Ok(serde_json::json!({}))
     }
 

@@ -50,6 +50,7 @@ mod media;
 mod models;
 #[cfg(unix)]
 mod native;
+mod news;
 mod options;
 mod plugin_files;
 mod plugin_registry;
@@ -1077,7 +1078,7 @@ impl CliAcpAgent {
     }
 
     fn detach(&self) {
-        self.host.stop_listening(self.connection);
+        self.host.news.stop_listening(self.connection);
         lock(&self.ui_watch).stop.store(true, Ordering::SeqCst);
         self.disconnect_external();
         self.host.engine.unsubscribe(self.subscription);
@@ -1127,7 +1128,7 @@ impl Agent for CliAcpAgent {
             .as_ref()
             .is_some_and(|meta| meta.kage.is_some());
         if kage_client {
-            self.host.listen(self.connection, self.peer.clone());
+            self.host.news.listen(self.connection, self.peer.clone());
         }
         self.subagents.store(
             req.client_capabilities.supports_subagents(),
@@ -1497,6 +1498,7 @@ impl Agent for CliAcpAgent {
         let path =
             Config::default_path().ok_or_else(|| RpcError::internal("no user config directory"))?;
         config_set::set(&path, &req.path, req.value.as_ref())?;
+        self.host.news.config();
         if req
             .path
             .first()
@@ -1556,6 +1558,7 @@ impl Agent for CliAcpAgent {
             }
         })
         .map_err(RpcError::internal)?;
+        self.host.news.config();
         self.host.reload_providers().map_err(RpcError::internal)?;
         self.host.fetch_missing_lists();
         Ok(serde_json::json!({}))
@@ -1570,7 +1573,9 @@ impl Agent for CliAcpAgent {
     }
 
     fn marks_set(&self, req: MarksSetRequest) -> Result<Marks, RpcError> {
-        crate::state::set_marks(&req).map_err(RpcError::internal)
+        let marks = crate::state::set_marks(&req).map_err(RpcError::internal)?;
+        self.host.news.config();
+        Ok(marks)
     }
 
     fn themes(&self, _req: ThemesRequest) -> Result<ThemesResult, RpcError> {
@@ -1592,6 +1597,7 @@ impl Agent for CliAcpAgent {
     fn plugin_remove(&self, req: PluginRemoveRequest) -> Result<serde_json::Value, RpcError> {
         let dir = crate::plugins_dir().map_err(RpcError::internal)?;
         plugin_files::remove(&dir, &req)?;
+        self.host.news.config();
         Ok(serde_json::json!({}))
     }
 
@@ -1606,7 +1612,9 @@ impl Agent for CliAcpAgent {
         &self,
         req: RegistryInstallRequest,
     ) -> Result<RegistryInstallResult, RpcError> {
-        plugin_registry::install(&req)
+        let installed = plugin_registry::install(&req)?;
+        self.host.news.config();
+        Ok(installed)
     }
 
     fn session_fork(&self, req: SessionForkRequest) -> Result<SessionForkResponse, RpcError> {
@@ -1775,6 +1783,7 @@ impl Agent for CliAcpAgent {
         let path =
             Config::default_path().ok_or_else(|| RpcError::internal("no user config directory"))?;
         registry::set(&path, &req)?;
+        self.host.news.config();
         self.options_list(ConfigGetRequest::default())
     }
 
@@ -1880,7 +1889,9 @@ impl Agent for CliAcpAgent {
             });
         }
         req.prompt = self.save_pastes(req.prompt);
-        prepared.session.prompt(prepared.ticket, req)
+        let answer = prepared.session.prompt(prepared.ticket, req);
+        self.host.news.sessions();
+        answer
     }
 
     fn prompt(&self, req: PromptRequest, ctx: &PromptContext) -> Result<PromptResponse, RpcError> {

@@ -213,6 +213,15 @@ pub enum Change {
         /// What the session spent and did.
         report: Box<SessionUsageResponse>,
     },
+    /// The recorded sessions changed, through whichever client, so a
+    /// client that shows them asks with [`Client::list_newest_sessions`].
+    /// Deleted ones are out of the directory already.
+    ///
+    /// [`Client::list_newest_sessions`]: crate::Client::list_newest_sessions
+    SessionsChanged,
+    /// The user's config or marks changed, through whichever client, so a
+    /// client that shows them asks for them again.
+    ConfigChanged,
     /// A `_kage/session/delete` answer arrived: the recorded session is
     /// gone.
     Deleted {
@@ -399,7 +408,9 @@ impl Change {
             | Self::Failed { .. }
             | Self::Ui
             | Self::UiOutput { .. }
-            | Self::Dialog => None,
+            | Self::Dialog
+            | Self::SessionsChanged
+            | Self::ConfigChanged => None,
         }
     }
 }

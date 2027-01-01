@@ -839,6 +839,13 @@ impl Draft {
     /// numbers `below` does not use.
     #[must_use]
     pub fn above(mut self, below: Self) -> Self {
+        if self.text.trim().is_empty() {
+            self.images.extend(below.images);
+            return Self {
+                images: self.images,
+                ..below
+            };
+        }
         let used = below.pastes.iter().map(|paste| paste.id).max().unwrap_or(0);
         self.pastes.sort_by_key(|paste| std::cmp::Reverse(paste.id));
         for paste in &mut self.pastes {

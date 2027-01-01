@@ -719,7 +719,8 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
             }
         }
         if cleared {
-            draft.set(next);
+            let typed = draft.end_recall(&store.borrow());
+            draft.set(typed.above(next));
             reading.show_end();
         }
     }
@@ -815,8 +816,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 if !on_last_line(editor, up) {
                     return Handled::Yes;
                 }
-                let sent = input_store.borrow().sent_prompts();
-                let recalled = draft.recall(&sent, up);
+                let recalled = draft.recall(&input_store, up);
                 if recalled {
                     menu.close();
                 }

@@ -1434,7 +1434,7 @@ fn user_action_strip(
                 let copy = copy_button(move || value.clone());
                 let editing = editing.clone();
                 let edit = action_button("pencil", "Edit and resend", move || {
-                    let held = editing.draft.get();
+                    let held = editing.draft.typed(&editing.store.borrow());
                     let text = editing.store.borrow_mut().edit_prompt(index, held);
                     if let Some(text) = text {
                         editing.draft.replace(text);

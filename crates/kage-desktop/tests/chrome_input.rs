@@ -1291,6 +1291,30 @@ fn the_up_key_walks_back_through_the_prompts_of_the_session() {
         key(&mut app, Key::ArrowDown);
     }
     assert_eq!(shown(), "half", "the draft comes back after the newest");
+
+    key(&mut app, Key::ArrowUp);
+    click(&mut app, SECOND_PROMPT);
+    state.apply_event(&Event::Frame(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "second", "update": {
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "sent there"},
+        }}),
+    }));
+    app.frame();
+    type_text(&mut app, "other");
+    key(&mut app, Key::ArrowUp);
+    assert_eq!(shown(), "sent there");
+    click(&mut app, FIRST_PROMPT);
+    assert_eq!(shown(), "line one\nline two");
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "!");
+    let _ = state.store.borrow_mut().take_outgoing();
+    key(&mut app, Key::Enter);
+    let (_, params) = request(state.store.borrow_mut().take_outgoing(), "session/prompt");
+    assert_eq!(params["prompt"][0]["text"], "line one\nline two!");
+    assert_eq!(shown(), "half", "sending an earlier prompt keeps the draft");
 }
 
 #[test]

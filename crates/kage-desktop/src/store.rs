@@ -2420,32 +2420,37 @@ impl Store {
         let Some(edit) = self.edits.remove(session) else {
             return;
         };
-        if edit.draft != Draft::default() {
-            self.put_above(session, edit.draft);
-        }
+        self.put_above(session, edit.draft);
         self.note(
             NoticeTone::Info,
             "kage cannot find the message you were editing any more. Sending adds a new one.",
         );
     }
 
-    /// The prompts of the active session, each once and the newest first.
+    /// The prompt of the active session with `newer` later ones, where the
+    /// same words count once and images without words not at all.
     #[must_use]
-    pub fn sent_prompts(&self) -> Vec<Draft> {
-        let mut sent: Vec<Draft> = Vec::new();
-        let items = self
-            .active_session()
-            .map_or(&[][..], |session| &session.items);
-        for item in items.iter().rev() {
-            if let TranscriptItem::User { content, .. } = item {
-                let prompt = Draft::from_blocks(content);
-                let known = sent.iter().any(|earlier| earlier.text == prompt.text);
-                if !known && !prompt.text.trim().is_empty() {
-                    sent.push(prompt);
-                }
-            }
-        }
-        sent
+    pub fn sent_prompt(&self, newer: usize) -> Option<Draft> {
+        let mut seen = HashSet::new();
+        let items = self.active_session()?.items.iter().rev();
+        items
+            .filter_map(|item| match item {
+                TranscriptItem::User { content, .. } => Some(content),
+                _ => None,
+            })
+            .filter(|content| {
+                let words: Vec<&str> = content.iter().filter_map(ContentBlock::as_text).collect();
+                words.iter().any(|part| !part.trim().is_empty()) && seen.insert(words)
+            })
+            .nth(newer)
+            .map(|content| Draft::from_blocks(content))
+    }
+
+    /// The session whose draft the composer shows, `None` for the welcome
+    /// pane.
+    #[must_use]
+    pub fn drafted(&self) -> Option<&str> {
+        self.drafted.as_deref()
     }
 
     /// Whether the next prompt sent to the active session takes the place

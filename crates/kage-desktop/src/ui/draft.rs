@@ -3,6 +3,7 @@
 //! images that go along.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -21,6 +22,7 @@ use smudge::text::{CaretRange, Editor, TextDocument};
 
 use super::StoreCell;
 use super::kage_palette::{KAGE_HOVER, KAGE_MUTED};
+use crate::store::Store;
 
 /// What the line over the composer says while an earlier prompt is edited.
 const EDIT_NOTE: &str =
@@ -51,8 +53,8 @@ pub struct ComposerDraft {
     /// The drafts [`Self::replace`] took off the screen, the last one at
     /// the end.
     replaced: Rc<RefCell<Vec<Draft>>>,
-    /// The earlier prompt on screen, while the user walks through them.
-    recalled: Rc<RefCell<Option<Recalled>>>,
+    /// How far the user walked through the earlier prompts of each session.
+    recalled: Rc<RefCell<HashMap<String, Recalled>>>,
 }
 
 /// An earlier prompt shown by [`ComposerDraft::recall`].
@@ -61,7 +63,8 @@ struct Recalled {
     at: usize,
     /// Its text. Once the user edits it, it is a draft of its own.
     text: String,
-    /// What the composer held before the walk.
+    /// What the composer held before the walk, without its images, which
+    /// stay in it.
     draft: Draft,
 }
 
@@ -125,39 +128,81 @@ impl ComposerDraft {
     }
 
     /// Shows the prompt sent before the one on screen, or the one after it.
-    /// After the newest comes what the composer held at the start. `sent`
-    /// has the prompts with the newest first. The images in the composer stay.
-    /// Reports whether it took a step.
-    pub(super) fn recall(&self, sent: &[Draft], before: bool) -> bool {
-        let now = self.get();
-        let images = now.images.clone();
-        let walk = self.recalled.take().filter(|walk| walk.text == now.text);
-        let (at, draft) = match (walk, before) {
-            (Some(walk), true) => (walk.at + 1, walk.draft),
-            (None, true) => (0, now),
-            (Some(walk), false) if walk.at > 0 => (walk.at - 1, walk.draft),
-            (Some(walk), false) => {
-                self.set(walk.draft);
-                return true;
-            }
-            (None, false) => return false,
-        };
-        let at = at.min(sent.len().saturating_sub(1));
-        let Some(next) = sent.get(at) else {
+    /// After the newest comes what the composer held at the start. The images
+    /// in the composer stay. Reports whether the user walks through them.
+    pub(super) fn recall(&self, store: &StoreCell, before: bool) -> bool {
+        let next = self.step(&store.borrow(), before);
+        let Some(next) = next else {
             return false;
         };
-        self.recalled.replace(Some(Recalled {
+        let end = next.text.len();
+        self.show(self.with_images(next), end);
+        true
+    }
+
+    /// What [`Self::recall`] shows next, the oldest prompt again after
+    /// itself. `None` when the user does not walk through them.
+    fn step(&self, store: &Store, before: bool) -> Option<Draft> {
+        let session = store.drafted()?;
+        let text = self.text.read(ToString::to_string);
+        let mut walks = self.recalled.borrow_mut();
+        let at = match walks.get(session).filter(|walk| walk.text == text) {
+            Some(walk) if before => walk.at + 1,
+            Some(walk) if walk.at == 0 => return walks.remove(session).map(|walk| walk.draft),
+            Some(walk) => walk.at - 1,
+            None if before => 0,
+            None => return None,
+        };
+        let Some(next) = store.sent_prompt(at) else {
+            return (at > 0).then(|| self.get());
+        };
+        let draft = match walks.remove(session) {
+            Some(walk) if walk.text == text => walk.draft,
+            walk => {
+                let held = walk.map(|walk| walk.draft).unwrap_or_default();
+                Draft {
+                    images: Vec::new(),
+                    ..self.get().above(held)
+                }
+            }
+        };
+        let walk = Recalled {
             at,
             text: next.text.clone(),
             draft,
-        }));
-        let end = next.text.len();
-        let next = Draft {
-            images,
-            ..next.clone()
         };
-        self.show(next, end);
-        true
+        walks.insert(session.to_owned(), walk);
+        Some(next)
+    }
+
+    /// Ends the walk through the earlier prompts of the session on screen and
+    /// returns what the composer held before it.
+    pub(super) fn end_recall(&self, store: &Store) -> Draft {
+        let session = store.drafted();
+        let walk = session.and_then(|id| self.recalled.borrow_mut().remove(id));
+        walk.map(|walk| walk.draft).unwrap_or_default()
+    }
+
+    /// What the user typed: the draft on screen, or the one under the earlier
+    /// prompt that [`Self::recall`] shows, which ends the walk.
+    pub(super) fn typed(&self, store: &Store) -> Draft {
+        let now = self.get();
+        let session = store.drafted();
+        let walks = self.recalled.borrow();
+        let walk = session.and_then(|id| walks.get(id));
+        if walk.is_none_or(|walk| walk.text != now.text) {
+            return now;
+        }
+        drop(walks);
+        self.with_images(self.end_recall(store))
+    }
+
+    /// `draft` with the images that are in the composer.
+    fn with_images(&self, draft: Draft) -> Draft {
+        Draft {
+            images: self.images.read(Clone::clone),
+            ..draft
+        }
     }
 
     /// Adds `text` to the end of the draft, apart from the word before it.

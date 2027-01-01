@@ -117,7 +117,7 @@ impl Palette {
             let _ = write!(css, " --{name}: #{r:02x}{g:02x}{b:02x}{a:02x};");
         }
         css.push_str(" }");
-        css.push_str(FOCUS_CSS);
+        css.push_str(include_str!("kage.css"));
         Stylesheet::parse("kage.css", &css)
     }
 
@@ -127,19 +127,6 @@ impl Palette {
         app.add_stylesheet(self.sheet());
     }
 }
-
-/// Draws a ring around what the keyboard moved the focus to, the lower
-/// shadow as its line and the upper one as its gap. A text field shows its
-/// caret and its border instead.
-const FOCUS_CSS: &str = "
-*:focus-visible {
-    box-shadow: 0 0 0 4px var(--focus-ring), 0 0 0 2px var(--kage_bg);
-}
-text-input:focus-visible, text-area:focus-visible { box-shadow: none; }
-.focus-inside:focus-visible {
-    box-shadow: 0 0 0 0 var(--focus-ring), 0 0 0 -2px var(--kage_bg);
-}
-";
 
 /// The class of a view that draws its focus ring inside its own edge,
 /// because the list around it clips what reaches over it.

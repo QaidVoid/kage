@@ -1341,3 +1341,33 @@ fn capture_what_kage_told_the_model() {
     settle(&mut app);
     snap(&mut app, "49-injected");
 }
+
+#[test]
+#[ignore = "writes captures for a person to look at"]
+fn capture_an_answer() {
+    let (mut app, state) = shell();
+    let answer = "The guide is in [the docs](https://example.com/guide), and the check is in \
+        [store.rs](src/store.rs:12).\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n\
+        ```\nno language here\n```\n\n| Name | Count |\n| - | -: |\n| one | 1 |\n| two | 2 |\n";
+    state.store.borrow_mut().absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "drive", "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": answer},
+        }}),
+    });
+    state.refresh();
+    settle(&mut app);
+    let cell = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some("two"))
+        .expect("the table shows");
+    let (x, y) = center(cell.bounds);
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position: Point { x, y },
+    });
+    settle(&mut app);
+    snap(&mut app, "51-answer");
+}

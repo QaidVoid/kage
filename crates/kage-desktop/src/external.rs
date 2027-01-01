@@ -3,25 +3,44 @@
 //! plays it. The shell draws no player, so the native build writes a clip to a temp file and opens
 //! it, and the browser build plays it through an audio element.
 
+/// Whether `target` is a link for a browser or a mail program, the only
+/// ones to open from a text a model wrote.
+pub(crate) fn is_web_link(target: &str) -> bool {
+    let target = target.to_ascii_lowercase();
+    ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| target.starts_with(scheme))
+}
+
+/// Opens the web link `url` in a new tab.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn open_link(url: &str) {
+    let opened = web_sys::window()
+        .map(|window| window.open_with_url_and_target_and_features(url, "_blank", "noopener"));
+    if let Some(Err(error)) = opened {
+        crate::warn(&format!("{url} did not open: {error:?}"));
+    }
+}
+
+/// Opens the web link `url` in the browser of the system.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_link(url: &str) {
+    open(url.as_ref());
+}
+
 /// Opens `target`, a URL or a file path, with the system's default app
-/// and does not wait for it.
+/// and does not wait for it. No shell reads `target`, so a link cannot
+/// carry a command.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open(target: &std::ffi::OsStr) {
-    let opened = if cfg!(windows) {
-        std::process::Command::new("cmd")
-            .args([
-                std::ffi::OsStr::new("/C"),
-                "start".as_ref(),
-                "".as_ref(),
-                target,
-            ])
-            .spawn()
+    let program = if cfg!(windows) {
+        "explorer"
     } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(target).spawn()
+        "open"
     } else {
-        std::process::Command::new("xdg-open").arg(target).spawn()
+        "xdg-open"
     };
-    if let Err(error) = opened {
+    if let Err(error) = std::process::Command::new(program).arg(target).spawn() {
         crate::warn(&format!("{} did not open: {error}", target.display()));
     }
 }

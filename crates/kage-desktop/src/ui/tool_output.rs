@@ -53,6 +53,12 @@ pub struct ToolJumps {
 }
 
 impl ToolJumps {
+    /// Shows the file `path` of the workdir in the Files tab.
+    pub(super) fn show_file(&self, path: &str) {
+        self.store.borrow_mut().fs_read(path);
+        self.show_tab(1);
+    }
+
     fn show_tab(&self, tab: usize) {
         self.tab.set(tab);
         self.open.set(true);
@@ -158,8 +164,7 @@ pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement
                     let jumps = jumps.clone();
                     let path = path.clone();
                     action("Open", move || {
-                        jumps.store.borrow_mut().fs_read(&path);
-                        jumps.show_tab(1);
+                        jumps.show_file(&path);
                     })
                 }),
             )),

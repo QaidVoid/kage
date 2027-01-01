@@ -26,13 +26,40 @@ use smudge::core::window::Cursor;
 use smudge::image::{ImageSource, LoadState};
 use smudge::markdown::MarkdownOptions;
 
-/// The markdown options kage's transcript views share.
+/// The markdown options kage's transcript views share. A link to a file
+/// opens through `jumps`.
 ///
 /// Footnotes render by default. Math is recognized when a resolver is
 /// present. Smudge ships no TeX renderer, so a TeX expression keeps its
 /// source as inline code, which is the same output the old shell gave.
-pub(crate) fn markdown_options() -> MarkdownOptions {
-    MarkdownOptions::default().math(|_tex, _style| None)
+pub(crate) fn markdown_options(jumps: Option<&ToolJumps>) -> MarkdownOptions {
+    let jumps = jumps.cloned();
+    MarkdownOptions::default()
+        .math(|_tex, _style| None)
+        .code_header(true)
+        .link_hints(true)
+        .on_link(move |target| {
+            if crate::external::is_web_link(target) {
+                crate::external::open_link(target);
+            } else if let (Some(jumps), Some(path)) = (&jumps, linked_file(target)) {
+                jumps.show_file(path);
+            }
+        })
+}
+
+/// The path a link to a file names, without the line it points at, or
+/// `None` for a link to something else.
+#[must_use]
+pub fn linked_file(target: &str) -> Option<&str> {
+    let path = target.split('#').next().unwrap_or_default();
+    let mut path = path;
+    while let Some((head, line)) = path.rsplit_once(':') {
+        if line.is_empty() || !line.bytes().all(|byte| byte.is_ascii_digit()) {
+            break;
+        }
+        path = head;
+    }
+    (!path.is_empty() && !path.contains(':')).then_some(path)
 }
 use smudge::prelude::*;
 use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
@@ -791,7 +818,7 @@ fn item_row(
                 TranscriptRow::Markdown(reply) => panel()
                     .width(pct(100.0))
                     .column()
-                    .child(reply.view())
+                    .child(reply.view(Some(jumps)))
                     .into_any(),
             });
         }
@@ -1043,14 +1070,9 @@ fn row_body(
             }
             body.child(panel().height(px(14.0))).into_any()
         }
-        TranscriptItem::Injected(part) => injected_row(part, index, fold),
+        TranscriptItem::Injected(part) => injected_row(part, index, fold, jumps),
         TranscriptItem::Assistant { .. } => match row {
-            TranscriptRow::Markdown(reply) => panel()
-                .width(pct(100.0))
-                .column()
-                .padding_xy(PROSE_PAD)
-                .child(reply.view())
-                .into_any(),
+            TranscriptRow::Markdown(reply) => answer(reply, jumps),
             TranscriptRow::Plain(text) => panel()
                 .width(pct(100.0))
                 .column()
@@ -1119,7 +1141,7 @@ fn row_body(
         } => decision_row(subject, label, *allowed, feedback.as_deref()),
         TranscriptItem::Media { .. } => column().into_any(),
         TranscriptItem::Plan { .. } => match row {
-            TranscriptRow::Markdown(reply) => panel().child(reply.view()).into_any(),
+            TranscriptRow::Markdown(reply) => panel().child(reply.view(jumps)).into_any(),
             TranscriptRow::Plain(text) => label(text.clone()).into_any(),
         },
     }
@@ -1231,6 +1253,82 @@ fn action_button(
     tip: &'static str,
     on_press: impl Fn() + 'static,
 ) -> Element<Panel> {
+    action_frame(tip, move || tip, on_press).child(super::controls::icon(glyph, 13.0, || {
+        super::kage_palette::KAGE_MUTED
+    }))
+}
+
+/// How long a copy button shows its check mark.
+const COPIED_FOR: Duration = Duration::from_millis(1500);
+
+/// A button that copies `text` and shows a check mark for a moment.
+fn copy_button(text: impl Fn() -> String + 'static) -> Element<Panel> {
+    let copied = RwSignal::new(false);
+    let (tip, mark) = (copied.clone(), copied.clone());
+    action_frame(
+        "Copy",
+        move || if tip.get() { "Copied" } else { "Copy" },
+        move || {
+            let text = text();
+            smudge::core::clipboard::with(move |clipboard| clipboard.set(text));
+            copied.set(true);
+            let copied = copied.clone();
+            smudge::core::timer::after(COPIED_FOR, move || copied.set(false));
+        },
+    )
+    .child(for_each(
+        move || vec![mark.get()],
+        |done| *done,
+        |done| {
+            if done {
+                super::controls::icon("check", 13.0, || super::kage_palette::KAGE_OK).into_any()
+            } else {
+                super::controls::icon("copy", 13.0, || super::kage_palette::KAGE_MUTED).into_any()
+            }
+        },
+    ))
+}
+
+/// An answer, with a copy button in its corner while the pointer is over
+/// it.
+fn answer(reply: &Rc<super::reply::Reply>, jumps: Option<&ToolJumps>) -> AnyElement {
+    let over = RwSignal::new(false);
+    let (shown, copied) = (over.clone(), Rc::clone(reply));
+    panel()
+        .width(pct(100.0))
+        .column()
+        .padding_xy(PROSE_PAD)
+        .on_hover(move |inside| over.set(inside))
+        .child(reply.view(jumps))
+        .child(
+            show(
+                move || shown.get(),
+                move || {
+                    let reply = Rc::clone(&copied);
+                    copy_button(move || reply.text())
+                        .background(super::kage_palette::KAGE_RAISED)
+                        .border(1.0)
+                        .border_color(super::kage_palette::KAGE_LINE)
+                },
+            )
+            .absolute()
+            .inset(smudge::core::style::Edges {
+                top: px(-12.0),
+                right: px(0.0),
+                bottom: Length::Auto,
+                left: Length::Auto,
+            }),
+        )
+        .into_any()
+}
+
+/// The frame of an icon button: a square named `name` with a tooltip.
+fn action_frame(
+    name: &'static str,
+    tip: impl Fn() -> &'static str + 'static,
+    on_press: impl Fn() + 'static,
+) -> Element<Panel> {
+    let tip = Rc::new(tip);
     panel()
         .width(px(USER_ACTION))
         .height(px(USER_ACTION))
@@ -1240,14 +1338,14 @@ fn action_button(
         .hover(|patch| patch.background(super::kage_palette::KAGE_FILL_HOVER))
         .role(smudge::core::semantics::Role::Button)
         .activate_on_keys()
-        .accessible_label(tip)
-        .accessible_description(tip)
-        .tooltip(move || action_tip(tip))
+        .accessible_label(name)
+        .accessible_description({
+            let tip = Rc::clone(&tip);
+            move || tip().to_owned()
+        })
+        .tooltip(move || action_tip(tip()))
         .cursor(Cursor::Pointer)
         .on_press(on_press)
-        .child(super::controls::icon(glyph, 13.0, || {
-            super::kage_palette::KAGE_MUTED
-        }))
 }
 
 /// The tooltip chip under an action button or a minimap mark.
@@ -1302,10 +1400,7 @@ fn user_action_strip(
             move || hovered.get(),
             move || {
                 let value = copy_text.clone();
-                let copy = action_button("copy", "Copy", move || {
-                    let value = value.clone();
-                    smudge::core::clipboard::with(move |clipboard| clipboard.set(value));
-                });
+                let copy = copy_button(move || value.clone());
                 let editing = editing.clone();
                 let edit = action_button("pencil", "Edit and resend", move || {
                     let held = editing.draft.get();
@@ -1806,10 +1901,15 @@ fn thinking_row(
 
 /// What kage told the model in the user's place, as a row of its own: a
 /// note is one line, and the rest opens to show what it says.
-fn injected_row(part: &Injected, index: usize, fold: &RwSignal<detail::FoldState>) -> AnyElement {
+fn injected_row(
+    part: &Injected,
+    index: usize,
+    fold: &RwSignal<detail::FoldState>,
+    jumps: Option<&ToolJumps>,
+) -> AnyElement {
     let (icon, verb, target, meta, body) = match part {
         Injected::Note { label, .. } => ("info", label.clone(), None, Vec::new(), String::new()),
-        Injected::Shell(run) => return tool_card(&shell_call(run), None, index, fold, None),
+        Injected::Shell(run) => return tool_card(&shell_call(run), None, index, fold, jumps),
         Injected::Report(report) => {
             let outcome = match report.state {
                 ReportState::Started => "started",
@@ -1859,6 +1959,7 @@ fn injected_row(part: &Injected, index: usize, fold: &RwSignal<detail::FoldState
         let fold = fold.clone();
         move || fold.update(|state| state.toggle(index))
     };
+    let jumps = jumps.cloned();
     let name = verb.clone();
     let head = RowHead {
         lead,
@@ -1883,7 +1984,7 @@ fn injected_row(part: &Injected, index: usize, fold: &RwSignal<detail::FoldState
                     width: 22.0,
                     height: 4.0,
                 })
-                .child(Reply::new(&body, false).view())
+                .child(Reply::new(&body, false).view(jumps.as_ref()))
         }))
         .into_any()
 }

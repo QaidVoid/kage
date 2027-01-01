@@ -10,6 +10,7 @@ use smudge::markdown::{MarkdownSource, markdown_blocks};
 use smudge::prelude::*;
 use web_time::Instant;
 
+use super::tool_output::ToolJumps;
 use super::transcript::markdown_options;
 
 /// An assistant message.
@@ -187,13 +188,23 @@ impl Reply {
         }
     }
 
-    /// The message as Markdown, over the line about a table to come.
+    /// The Markdown that arrived so far.
     #[must_use]
-    pub fn view(&self) -> Element<Panel> {
+    pub fn text(&self) -> String {
+        match self.live.borrow().as_ref() {
+            Some(live) => live.text.clone(),
+            None => self.source.text().trim_end().to_owned(),
+        }
+    }
+
+    /// The message as Markdown, over the line about a table to come. A
+    /// link to a file opens through `jumps`.
+    #[must_use]
+    pub fn view(&self, jumps: Option<&ToolJumps>) -> Element<Panel> {
         let (writing, note) = (self.writing.clone(), self.writing.clone());
         column()
             .width(pct(100.0))
-            .child(markdown_blocks(&self.source, markdown_options()))
+            .child(markdown_blocks(&self.source, markdown_options(jumps)))
             .child(show(
                 move || writing.get().is_some(),
                 move || {

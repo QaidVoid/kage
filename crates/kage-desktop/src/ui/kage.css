@@ -1,0 +1,25 @@
+/* A ring around what the keyboard moved the focus to. The lower shadow is
+   the ring and the upper one the gap between it and the view. A text field
+   marks itself with its border. */
+*:focus-visible {
+    box-shadow: 0 0 0 4px var(--focus-ring), 0 0 0 2px var(--kage_bg);
+}
+text-input:focus-visible, text-area:focus-visible { box-shadow: none; }
+.focus-inside:focus-visible {
+    box-shadow: 0 0 0 0 var(--focus-ring), 0 0 0 -2px var(--kage_bg);
+}
+
+rich-text::link { color: var(--accent); text-decoration: underline; }
+
+code-header { padding: 4px 0 0; }
+code-header > label { font-size: 11px; }
+code-header > button {
+    min-height: 0;
+    padding: 3px 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    background-color: transparent;
+    transition: spring(20 9 1);
+}
+code-header > button:hover { background-color: var(--surface); }
+code-header > button:active { color: var(--accent); transition: spring(900 60 1); }

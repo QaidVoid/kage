@@ -781,3 +781,85 @@ fn press(app: &mut App, label: &str) {
     app.frame();
     app.frame();
 }
+
+/// Holds the primary button from `from` to `to`.
+fn drag(app: &mut App, from: Point, to: Point) {
+    let (pointer, button) = (Pointer::MOUSE, PointerButton::Primary);
+    let moved = |position| InputEvent::PointerMoved { pointer, position };
+    app.handle_event(moved(from));
+    app.frame();
+    app.handle_event(InputEvent::PointerDown {
+        pointer,
+        position: from,
+        button,
+    });
+    app.handle_event(moved(to));
+    app.handle_event(InputEvent::PointerUp {
+        pointer,
+        position: to,
+        button,
+    });
+    app.frame();
+    app.frame();
+}
+
+/// The left end of the text `text`, and a point on its line `along` of it.
+fn on_text(app: &App, text: &str, along: f32) -> (Point, Point) {
+    let bounds = node(app, text).bounds;
+    let y = f32::midpoint(bounds.y0, bounds.y1);
+    let at = |x| Point { x, y };
+    (
+        at(bounds.x0 + 1.0),
+        at(bounds.x0 + bounds.width() * along - 1.0),
+    )
+}
+
+#[test]
+fn an_answer_copies_its_markdown_and_says_so_for_a_moment() {
+    let clock = VirtualClock::new(Instant::now());
+    let (mut app, state) = mount_with(clock.clone().into());
+    let clipboard = smudge::core::clipboard::MemoryClipboard::default();
+    app.set_clipboard(Box::new(clipboard.clone()));
+    let table = "| a | b |\n| - | - |\n| 1 | **2** |";
+    text(&mut app, &state, table);
+    let (corner, _) = on_text(&app, "a", 0.0);
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: Pointer::MOUSE,
+        position: corner,
+    });
+    app.frame();
+    let bounds = node(&app, "Copy").bounds;
+    let button = Point {
+        x: f32::midpoint(bounds.x0, bounds.x1),
+        y: f32::midpoint(bounds.y0, bounds.y1),
+    };
+    drag(&mut app, button, button);
+    let mut clipboard = clipboard;
+    assert_eq!(
+        smudge::core::clipboard::Clipboard::get(&mut clipboard).as_deref(),
+        Some(table)
+    );
+    let says = |app: &App| node(app, "Copy").description;
+    assert_eq!(says(&app).as_deref(), Some("Copied"));
+    clock.advance(Duration::from_secs(2));
+    app.frame();
+    assert_eq!(says(&app).as_deref(), Some("Copy"));
+}
+
+#[test]
+fn a_link_to_a_file_shows_the_file_in_the_side_panel() {
+    let (mut app, state) = mount();
+    let _ = state.store.borrow_mut().take_outgoing();
+    text(&mut app, &state, "[the store](src/store.rs:12)");
+    let (link, _) = on_text(&app, "the store", 0.0);
+    drag(&mut app, link, link);
+    let asked = state.store.borrow_mut().take_outgoing();
+    assert!(
+        asked.iter().any(|frame| matches!(frame,
+            Frame::Request { method, params, .. }
+                if method == "_kage/fs" && params["path"] == "src/store.rs")),
+        "{asked:?}"
+    );
+    assert!(state.workbench_open.get());
+    assert_eq!(state.workbench_tab.get(), 1);
+}

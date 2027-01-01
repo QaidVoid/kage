@@ -1,6 +1,7 @@
-//! What a user sees of the packages of a project: their slash commands,
-//! their dialogs and the file restores. The question about this window's own
-//! preferences is among them, because it opens over the same shell.
+//! What a user sees of a project: the slash commands and the dialogs of its
+//! packages, the file restores and the question whether to trust it. The
+//! question about this window's own preferences is among them, because it
+//! opens over the same shell.
 
 use std::rc::Rc;
 
@@ -568,4 +569,60 @@ fn a_package_command_takes_a_key_by_pressing_it_on_the_keyboard_page() {
         open,
         "a key that was not saved goes back"
     );
+}
+
+/// What a project asks to be trusted with, under `digest`.
+fn asks(item: &str, digest: &str) -> Value {
+    json!({ "asks": { "items": [item], "digest": digest } })
+}
+
+#[test]
+fn a_project_is_trusted_with_what_the_user_reviewed() {
+    let mut desktop = Desktop::with_commands(&json!([]));
+    let waiting = "This project has settings that kage ignores until you trust it";
+    assert!(!desktop.shows(waiting));
+    assert_eq!(desktop.asked("_kage/trust").1, json!({ "cwd": "/project" }));
+    desktop.answer("_kage/trust", asks("MCP server `a`: run-a", "one"));
+    assert!(desktop.shows(waiting));
+    assert!(!desktop.shows("MCP server `a`: run-a"));
+
+    desktop.click("Review");
+    assert!(desktop.shows("MCP server `a`: run-a"));
+    desktop.click("Trust Project");
+    assert_eq!(
+        desktop.asked("_kage/trust").1,
+        json!({ "cwd": "/project", "approve": "one" })
+    );
+    desktop.answer("_kage/trust", asks("MCP server `b`: run-b", "two"));
+    assert!(
+        desktop.shows("The project changed while you were reading. This is what it asks for now.")
+    );
+    assert!(desktop.shows("MCP server `b`: run-b"));
+    assert!(!desktop.shows("MCP server `a`: run-a"));
+
+    desktop.click("Trust Project");
+    assert_eq!(desktop.asked("_kage/trust").1["approve"], "two");
+    desktop.answer("_kage/trust", json!({}));
+    assert!(!desktop.shows("MCP server `b`: run-b"), "the review closed");
+    assert!(!desktop.shows(waiting));
+}
+
+#[test]
+fn a_project_put_off_asks_again_only_once_it_changed() {
+    let mut desktop = Desktop::with_commands(&json!([]));
+    desktop.answer("_kage/trust", asks("MCP server `a`: run-a", "one"));
+    desktop.click("Not Now");
+    assert!(!desktop.shows("Review"));
+    let changed = |desktop: &mut Desktop, digest| {
+        desktop.sent.clear();
+        desktop.receive(Frame::Notification {
+            method: "_kage/config/changed".to_owned(),
+            params: json!({}),
+        });
+        desktop.answer("_kage/trust", asks("MCP server `a`: run-a", digest));
+    };
+    changed(&mut desktop, "one");
+    assert!(!desktop.shows("Review"));
+    changed(&mut desktop, "two");
+    assert!(desktop.shows("Review"));
 }

@@ -24,6 +24,7 @@ use kage_client::wire::{NoticeTone, UserTheme};
 
 use crate::gate::Report;
 use crate::package_dialog::PackageDialog;
+use crate::project_trust::TrustAsk;
 use crate::shortcuts::Shortcuts;
 use crate::store::{FoldersRead, Store};
 use crate::transport::{Event, State, Transport};
@@ -280,6 +281,10 @@ pub struct AppState {
     /// What this client has that the host lacks, while the user is asked
     /// what becomes of it. Empty for nothing to ask.
     pub(super) share_offer: RwSignal<String>,
+    /// What the project in view asks to be trusted with, if anything.
+    pub trust_ask: RwSignal<Option<TrustAsk>>,
+    /// Whether the user reviews [`AppState::trust_ask`].
+    pub trust_open: RwSignal<bool>,
     /// Whether the context gauge popover shows.
     pub gauge_open: RwSignal<bool>,
     /// Whether the settings dialog shows.
@@ -473,6 +478,8 @@ impl AppState {
             rewind_rev: RwSignal::new(0),
             package_dialog: RwSignal::new(None),
             share_offer: RwSignal::new(String::new()),
+            trust_ask: RwSignal::new(None),
+            trust_open: RwSignal::new(false),
             gauge_open: RwSignal::new(false),
             settings_open: RwSignal::new(false),
             palette_open: RwSignal::new(false),
@@ -555,13 +562,15 @@ impl AppState {
         self.refresh_all();
     }
 
-    /// Runs the pump's work for packages: attaching to those of what is on
-    /// screen, then showing what they ask and insert. Lets a headless test
-    /// drive them without a transport.
+    /// Runs the pump's work for the project on screen: attaching to its
+    /// packages, then showing what they ask and insert, and asking whether
+    /// it waits for trust. Lets a headless test drive it without a
+    /// transport.
     pub fn pump_packages(&self) {
         self.store.borrow_mut().follow_packages();
         show_packages(&self.store, &self.package_dialog, &self.draft);
         show_share_offer(&self.store, &self.share_offer);
+        show_trust(&self.store, &self.trust_ask, &self.trust_open);
     }
 
     /// Reads the titles of the store's sessions, oldest first.
@@ -943,6 +952,23 @@ pub(super) fn show_share_offer(store: &StoreCell, shown: &RwSignal<String>) {
         .unwrap_or_default();
     if shown.read(|shown| *shown != offer) {
         shown.set(offer);
+    }
+}
+
+/// Asks about the project in view, and shows what it wants to be trusted
+/// with. Once nothing waits, the review closes.
+pub(super) fn show_trust(
+    store: &StoreCell,
+    shown: &RwSignal<Option<TrustAsk>>,
+    open: &RwSignal<bool>,
+) {
+    store.inner.borrow_mut().follow_trust();
+    let ask = store.borrow().trust_ask().cloned();
+    if ask.is_none() && open.get() {
+        open.set(false);
+    }
+    if shown.read(|shown| *shown != ask) {
+        shown.set(ask);
     }
 }
 

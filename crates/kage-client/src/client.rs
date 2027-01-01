@@ -234,6 +234,7 @@ enum Pending {
     },
     Directory,
     Folders,
+    Trust,
     Themes,
     Marks,
     Plugins,
@@ -1218,6 +1219,21 @@ impl Client {
         )
     }
 
+    /// Asks what the project in `cwd` wants to be trusted with, after
+    /// trusting it with what `approve` names if that is still what it
+    /// wants. The answer arrives as [`Change::Trust`] under the returned
+    /// id.
+    pub fn trust(&mut self, cwd: &str, approve: Option<&str>) -> u64 {
+        self.request(
+            "_kage/trust",
+            params(&kage_acp_wire::TrustRequest {
+                cwd: cwd.to_owned(),
+                approve: approve.map(str::to_owned),
+            }),
+            Pending::Trust,
+        )
+    }
+
     /// Asks the engine for the user themes on its machine. The answer
     /// arrives as [`Change::Themes`].
     pub fn themes(&mut self) -> u64 {
@@ -2179,6 +2195,7 @@ impl Client {
             | Pending::AuthSet { .. }
             | Pending::Directory
             | Pending::Folders
+            | Pending::Trust
             | Pending::Themes
             | Pending::Marks
             | Pending::Plugins
@@ -3742,6 +3759,15 @@ fn settings_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 Ok(result) => vec![Change::Folders {
                     request: id,
                     result,
+                }],
+            }
+        }
+        Pending::Trust => {
+            match answer::<kage_acp_wire::TrustResult>(id, result, "_kage/trust result") {
+                Err(failed) => failed,
+                Ok(result) => vec![Change::Trust {
+                    request: id,
+                    asks: result.asks,
                 }],
             }
         }

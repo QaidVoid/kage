@@ -30,6 +30,7 @@ use crate::gate::{self, Report};
 use crate::modes::{PLAN_MODE, active_mode, next_mode_value};
 use crate::package_dialog::PackageDialog;
 use crate::prefs::{HostPrefs, Prefs, PrefsChange};
+use crate::project_trust::{ProjectTrust, TrustAsk};
 use crate::put_back::{MadeEdit, PutBack};
 use crate::shortcuts::Shortcuts;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -67,6 +68,9 @@ enum Wait {
     Directory,
     /// A folder listing.
     Folders,
+    /// What the project in `cwd` asks to be trusted with, after trusting
+    /// it when `approved`.
+    Trust { cwd: String, approved: bool },
     /// The plugin registry.
     Registry,
     /// An install from the plugin registry.
@@ -96,6 +100,9 @@ const RELOAD_TRIES: u8 = 2;
 
 /// The name of a session with neither a title nor a prompt to name it by.
 const UNTITLED: &str = "untitled session";
+
+/// What the user hears once a project is trusted.
+const TRUSTED: &str = "Project trusted. New sessions here use all its settings.";
 
 /// The `thinking` option's value that leaves the level to kage.
 const AUTO_THINKING: &str = "default";
@@ -543,6 +550,8 @@ pub struct Store {
     directories: HashMap<u64, DirectoryRead>,
     /// The answers to folder listings by request id.
     folders: HashMap<u64, FoldersRead>,
+    /// What the project in view asks to be trusted with.
+    trust: ProjectTrust,
     /// The answers to plugin registry reads by request id.
     registry_reads: HashMap<u64, RegistryRead>,
     /// The answers to registry installs by request id.
@@ -670,6 +679,7 @@ impl Store {
             tests: HashMap::new(),
             directories: HashMap::new(),
             folders: HashMap::new(),
+            trust: ProjectTrust::default(),
             registry_reads: HashMap::new(),
             registry_installs: HashMap::new(),
             themes: Vec::new(),
@@ -1436,6 +1446,7 @@ impl Store {
         }
         if changes.contains(&Change::Connection) {
             self.boot_asked = false;
+            self.trust.ask_again();
             self.leave_host_prefs();
             self.gate = gate::check(self.client.state());
             self.gate_dismissed = false;
@@ -1614,6 +1625,7 @@ impl Store {
                     self.client.list_newest_sessions();
                 }
                 Change::ConfigChanged => {
+                    self.trust.ask_again();
                     self.ask_config();
                     if self.engine_options.is_some() {
                         self.ask_engine_options();
@@ -1698,6 +1710,14 @@ impl Store {
                 }
                 Change::Folders { request, result } => {
                     self.folders.insert(*request, Ok(result.clone()));
+                }
+                Change::Trust { asks, .. } => {
+                    if let Some(Wait::Trust { cwd, approved }) = waited.take() {
+                        if approved && asks.is_none() {
+                            self.note(NoticeTone::Info, TRUSTED);
+                        }
+                        self.trust.answered(&cwd, asks.clone(), approved);
+                    }
                 }
                 Change::Themes { themes } => self.themes.clone_from(themes),
                 Change::ProviderDirectory { request, providers } => {
@@ -3003,6 +3023,11 @@ impl Store {
             Wait::Folders => {
                 self.folders.insert(request, Err(why));
             }
+            Wait::Trust { approved, .. } => {
+                if approved {
+                    self.say_failed("The project was not trusted", &why);
+                }
+            }
             Wait::Registry => {
                 self.registry_reads.insert(request, Err(why));
             }
@@ -3128,6 +3153,69 @@ impl Store {
     pub fn ask_folders(&mut self, path: Option<&str>) -> u64 {
         let id = self.client.folders(path);
         self.wait(id, Wait::Folders)
+    }
+
+    /// Asks what the project in view wants to be trusted with, when another
+    /// project or session came into view or something changed. The pump
+    /// calls this after every change to the store.
+    pub fn follow_trust(&mut self) {
+        if !self.boot_asked {
+            return;
+        }
+        let Some(cwd) = self.trust_dir().map(str::to_owned) else {
+            return;
+        };
+        if self.trust.needs_asking(self.active.as_deref(), &cwd) {
+            let id = self.client.trust(&cwd, None);
+            self.wait(
+                id,
+                Wait::Trust {
+                    cwd,
+                    approved: false,
+                },
+            );
+        }
+    }
+
+    /// The directory of the project in view, unless an external agent, which
+    /// reads no settings of kage, works there.
+    fn trust_dir(&self) -> Option<&str> {
+        if self.composer_agent().is_some() {
+            return None;
+        }
+        self.active_session()
+            .and_then(|session| session.cwd.as_deref())
+            .filter(|cwd| !cwd.is_empty())
+            .or_else(|| self.session_dir())
+    }
+
+    /// What the project in view asks to be trusted with, unless the user
+    /// put it off.
+    #[must_use]
+    pub fn trust_ask(&self) -> Option<&TrustAsk> {
+        self.trust.of(self.trust_dir()?)
+    }
+
+    /// Trusts the project in view with what [`Self::trust_ask`] shows. If
+    /// it asks for something else by now, that shows next.
+    pub fn approve_trust(&mut self) {
+        let Some(TrustAsk { cwd, asks, .. }) = self.trust_ask().cloned() else {
+            return;
+        };
+        let id = self.client.trust(&cwd, Some(&asks.digest));
+        self.wait(
+            id,
+            Wait::Trust {
+                cwd,
+                approved: true,
+            },
+        );
+    }
+
+    /// Hides what the project in view asks for until it changes or the next
+    /// start.
+    pub fn put_off_trust(&mut self) {
+        self.trust.put_off();
     }
 
     /// The answer to folder listing `id`, once it arrived.

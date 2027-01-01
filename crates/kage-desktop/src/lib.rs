@@ -18,6 +18,7 @@ pub mod gate;
 mod modes;
 mod package_dialog;
 pub mod prefs;
+mod project_trust;
 mod put_back;
 pub mod shortcuts;
 pub mod store;

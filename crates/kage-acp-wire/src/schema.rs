@@ -1649,6 +1649,57 @@ pub struct FoldersRequest {
     pub path: Option<String>,
 }
 
+/// `_kage/trust` request params: what the project in a directory asks to
+/// be trusted with, and the user's approval of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustRequest {
+    /// The absolute path of the project's directory.
+    pub cwd: String,
+    /// The [`ProjectAsks::digest`] the user approved. It trusts the project
+    /// only while that is still what the project asks for. Without one,
+    /// nothing changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve: Option<String>,
+}
+
+/// `_kage/trust` result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustResult {
+    /// What still waits for the user's trust. Missing when nothing does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<ProjectAsks>,
+}
+
+/// The settings and files of a project that kage ignores until the user
+/// trusts them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAsks {
+    /// One line for each server, permission rule, agent, skill and other
+    /// setting.
+    pub items: Vec<String>,
+    /// How they differ from what the user trusted before. Empty for a
+    /// project never trusted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ProjectChange>,
+    /// Names exactly these settings and files, for
+    /// [`TrustRequest::approve`].
+    pub digest: String,
+}
+
+/// One difference between a project and what the user trusted before.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectChange {
+    /// The setting or file that changed, with its old and new value.
+    pub line: String,
+    /// The unified diff of a changed file, when its trusted text is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+}
+
 /// `_kage/folders` result: the folders inside one folder, for a client
 /// to browse to the folder a session opens in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -350,6 +350,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
 
     let package_dialog = state.package_dialog.clone();
     let share_offer = state.share_offer.clone();
+    let trust_open = state.trust_open.clone();
     let picker_open = state.picker_open.clone();
     let esc_armed = state.esc_armed.clone();
     let esc_store = Rc::clone(&state.store);
@@ -370,6 +371,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
                 || state.rewind_dialog_open.get()
                 || state.package_dialog.read(Option::is_some)
                 || state.share_offer.read(|offer| !offer.is_empty())
+                || state.trust_open.get()
                 || state.folder_browser_open.get()
                 || state.welcome_project_open.get()
         }
@@ -406,7 +408,10 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         if escape && event.repeat {
             return Handled::Yes;
         }
-        if package_dialog.read(Option::is_some) || share_offer.read(|offer| !offer.is_empty()) {
+        if package_dialog.read(Option::is_some)
+            || share_offer.read(|offer| !offer.is_empty())
+            || trust_open.get()
+        {
             return Handled::No;
         }
         if escape && picker_open.get().is_some() {

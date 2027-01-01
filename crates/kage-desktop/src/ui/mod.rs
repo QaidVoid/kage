@@ -45,6 +45,7 @@ pub mod theme;
 pub mod tool_output;
 pub mod topbar;
 pub mod transcript;
+mod trust;
 pub mod vim;
 pub mod workbench;
 
@@ -714,6 +715,7 @@ pub(crate) fn install_pump(state: &Rc<AppState>) -> RwSignal<crate::theme::Theme
     let tick = state.engine_tick.clone();
     let package_dialog = state.package_dialog.clone();
     let share_offer = state.share_offer.clone();
+    let (trust_ask, trust_open) = (state.trust_ask.clone(), state.trust_open.clone());
     let vim_enabled = state.vim_enabled.clone();
     let draft = state.draft.clone();
     let prefs_seen = Cell::new(store.borrow().prefs_rev());
@@ -729,6 +731,7 @@ pub(crate) fn install_pump(state: &Rc<AppState>) -> RwSignal<crate::theme::Theme
         }
         bridge::show_packages(&store, &package_dialog, &draft);
         bridge::show_share_offer(&store, &share_offer);
+        bridge::show_trust(&store, &trust_ask, &trust_open);
         let choice = store.borrow().prefs().theme.clone();
         if theme_update.get() != choice {
             theme_update.set(choice);

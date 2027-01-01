@@ -250,7 +250,7 @@ fn replacements(texts: &[(Option<&str>, &str)]) -> EditDiff {
 }
 
 /// The change a unified diff in `text` describes.
-fn patch(text: &str) -> Option<EditDiff> {
+pub(super) fn patch(text: &str) -> Option<EditDiff> {
     let hunks = if text.starts_with("@@ ") {
         unified_hunks(&format!("--- a\n+++ b\n{text}"))
     } else {

@@ -1343,6 +1343,49 @@ fn a_running_host_follows_provider_config_edits() {
     assert!(after.contains(&"fake/big".to_owned()), "{after:?}");
 }
 
+/// A client sees what a project asks to be trusted with and trusts exactly
+/// that. Other clients hear of it, and of later changes to the project.
+#[test]
+fn a_client_trusts_a_project_with_what_it_showed() {
+    let env = Env::new();
+    env.write_config("");
+    let project = env.dir.path().join("project");
+    let settings = project.join(".kage/kage.config.stav");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "shell.program = \"/bin/one\"\n").unwrap();
+    let mut rpc = env.rpc(&[]);
+    rpc.request(
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {"_meta": {"kage": {}}}}),
+    );
+    rpc.request("session/new", json!({"cwd": project, "mcpServers": []}));
+    let trust = |rpc: &mut Rpc, approve: Option<&Value>| {
+        let mut params = json!({"cwd": project});
+        if let Some(digest) = approve {
+            params["approve"] = digest.clone();
+        }
+        rpc.request("_kage/trust", params)["result"]["asks"].clone()
+    };
+    let shown = trust(&mut rpc, None);
+    assert!(
+        shown["items"][0].as_str().unwrap().contains("/bin/one"),
+        "{shown}"
+    );
+
+    std::fs::write(&settings, "shell.program = \"/bin/two\"\n").unwrap();
+    rpc.notified("_kage/config/changed");
+    let now = trust(&mut rpc, Some(&shown["digest"]));
+    assert!(
+        now["items"][0].as_str().unwrap().contains("/bin/two"),
+        "{now}"
+    );
+
+    assert_eq!(trust(&mut rpc, Some(&now["digest"])), Value::Null);
+    rpc.notified("_kage/config/changed");
+    assert_eq!(trust(&mut rpc, None), Value::Null);
+    assert!(rpc.close().success());
+}
+
 /// The mode a client sets for new sessions is in effect for the next one,
 /// and comes with the list of models.
 #[test]

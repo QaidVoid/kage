@@ -206,7 +206,7 @@ const BADGE_D: f32 = 28.0;
 /// The height of a dialog footer button.
 const FOOT_BUTTON_H: f32 = 26.0;
 /// The space above a dialog's footer row, as the reference stacks them.
-const FOOT_GAP: f32 = 20.0;
+pub(super) const FOOT_GAP: f32 = 20.0;
 
 fn dialog_icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
     let source: Rc<std::cell::RefCell<Option<smudge::image::ImageSource>>> =
@@ -233,7 +233,11 @@ fn dialog_icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
 }
 
 /// A dialog card's badge tile: the tinted square with the glyph in it.
-fn dialog_badge(icon_name: &'static str, fg: ColorToken, bg: ColorToken) -> Element<Panel> {
+pub(super) fn dialog_badge(
+    icon_name: &'static str,
+    fg: ColorToken,
+    bg: ColorToken,
+) -> Element<Panel> {
     panel()
         .width(px(BADGE_D))
         .height(px(BADGE_D))
@@ -246,7 +250,11 @@ fn dialog_badge(icon_name: &'static str, fg: ColorToken, bg: ColorToken) -> Elem
 
 /// A dialog footer button: 26px tall with a 12px medium label, plain or
 /// primary.
-fn foot_button(label_text: String, primary: bool, on_press: impl Fn() + 'static) -> Element<Panel> {
+pub(super) fn foot_button(
+    label_text: String,
+    primary: bool,
+    on_press: impl Fn() + 'static,
+) -> Element<Panel> {
     let ink = if primary {
         ColorToken::ACCENT_TEXT
     } else {
@@ -272,7 +280,7 @@ fn foot_button(label_text: String, primary: bool, on_press: impl Fn() + 'static)
     press.cursor(Cursor::Pointer).on_press(on_press)
 }
 
-fn card(width: f32, title: impl Into<String>, badge: Element<Panel>) -> Element<Panel> {
+pub(super) fn card(width: f32, title: impl Into<String>, badge: Element<Panel>) -> Element<Panel> {
     let title = title.into();
     column()
         .width(px(width))
@@ -993,4 +1001,5 @@ pub fn dialogs(state: &AppState) -> impl IntoElement {
         .child(rewind_dialog(state))
         .child(package_dialog(state))
         .child(share_dialog(state))
+        .child(super::trust::trust_dialog(state))
 }

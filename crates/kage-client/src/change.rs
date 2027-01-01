@@ -291,6 +291,13 @@ pub enum Change {
         /// The folder listed and the folders inside it.
         result: kage_acp_wire::FoldersResult,
     },
+    /// A `_kage/trust` answer arrived.
+    Trust {
+        /// The id of the request, which names the project.
+        request: u64,
+        /// What the project still asks to be trusted with, if anything.
+        asks: Option<kage_acp_wire::ProjectAsks>,
+    },
     /// A `_kage/themes` answer arrived: the user themes on the engine's
     /// machine.
     Themes {
@@ -407,6 +414,7 @@ impl Change {
             | Self::Tested { .. }
             | Self::ProviderDirectory { .. }
             | Self::Folders { .. }
+            | Self::Trust { .. }
             | Self::Themes { .. }
             | Self::Marks { .. }
             | Self::Plugins { .. }

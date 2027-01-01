@@ -513,6 +513,13 @@ A trusted project's `enabled = true` turns on a tool
 your own config disables, so a tool can stay off everywhere but in one
 project.
 
+The desktop and web client shows a line over the prompt while the project
+in view waits for trust. **Review** lists the same settings and files, with
+**Trust Project** to record the trust. **Not Now** hides the line until the
+project changes or the client starts again. Open sessions start the MCP
+servers of a project that was just trusted. Everything else applies to the
+sessions started after that.
+
 Print mode, `kage rpc` and `kage mcp serve` cannot ask. They print one
 warning on stderr and ignore untrusted tables, agents, skills and
 instructions. Run `kage trust`
@@ -523,7 +530,8 @@ project, unless standing trust already covers it.
 Trust covers the values as they are when you approve them. Your
 answer is bound to a digest of the whole gated set, so a file edited
 between the prompt and your answer is refused rather than trusted
-unseen, even when the prompt lines alone cannot tell the difference.
+unseen, even when the prompt lines alone cannot tell the difference. The
+desktop and web client then shows what the project asks for now.
 Editing a server command, a permission rule or a capability grant,
 or adding, removing or editing a project agent, skill or instruction file, makes
 kage ask again, and the prompt then also shows what changed since

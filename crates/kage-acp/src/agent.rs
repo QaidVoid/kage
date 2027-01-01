@@ -52,7 +52,7 @@ use crate::acp::{
     SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest,
     SwarmResumeRequest, SwarmResumeResponse, ThemesRequest, ThemesResult, ToolCallUpdate,
-    WithdrawRequest,
+    TrustRequest, TrustResult, WithdrawRequest,
 };
 
 /// The client's answer to a `session/request_permission`.
@@ -950,6 +950,17 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::method_not_found("_kage/folders"))
     }
 
+    /// Tells what the project in a directory asks to be trusted with, after
+    /// trusting what the request approves (`_kage/trust`). The default
+    /// rejects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`RpcError`] if the approval cannot be recorded.
+    fn trust(&self, _req: TrustRequest) -> Result<TrustResult, RpcError> {
+        Err(RpcError::method_not_found("_kage/trust"))
+    }
+
     /// Lists the user themes on the machine the agent runs on
     /// (`_kage/themes`), for a client that draws its own palette. The
     /// default rejects.
@@ -1681,6 +1692,10 @@ fn handle_kage_request<A: Agent>(
         "_kage/providers/reload" => spawn_op(peer, agent, id, Agent::providers_reload),
         "_kage/folders" => match parse::<FoldersRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| a.folders(req).and_then(encode)),
+            Err(e) => return parse_failed(peer, &id, e),
+        },
+        "_kage/trust" => match parse::<TrustRequest>(params) {
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.trust(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/marks/set" => match parse::<MarksSetRequest>(params) {

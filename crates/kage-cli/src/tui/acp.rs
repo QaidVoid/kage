@@ -2415,6 +2415,7 @@ impl Pump {
             | Change::Connection
             | Change::Directory
             | Change::Folders { .. }
+            | Change::Trust { .. }
             | Change::Fs { .. }
             | Change::KeySaved { .. }
             | Change::Options { .. }

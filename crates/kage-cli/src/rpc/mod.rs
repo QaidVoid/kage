@@ -90,7 +90,7 @@ use kage_acp::acp::{
     SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
     SessionUndoResponse, SessionUsageResponse, SetSessionConfigOptionRequest,
     SetSessionConfigOptionResponse, ShellRequest, StopReason, Supported, SwarmResumeRequest,
-    SwarmResumeResponse, ThemesRequest, ThemesResult, WithdrawRequest,
+    SwarmResumeResponse, ThemesRequest, ThemesResult, TrustRequest, TrustResult, WithdrawRequest,
 };
 use kage_acp::acp::{
     UiAttachRequest, UiCommandRequest, UiCompleteRequest, UiCompletion, UiCompletions, UiOutput,
@@ -1597,6 +1597,12 @@ impl Agent for CliAcpAgent {
 
     fn folders(&self, req: FoldersRequest) -> Result<FoldersResult, RpcError> {
         folders::folders(&req, &self.host.sink())
+    }
+
+    fn trust(&self, req: TrustRequest) -> Result<TrustResult, RpcError> {
+        let asks = crate::trust::approve(Path::new(&req.cwd), req.approve.as_deref())
+            .map_err(|e| RpcError::internal(e.to_string()))?;
+        Ok(TrustResult { asks })
     }
 
     fn marks_set(&self, req: MarksSetRequest) -> Result<Marks, RpcError> {

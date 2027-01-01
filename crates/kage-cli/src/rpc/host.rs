@@ -20,6 +20,7 @@ use kage_core::protocol::{
     Command, CommandId, CommandKind, Envelope, Event, HostEvent, PermissionDecision, SessionId,
 };
 use kage_core::sync::lock;
+use kage_core::trust;
 use kage_core::{LoopEvent, Role};
 use kage_jsonrpc::RpcError;
 use kage_loop::{AgentContext, LoopConfig};
@@ -365,10 +366,11 @@ impl Host {
         moved
     }
 
-    /// The user configuration and the project configuration of every
-    /// open session's directory.
+    /// The user configuration, the trust store and the project
+    /// configuration of every open session's directory.
     fn config_files(&self) -> Vec<PathBuf> {
         let mut files = Config::user_files();
+        files.extend(trust::store_path());
         for workdir in lock(&self.workdirs).values() {
             for file in with_imports(&Config::project_path(workdir)) {
                 if !files.contains(&file) {
@@ -381,8 +383,8 @@ impl Host {
 
     /// Applies edited configuration `changed`: an edited user file
     /// reloads the providers, so a model it now names resolves, and each
-    /// open session whose configuration changed brings its MCP servers
-    /// in line.
+    /// open session whose configuration or trust changed brings its MCP
+    /// servers in line. The clients read their settings again.
     fn config_changed(self: &Arc<Self>, changed: &[PathBuf]) {
         let user = Config::user_files()
             .iter()
@@ -398,7 +400,10 @@ impl Host {
                     self.log(LogLevel::Error, &format!("providers not reloaded: {e}"));
                 }
             }
+        } else {
+            self.news.config();
         }
+        let trust = trust::store_path().is_ok_and(|path| changed.contains(&path));
         let sessions: Vec<(SessionId, PathBuf)> = lock(&self.workdirs)
             .iter()
             .map(|(id, workdir)| (*id, workdir.clone()))
@@ -406,7 +411,7 @@ impl Host {
         let commander = self.engine.commander();
         for (id, workdir) in sessions {
             let project = with_imports(&Config::project_path(&workdir));
-            if !user && !project.iter().any(|file| changed.contains(file)) {
+            if !user && !trust && !project.iter().any(|file| changed.contains(file)) {
                 continue;
             }
             if let Some(servers) = crate::mcp::configured_servers(&workdir) {

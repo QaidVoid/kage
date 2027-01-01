@@ -576,7 +576,7 @@ fn file_line(draft: &ComposerDraft, paste: &Paste) -> Element<Panel> {
 
 /// A line over the prompt box that says what sending does, and what can be
 /// done about it.
-fn held_line(says: impl Into<String>, press: impl IntoElement) -> Element<Panel> {
+pub(super) fn held_line(says: impl Into<String>, press: impl IntoElement) -> Element<Panel> {
     row()
         .gap(Size {
             width: 6.0,
@@ -592,7 +592,7 @@ fn held_line(says: impl Into<String>, press: impl IntoElement) -> Element<Panel>
         .child(press)
 }
 
-fn action(name: &'static str, press: impl Fn() + 'static) -> Element<Panel> {
+pub(super) fn action(name: &'static str, press: impl Fn() + 'static) -> Element<Panel> {
     panel()
         .padding_xy(Size {
             width: 6.0,

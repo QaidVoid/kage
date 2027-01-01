@@ -1337,6 +1337,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     state.engine_tick.clone(),
                     &state.reading,
                 ))
+                .child(super::trust::trust_line(state))
                 .child(state.draft.edit_view(&state.store, rows.clone()))
                 .child(state.draft.files_view())
                 .child(state.draft.images_view())

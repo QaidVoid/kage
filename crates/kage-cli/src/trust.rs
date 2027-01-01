@@ -5,6 +5,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use kage_acp::acp::{ProjectAsks, ProjectChange};
 use kage_core::config::{Config, files};
 use kage_core::trust::{self, StandingTrust, TrustChange, TrustSummary};
 
@@ -62,6 +63,32 @@ fn revoke_from_config_message(workdir: &Path, standing: &StandingTrust) -> Strin
             standing.entries.join(", ")
         )
     }
+}
+
+/// Trusts the project at `workdir` with what `digest` names, if that is
+/// still what it asks for, and returns what it asks for after that.
+///
+/// # Errors
+///
+/// When the trust store cannot be written.
+pub(crate) fn approve(
+    workdir: &Path,
+    digest: Option<&str>,
+) -> kage_core::Result<Option<ProjectAsks>> {
+    let mut waiting = trust::untrusted_project(workdir);
+    if let Some(shown) = waiting.take_if(|now| Some(now.digest.as_str()) == digest) {
+        trust::trust_project(workdir, &shown)?;
+        waiting = trust::untrusted_project(workdir);
+    }
+    Ok(waiting.map(|summary| ProjectAsks {
+        items: summary.items,
+        changes: summary
+            .changes
+            .into_iter()
+            .map(|TrustChange { line, diff }| ProjectChange { line, diff })
+            .collect(),
+        digest: summary.digest,
+    }))
 }
 
 /// Before the TUI starts, ask whether to trust `workdir`'s project

@@ -25,6 +25,23 @@ use serde_json::Value;
 use smudge::core::window::Cursor;
 use smudge::image::{ImageSource, LoadState};
 use smudge::markdown::MarkdownOptions;
+use smudge::prelude::*;
+use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
+
+use super::StoreCell;
+use super::brand;
+use super::bridge::{AppState, TranscriptRow};
+use super::detail::{self, TodoState, todos_of_call};
+use super::draft::ComposerDraft;
+use super::images;
+use super::minimap::EntriesRef;
+use super::reading::{Place, View};
+use super::reply::Reply;
+use super::tool_output::{self, ToolJumps};
+use crate::timing::SessionTimes;
+
+/// The width an image in the transcript is shown at, in logical pixels.
+const MEDIA_WIDTH: f32 = 320.0;
 
 /// The markdown options kage's transcript views share. A link to a file
 /// opens through `jumps`.
@@ -51,8 +68,7 @@ pub(crate) fn markdown_options(jumps: Option<&ToolJumps>) -> MarkdownOptions {
 /// `None` for a link to something else.
 #[must_use]
 pub fn linked_file(target: &str) -> Option<&str> {
-    let path = target.split('#').next().unwrap_or_default();
-    let mut path = path;
+    let mut path = target.split('#').next().unwrap_or_default();
     while let Some((head, line)) = path.rsplit_once(':') {
         if line.is_empty() || !line.bytes().all(|byte| byte.is_ascii_digit()) {
             break;
@@ -61,23 +77,6 @@ pub fn linked_file(target: &str) -> Option<&str> {
     }
     (!path.is_empty() && !path.contains(':')).then_some(path)
 }
-use smudge::prelude::*;
-use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
-
-use super::StoreCell;
-use super::brand;
-use super::bridge::{AppState, TranscriptRow};
-use super::detail::{self, TodoState, todos_of_call};
-use super::draft::ComposerDraft;
-use super::images;
-use super::minimap::EntriesRef;
-use super::reading::{Place, View};
-use super::reply::Reply;
-use super::tool_output::{self, ToolJumps};
-use crate::timing::SessionTimes;
-
-/// The width an image in the transcript is shown at, in logical pixels.
-const MEDIA_WIDTH: f32 = 320.0;
 
 /// Builds the transcript: a find bar and the rows of the conversation.
 ///

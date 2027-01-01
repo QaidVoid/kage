@@ -87,6 +87,11 @@ impl Project {
     }
 
     fn load(&self) -> Loaded {
+        self.load_after(None)
+    }
+
+    /// Load the packages over the ones `previous` runs.
+    fn load_after(&self, previous: Option<&PackageHost>) -> Loaded {
         let (log, sink) = recording_sink();
         let status = crate::status::shared_status();
         let options = Options {
@@ -110,7 +115,7 @@ impl Project {
             },
             hidden_env: vec!["*_TOKEN".to_owned()],
         };
-        let host = PackageHost::load(&self.sources, tables, "\\").unwrap();
+        let host = PackageHost::load(&self.sources, tables, "\\", previous).unwrap();
         Loaded {
             host,
             log,
@@ -688,6 +693,32 @@ fn a_tool_describes_its_input_to_the_model() {
 }
 
 #[test]
+fn a_new_version_that_does_not_load_leaves_the_one_before_it_in_use() {
+    let mut project = Project::new().package(
+        "words",
+        &[Capability::Tools],
+        COUNT,
+        "fn run(input: Str) -> ToolReply = ToolReply.done(input)
+fn hi(input: Str) -> List<CommandEffect> = [show(input)]",
+        "tool count { run = m.run }\ncommand hi { run = m.hi }",
+    );
+    let first = project.load().clean();
+    let module = project.sources[0].dir.join("modules/m.stav");
+    std::fs::write(module, "fn run(input: Str) -> ToolReply =").unwrap();
+
+    let second = project.load_after(Some(&first.host));
+    let error = &second.host.errors()[0];
+    assert!(error.contains("the one before it stays in use"), "{error}");
+    assert_eq!(second.command("hi", "there", None).unwrap().shown, "there");
+    assert_eq!(second.host.tools(false).len(), 1);
+
+    project.sources[0].grants.clear();
+    let revoked = project.load_after(Some(&second.host));
+    assert_eq!(revoked.host.errors().len(), 1);
+    assert!(revoked.host.packages().is_empty());
+}
+
+#[test]
 fn a_package_cannot_take_the_tool_name_of_another() {
     let module = "fn run(input: Str) -> ToolReply = ToolReply.done(input)";
     let entry = "tool count { run = m.run }";
@@ -1203,4 +1234,31 @@ fn the_packages_of_the_plugin_guide_load() {
         std::fs::write(dir.join("init.stav"), entry).unwrap();
     }
     assert_eq!(project.load().clean().host.packages().len(), 10);
+}
+
+/// What happened before the packages are let go is still handled, with the
+/// program it starts.
+#[cfg(unix)]
+#[test]
+fn dropped_packages_finish_what_already_happened() {
+    let project = Project::new().package(
+        "last",
+        &[Capability::HookEvents, Capability::Run("sh".to_owned())],
+        "hooks = { done = { event = \"agent_end\" } }",
+        r#"
+fn done(input: Str) -> List<Effect> = [
+  run("sh", ["-c", "sleep 0.2; echo x > ended"], state = "", next = ran),
+]
+fn ran(name: Str, reply: RunReply) -> List<Effect> = []"#,
+        "hook done { run = m.done }",
+    );
+    let loaded = project.load().clean();
+    let payload = serde_json::json!({ "ok": true });
+    loaded.host.notify("agent_end", &payload, None);
+    drop(loaded);
+    let until = Instant::now() + WAIT;
+    while !project.dir.path().join("ended").exists() {
+        assert!(Instant::now() < until, "the hook was dropped");
+        thread::sleep(Duration::from_millis(10));
+    }
 }

@@ -583,9 +583,16 @@ unchanged.
 `PluginRuntime` in `kage-plugin` holds what packages contribute and
 what the host shares with them: the command, key and hook registries,
 the keymap, the options, the highlight table, the slots, and the queues
-a session drains between turns. It runs no package code itself, and no
-session loads a package yet (see
-[host-written Stav documents](#host-written-stav-documents)).
+a session drains between turns. Its `PackageHost` runs the package
+code.
+
+Once a second the host compares the plugin files, the configuration and
+the trust store with what each open project loaded. After a change it
+builds a new runtime and hands it to the project's sessions. The engine
+swaps a session's tools and hooks while no run is in flight. A package
+whose new version does not load keeps its previous one, as long as its
+grants still cover it, and a configuration that cannot be read keeps the
+whole runtime.
 
 The keymap starts with the built-in keys from one table in
 `kage-plugin`, and `keybindings` from `kage.config.stav` maps over them.

@@ -84,10 +84,21 @@ kage
 `/hello world` and `F7` run the command, and the status bar shows a
 badge for five seconds after each run.
 
-kage loads packages when a session opens. An edit reaches the next
-session you open, and open sessions keep the packages they started
-with. A package that does not load shows a warning in the session that
-says why, and `kage doctor` reports it too.
+kage loads packages when a session opens, and again when you edit,
+install, grant or remove one. All of them start fresh then, without the
+timers they had set. Saving other settings leaves them at work. An open session switches to the new
+version by itself: within about a second when it is idle, or once its
+run ends when it is working. An agent that is already running keeps the
+version it started with. New skills, agents and templates of a package
+reach the next session you open.
+
+A package that does not load shows a warning in the session that says
+why, and `kage doctor` reports it too. When an edit breaks a package
+that worked, open sessions keep using the version from before the edit
+until the package loads again. While your config file has an error,
+plugins stay as they are until you fix it. A change to a package's tools changes
+what the model is sent, so the next request may not be served from the
+provider's prompt cache.
 
 ## files
 

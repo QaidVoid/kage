@@ -5710,7 +5710,7 @@ fn plugins(
     }));
     content
         .child(note(
-            "A change to the plugin directory applies to the next session. Blocks a plugin draws carry its name as an owner badge.",
+            "Open sessions switch to changed plugins once they are idle. Blocks a plugin draws carry its name as an owner badge.",
         ))
         .into_any()
 }

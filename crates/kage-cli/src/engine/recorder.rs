@@ -230,6 +230,17 @@ impl Recorder {
         }
     }
 
+    /// Write what the plugins queued for the session of this invocation,
+    /// then follow `plugins` instead.
+    pub(super) fn switch_plugins(
+        &mut self,
+        plugins: Option<Arc<dyn SessionPlugins>>,
+    ) -> Result<(), SessionError> {
+        let written = self.write_plugin_ops();
+        self.plugins = plugins;
+        written
+    }
+
     fn write_plugin_ops(&mut self) -> Result<(), SessionError> {
         let Some(plugins) = &self.plugins else {
             return Ok(());

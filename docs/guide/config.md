@@ -431,7 +431,8 @@ With `models.auto_refresh = false`, automatic config, credential and
 cache reloads apply cached state without fetching model lists. Explicit
 authentication or provider settings actions can fetch a missing list;
 `kage models refresh` deliberately refreshes the lists. Saving either file brings the open sessions' MCP
-servers in line (see [MCP](/guide/mcp)). Other settings apply where
+servers in line (see [MCP](/guide/mcp)) and loads their plugins again
+(see [plugins](/plugins/)). Other settings apply where
 kage reads them next: skills and session settings when a session opens,
 the TUI's own settings when it starts.
 

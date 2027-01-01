@@ -297,6 +297,13 @@ impl Commander {
     pub(crate) fn sync_mcp(&self, id: SessionId, servers: kage_core::config::McpConfig) {
         let _ = self.0.send(Input::SyncMcp { id, servers });
     }
+
+    /// Give session `id` the `plugins` its project loaded anew: at once
+    /// when the session is idle, else once its run ends, so one run never
+    /// mixes two versions of a plugin.
+    pub(crate) fn set_plugins(&self, id: SessionId, plugins: Option<Arc<dyn SessionPlugins>>) {
+        let _ = self.0.send(Input::SetPlugins { id, plugins });
+    }
 }
 
 enum Input {
@@ -364,6 +371,11 @@ enum Input {
     SyncMcp {
         id: SessionId,
         servers: kage_core::config::McpConfig,
+    },
+    /// The plugins a session's project loaded anew.
+    SetPlugins {
+        id: SessionId,
+        plugins: Option<Arc<dyn SessionPlugins>>,
     },
     ShellDone(Box<ShellDone>),
     /// A session export finished on its worker thread.
@@ -621,6 +633,10 @@ impl Drop for Engine {
     }
 }
 
+/// What a session's project loaded anew: its plugins, or that it has none
+/// any more.
+struct NextPlugins(Option<Arc<dyn SessionPlugins>>);
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent per-session flags"
@@ -646,6 +662,8 @@ struct Session {
     checkpoints: Option<PathBuf>,
     tools: ToolRegistry,
     plugins: Option<Arc<dyn SessionPlugins>>,
+    /// The plugins to switch to once the session is idle.
+    next_plugins: Option<NextPlugins>,
     gate: PermissionGate,
     loop_cfg: LoopConfig,
     /// `None` while a run start, an idle restart or the first bring-up
@@ -874,6 +892,7 @@ impl Dispatcher {
                 }
                 Input::McpDone(done) => self.mcp_done(*done),
                 Input::SyncMcp { id, servers } => self.sync_mcp(id, servers),
+                Input::SetPlugins { id, plugins } => self.set_plugins(id, plugins),
                 Input::ShellDone(done) => self.shell_done(*done),
                 Input::ExportDone { session, result } => match result {
                     Ok(out) => self.info(session, format!("Exported to {}", out.display())),
@@ -898,6 +917,7 @@ impl Dispatcher {
                 Input::PlanApproved(id) => self.plan_mode_changed(id, false, false),
                 Input::BudgetSpent { root } => self.budget_spent(root),
             }
+            self.switch_idle_plugins();
             if self.shutting_down
                 && self
                     .sessions
@@ -997,6 +1017,7 @@ impl Dispatcher {
                 queued: VecDeque::new(),
                 tools,
                 plugins,
+                next_plugins: None,
                 gate,
                 loop_cfg,
                 mcp_sampling: mcp.as_ref().map(McpManager::sampling_policy),
@@ -1068,12 +1089,58 @@ impl Dispatcher {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
-        let Some(rt) = session.plugins.as_deref() else {
-            return;
-        };
-        for problem in session.plugin_tools.apply(&mut session.tools, rt) {
+        let plugins = session.plugins.as_deref();
+        for problem in session.plugin_tools.apply(&mut session.tools, plugins) {
             notice(&self.bus, id, NoticeLevel::Warning, problem.to_string());
         }
+    }
+
+    /// Switch the session to `plugins`, now or once its run ends.
+    fn set_plugins(&mut self, id: SessionId, plugins: Option<Arc<dyn SessionPlugins>>) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.next_plugins = Some(NextPlugins(plugins));
+        }
+    }
+
+    /// Switch every session that waits for plugins and became idle.
+    fn switch_idle_plugins(&mut self) {
+        let waiting = |(id, session): (&SessionId, &Session)| {
+            (session.next_plugins.is_some() && session.idle.is_some()).then_some(*id)
+        };
+        let waiting: Vec<SessionId> = self.sessions.iter().filter_map(waiting).collect();
+        for id in waiting {
+            self.switch_plugins(id);
+        }
+    }
+
+    /// Switch an idle session to the plugins that wait for it. What the
+    /// old ones queued for the session carries over.
+    fn switch_plugins(&mut self, id: SessionId) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let Some(idle) = session.idle.as_mut() else {
+            return;
+        };
+        let Some(NextPlugins(next)) = session.next_plugins.take() else {
+            return;
+        };
+        kage_plugin::Invocation::session(id).scope(|| {
+            if let Some(recorder) = idle.recorder.as_mut() {
+                report_write(&self.bus, id, recorder.switch_plugins(next.clone()));
+            }
+            if let Some(old) = &session.plugins {
+                session.mcp_restarts.extend(old.take_mcp_restarts());
+                let messages = old.take_pending_messages();
+                if let Some(next) = &next {
+                    for message in messages {
+                        next.queue_message(id, message);
+                    }
+                }
+            }
+        });
+        session.plugins = next;
+        self.apply_plugin_tools(id);
     }
 
     #[expect(
@@ -1629,6 +1696,7 @@ impl Dispatcher {
         if let Work::Prompt(prompt) = &work {
             self.kick_title(id, prompt);
         }
+        self.switch_plugins(id);
         let question = self.question_tool(id);
         let root = self.root_of(id);
         let session = self.sessions.get_mut(&id).expect("session checked");

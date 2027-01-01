@@ -54,13 +54,13 @@ impl std::fmt::Display for ToolProblem {
 
 impl PluginTools {
     /// Remove the previous plugin tools and renames from `tools`,
-    /// restore what they displaced, then register what `rt` registers
-    /// now and re-apply its renames. Returns what the user should know
+    /// restore what they displaced, then register what `plugins` register
+    /// now and re-apply their renames. Returns what the user should know
     /// about the tools that did not fit.
     pub(super) fn apply(
         &mut self,
         tools: &mut ToolRegistry,
-        rt: &dyn SessionPlugins,
+        plugins: Option<&dyn SessionPlugins>,
     ) -> Vec<ToolProblem> {
         for name in self.names.drain(..) {
             tools.unregister(&name);
@@ -75,6 +75,9 @@ impl PluginTools {
             tools.remove_rename(&from);
         }
         let mut problems = Vec::new();
+        let Some(rt) = plugins else {
+            return problems;
+        };
         for tool in rt.registered_tools() {
             if tools.get(tool.name()).is_some() {
                 problems.push(ToolProblem::Taken(tool.name().to_owned()));
@@ -151,7 +154,7 @@ mod tests {
             tools: vec![PluginTool::named("old_tool")],
             ..overriding("read")
         };
-        assert!(plugin_tools.apply(&mut tools, &first).is_empty());
+        assert!(plugin_tools.apply(&mut tools, Some(&first)).is_empty());
         assert!(tools.get("old_tool").is_some());
         assert_ne!(
             Arc::as_ptr(tools.get("read").unwrap()).cast::<()>(),
@@ -162,7 +165,7 @@ mod tests {
             tools: vec![PluginTool::named("new_tool")],
             ..TestPlugins::default()
         };
-        plugin_tools.apply(&mut tools, &second);
+        plugin_tools.apply(&mut tools, Some(&second));
         assert!(tools.get("old_tool").is_none());
         assert!(tools.get("new_tool").is_some());
         assert_eq!(
@@ -177,7 +180,7 @@ mod tests {
         let mut plugin_tools = PluginTools::default();
 
         let first = renaming(&[("shell", "run_command"), ("web_fetch", "browse")]);
-        assert!(plugin_tools.apply(&mut tools, &first).is_empty());
+        assert!(plugin_tools.apply(&mut tools, Some(&first)).is_empty());
         let names: Vec<String> = tools
             .list_for_provider()
             .into_iter()
@@ -189,7 +192,7 @@ mod tests {
 
         // A reload without the shell rename reverts it, keeping the rest.
         let second = renaming(&[("web_fetch", "browse")]);
-        assert!(plugin_tools.apply(&mut tools, &second).is_empty());
+        assert!(plugin_tools.apply(&mut tools, Some(&second)).is_empty());
         let names: Vec<String> = tools
             .list_for_provider()
             .into_iter()
@@ -204,7 +207,11 @@ mod tests {
     fn a_rename_of_an_unknown_tool_changes_nothing() {
         let mut tools = kage_tools::builtin_registry();
         let rt = renaming(&[("ghost", "renamed")]);
-        assert!(PluginTools::default().apply(&mut tools, &rt).is_empty());
+        assert!(
+            PluginTools::default()
+                .apply(&mut tools, Some(&rt))
+                .is_empty()
+        );
         assert!(tools.get("renamed").is_none());
     }
 
@@ -222,7 +229,7 @@ mod tests {
             }),
         );
         let rt = overriding("shell");
-        let misses = PluginTools::default().apply(&mut tools, &rt);
+        let misses = PluginTools::default().apply(&mut tools, Some(&rt));
         assert_eq!(misses, [ToolProblem::Disabled("shell".to_owned())]);
     }
 
@@ -230,7 +237,7 @@ mod tests {
     fn overrides_without_a_target_are_reported() {
         let mut tools = ToolRegistry::new();
         let rt = overriding("ghost");
-        let misses = PluginTools::default().apply(&mut tools, &rt);
+        let misses = PluginTools::default().apply(&mut tools, Some(&rt));
         assert_eq!(misses, [ToolProblem::NothingToReplace("ghost".to_owned())]);
     }
 }

@@ -64,6 +64,10 @@ const REQUESTS: usize = 100;
 /// How many offers of a completion source are kept.
 const OFFERS: usize = 100;
 
+/// How long dropped packages may go on with what already happened, such as
+/// the end of the run after which a new version took their place.
+const LAST_WORK: Duration = Duration::from_secs(10);
+
 /// How many files, servers and programs may be busy at once for the
 /// handlers of a project.
 const RUNNING: usize = 16;
@@ -123,18 +127,24 @@ pub struct Paths {
     pub stores: Option<PathBuf>,
 }
 
-/// The loaded packages of one project. Dropping it stops its thread and
-/// drops every pending timer.
+/// The loaded packages of one project. Dropping it and every tool of
+/// [`Self::tools`] drops every pending timer. The events that happened
+/// before are still handled, for at most [`LAST_WORK`], and then its
+/// thread stops.
 pub struct PackageHost {
     shared: Arc<Shared>,
+    running: Arc<Running>,
 }
+
+/// Keeps the packages at work while something still uses them.
+struct Running(Arc<Shared>);
 
 struct Shared {
     me: Weak<Shared>,
     paths: Paths,
     hidden_env: Vec<String>,
     stop: Arc<AtomicBool>,
-    packages: Vec<Prepared>,
+    packages: Vec<Arc<Prepared>>,
     skill_dirs: Vec<PathBuf>,
     errors: Vec<String>,
     registry: SharedRegistry,
@@ -160,6 +170,8 @@ struct State {
     busy: bool,
     ran_timer: bool,
     overflowed: bool,
+    /// When the packages stop for good, once nothing uses them.
+    ends: Option<Instant>,
 }
 
 struct Event {
@@ -254,6 +266,9 @@ impl PackageHost {
     /// that is invalid, lacks a grant or claims a taken name is logged
     /// and left out. `leader` replaces `<leader>` in its keys.
     ///
+    /// When `previous` ran a version of such a package, that version
+    /// stays in use, as long as the grants of today cover it.
+    ///
     /// # Errors
     ///
     /// Returns an error when the host's thread cannot start.
@@ -261,6 +276,7 @@ impl PackageHost {
         sources: &[PackageSource],
         tables: Tables,
         leader: &str,
+        previous: Option<&Self>,
     ) -> std::io::Result<Self> {
         let Tables {
             registry,
@@ -275,45 +291,39 @@ impl PackageHost {
         let sink = Arc::clone(&options.sink);
         let mut packages = Vec::new();
         let mut errors = Vec::new();
-        let mut fail = |package: &str, error: &str| {
-            log(&sink, package, error);
-            errors.push(format!("package `{package}`: {error}"));
-        };
         let mut skill_dirs = Vec::new();
-        let prepared: Vec<(&PackageSource, Prepared)> = sources
+        let candidates: Vec<_> = sources
             .iter()
-            .filter_map(|source| match prepare(source) {
-                Ok(package) => Some((source, package)),
-                Err(error) => {
-                    fail(&source.name, &error);
-                    None
-                }
+            .map(|source| {
+                let kept = previous.and_then(|host| host.covered_by(source));
+                (source, prepare(source).map(Arc::new), kept)
             })
             .collect();
-        for (_, package) in &prepared {
-            lock(&hooks).declare_events(&package.registration().events);
-        }
-        for (source, package) in prepared {
-            let registration = package.registration();
-            let layer = packages.len() as u64 + 1;
-            let taken = registration.tools.iter().find(|tool| {
-                let declared = packages
-                    .iter()
-                    .flat_map(|p: &Prepared| &p.registration().tools);
-                declared.into_iter().any(|other| other.name == tool.name)
-            });
-            if let Some(tool) = taken {
-                let error = format!("another package has the tool `{}`", tool.name);
-                fail(&registration.owner, &error);
-                continue;
+        for (_, fresh, kept) in &candidates {
+            for package in fresh.iter().chain(kept) {
+                lock(&hooks).declare_events(&package.registration().events);
             }
-            match merge(&registry, &hooks, &package, layer, leader) {
-                Ok(()) => {
-                    let dirs = &registration.resources.skills;
-                    skill_dirs.extend(dirs.iter().map(|dir| source.dir.join(dir)));
-                    packages.push(package);
-                }
-                Err(error) => fail(&registration.owner, &error),
+        }
+        for (source, fresh, kept) in candidates {
+            let admit = |package: Arc<Prepared>| {
+                admit(&registry, &hooks, &packages, &package, leader).map(|()| package)
+            };
+            let loaded = fresh.and_then(admit).or_else(|error| {
+                let kept = kept.and_then(|package| admit(package).ok());
+                let error = match &kept {
+                    Some(_) => format!(
+                        "the new version does not load, so the one before it stays in use: {error}"
+                    ),
+                    None => error,
+                };
+                log(&sink, &source.name, &error);
+                errors.push(format!("package `{}`: {error}", source.name));
+                kept.ok_or(())
+            });
+            if let Ok(package) = loaded {
+                let dirs = &package.registration().resources.skills;
+                skill_dirs.extend(dirs.iter().map(|dir| source.dir.join(dir)));
+                packages.push(package);
             }
         }
         let shared = Arc::new_cyclic(|me| Shared {
@@ -346,12 +356,24 @@ impl PackageHost {
                     }
                 })?;
         }
-        Ok(Self { shared })
+        let running = Arc::new(Running(Arc::clone(&shared)));
+        Ok(Self { shared, running })
+    }
+
+    /// The loaded version of the package `source` names, when the grants
+    /// of `source` cover everything that version asks for.
+    fn covered_by(&self, source: &PackageSource) -> Option<Arc<Prepared>> {
+        let mut packages = self.shared.packages.iter();
+        let package = packages.find(|p| p.registration().owner == source.name)?;
+        let mut asked = package.registration().capabilities.iter();
+        asked
+            .all(|capability| source.grants.contains(capability))
+            .then(|| Arc::clone(package))
     }
 
     /// The loaded packages, in load order.
     #[must_use]
-    pub fn packages(&self) -> &[Prepared] {
+    pub fn packages(&self) -> &[Arc<Prepared>] {
         &self.shared.packages
     }
 
@@ -375,6 +397,7 @@ impl PackageHost {
             .map(|(package, decl)| {
                 Arc::new(PackageTool {
                     shared: Arc::clone(&self.shared),
+                    running: Arc::clone(&self.running),
                     package,
                     decl: decl.clone(),
                 }) as Arc<dyn Tool>
@@ -411,7 +434,7 @@ impl PackageHost {
     /// How many handlers take `event`.
     #[must_use]
     pub fn handler_count(&self, event: &str) -> usize {
-        let finish = |package: &Prepared| package.registration().on_finish.is_some();
+        let finish = |package: &Arc<Prepared>| package.registration().on_finish.is_some();
         let finish = if event == "agent_end" {
             self.shared.packages.iter().filter(|p| finish(p)).count()
         } else {
@@ -598,12 +621,13 @@ impl PackageHost {
     }
 }
 
-impl Drop for PackageHost {
+impl Drop for Running {
     fn drop(&mut self) {
-        let state = lock(&self.shared.state);
-        self.shared.stop.store(true, Ordering::SeqCst);
+        let mut state = lock(&self.0.state);
+        state.timers.clear();
+        state.ends = Some(Instant::now() + LAST_WORK);
         drop(state);
-        self.shared.wake.notify_all();
+        self.0.wake.notify_all();
     }
 }
 
@@ -685,15 +709,20 @@ impl Shared {
         state.busy = false;
         self.wake.notify_all();
         loop {
-            if self.stop.load(Ordering::SeqCst) {
+            let now = Instant::now();
+            if state
+                .ends
+                .is_some_and(|ends| now >= ends || !state.has_work(now))
+            {
+                self.stop.store(true, Ordering::SeqCst);
                 return None;
             }
-            let now = Instant::now();
             if let Some(work) = state.take(now) {
                 state.busy = true;
                 return Some(work);
             }
-            let due = state.timers.values().map(|timer| timer.arm.due).min();
+            let due = state.timers.values().map(|timer| timer.arm.due);
+            let due = due.chain(state.ends).min();
             state = match due {
                 Some(due) => {
                     self.wake
@@ -1104,6 +1133,9 @@ impl Shared {
             return Err(format!("the package has no timer `{}`", arm.key));
         }
         let mut state = lock(&self.state);
+        if state.ends.is_some() {
+            return Ok(());
+        }
         state.armed += 1;
         let id = state.armed;
         state.timers.insert(
@@ -1302,6 +1334,25 @@ fn prepare(source: &PackageSource) -> Result<Prepared, String> {
         grants: &grants,
     };
     Prepared::new(&consent, &[]).map_err(|e| e.to_string())
+}
+
+/// Merge `package` over the loaded `packages`, or nothing when it takes
+/// the name of a tool or any part of it is refused.
+fn admit(
+    registry: &SharedRegistry,
+    hooks: &SharedHookRegistry,
+    packages: &[Arc<Prepared>],
+    package: &Prepared,
+    leader: &str,
+) -> Result<(), String> {
+    let taken = package.registration().tools.iter().find(|tool| {
+        let mut declared = packages.iter().flat_map(|p| &p.registration().tools);
+        declared.any(|other| other.name == tool.name)
+    });
+    if let Some(tool) = taken {
+        return Err(format!("another package has the tool `{}`", tool.name));
+    }
+    merge(registry, hooks, package, packages.len() as u64 + 1, leader)
 }
 
 /// Merge what `package` declares, or nothing when any part is refused.

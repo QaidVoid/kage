@@ -294,8 +294,14 @@ impl Host {
                         return;
                     };
                     let changed = stamps.changed(&host.config_files());
+                    let moved = host.follow_plugins();
                     if !changed.is_empty() {
                         host.config_changed(&changed);
+                    }
+                    for (id, workdir) in moved {
+                        if let Some(servers) = crate::mcp::configured_servers(&workdir) {
+                            host.engine.commander().sync_mcp(id, servers);
+                        }
                     }
                 }
             });
@@ -305,6 +311,47 @@ impl Host {
                 &format!("cannot watch the configuration: {e}"),
             );
         }
+    }
+
+    /// Moves every open session to the plugins its project has now, when
+    /// they changed, and tells it which ones do not load any more. The
+    /// engine switches between two runs. Returns the sessions it moved,
+    /// whose packages may bring other MCP servers now.
+    pub(super) fn follow_plugins(&self) -> Vec<(SessionId, PathBuf)> {
+        let Some(projects) = self.projects.get() else {
+            return Vec::new();
+        };
+        let mut moved = Vec::new();
+        let sessions: Vec<(SessionId, PathBuf)> = lock(&self.workdirs)
+            .iter()
+            .map(|(id, workdir)| (*id, workdir.clone()))
+            .collect();
+        for (id, workdir) in sessions {
+            let current = projects.get(&workdir);
+            let instances = lock(&self.instances);
+            if !instances.contains_key(&id) {
+                continue;
+            }
+            let held = self.session_runtime(id);
+            if held.as_ref().map(Arc::as_ptr) == current.as_ref().map(Arc::as_ptr) {
+                continue;
+            }
+            let plugins = current.clone().map(|rt| rt as Arc<dyn SessionPlugins>);
+            let renames = plugins.as_ref().map(|plugins| plugins.registered_renames());
+            self.add_renames(id, &renames.unwrap_or_default());
+            let known = held.as_deref().map(package_errors).unwrap_or_default();
+            let errors = current.as_deref().map(package_errors).unwrap_or_default();
+            match current {
+                Some(runtime) => lock(&self.runtimes).insert(id, runtime),
+                None => lock(&self.runtimes).remove(&id),
+            };
+            self.engine.commander().set_plugins(id, plugins);
+            for error in errors.into_iter().filter(|error| !known.contains(error)) {
+                self.engine.warn(id, error);
+            }
+            moved.push((id, workdir));
+        }
+        moved
     }
 
     /// The user configuration and the project configuration of every
@@ -701,10 +748,7 @@ impl Host {
             .unwrap_or_default();
         self.store_aliases(spec.id, spec.tools.alias_map(), &renames);
         let id = spec.id;
-        let errors = runtime
-            .as_deref()
-            .and_then(PluginRuntime::packages)
-            .map(|packages| packages.errors().to_vec());
+        let errors = runtime.as_deref().map(package_errors);
         if let Some(runtime) = runtime {
             lock(&self.runtimes).insert(id, runtime);
         }
@@ -732,6 +776,17 @@ impl Host {
         }
     }
 
+    /// Adds the plugin `renames` to the renamed tools of session `id`.
+    /// Those of earlier plugins stay, for the calls made under them.
+    fn add_renames(&self, id: SessionId, renames: &[(String, String)]) {
+        if renames.is_empty() {
+            return;
+        }
+        let mut sessions = lock(&self.aliases);
+        let aliases = Arc::make_mut(sessions.entry(id).or_default());
+        aliases.extend(renames.iter().map(|(from, to)| (to.clone(), from.clone())));
+    }
+
     /// The plugin runtime of the project at `workdir`, loading it when no
     /// session has.
     pub(super) fn project(&self, workdir: &std::path::Path) -> Option<Arc<PluginRuntime>> {
@@ -744,7 +799,7 @@ impl Host {
         assert!(self.projects.set(Arc::new(projects)).is_ok());
     }
 
-    /// The plugin runtime the session `id` was launched with.
+    /// The plugin runtime of the session `id`.
     pub(super) fn session_runtime(&self, id: SessionId) -> Option<Arc<kage_plugin::PluginRuntime>> {
         lock(&self.runtimes).get(&id).cloned()
     }
@@ -991,6 +1046,12 @@ fn session_spec(
         shell: config.shell.program.clone(),
     };
     Ok((spec, runtime))
+}
+
+/// Why packages of `runtime` were left out, one message each.
+fn package_errors(runtime: &PluginRuntime) -> Vec<String> {
+    let packages = runtime.packages();
+    packages.map_or_else(Vec::new, |packages| packages.errors().to_vec())
 }
 
 #[cfg(test)]

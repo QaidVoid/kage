@@ -9731,12 +9731,11 @@ fn an_attach_id_that_is_not_newer_is_refused() {
                     "sessionId": h.session,
                 }),
             )
-            .unwrap_err()
-            .message
+            .map_err(|error| error.message)
     };
-    assert_eq!(attach(2), "the session runs without plugins");
-    assert_eq!(attach(1), "attach id 1 is not newer than 2");
-    assert_eq!(attach(2), "attach id 2 is not newer than 2");
+    assert!(attach(2).is_ok());
+    assert_eq!(attach(1).unwrap_err(), "attach id 1 is not newer than 2");
+    assert_eq!(attach(2).unwrap_err(), "attach id 2 is not newer than 2");
 }
 
 /// A tool a session's plugin renamed renders as the real tool when
@@ -9777,15 +9776,15 @@ fn a_plugin_renamed_tool_renders_as_the_real_one() {
 
 /// The cwd-based attach follows the same plugin-content gate as a
 /// session open: a project with nothing to load has no runtime to
-/// attach to, and one with content does.
+/// attach to, and one with content does. Both have the built-in keys.
 #[test]
 fn the_cwd_attach_follows_the_plugin_content_gate() {
-    let attach = |has_content: fn(&Path) -> bool| {
+    let attach = |has_content: fn(&Path, &kage_core::config::Config) -> bool| {
         let dir = tempfile::tempdir().unwrap();
         let h = serve(Vec::new(), dir.path(), dir.path());
         h.host
             .set_projects_for_test(super::projects::Projects::with_hooks(
-                |_, _| Arc::default(),
+                |_, _, _, _| Arc::default(),
                 has_content,
             ));
         let ui = h.client.request(
@@ -9795,10 +9794,12 @@ fn the_cwd_attach_follows_the_plugin_content_gate() {
                 "attachId": 1,
             }),
         );
-        ui.unwrap()["keymap"].as_array().unwrap().is_empty()
+        let ui = ui.unwrap();
+        assert!(!ui["keymap"].as_array().unwrap().is_empty());
+        ui["options"].as_object().unwrap().is_empty()
     };
-    assert!(attach(|_| false));
-    assert!(!attach(|_| true));
+    assert!(attach(|_, _| false));
+    assert!(!attach(|_, _| true));
 }
 
 #[test]
@@ -9806,11 +9807,16 @@ fn an_attach_to_an_empty_project_stops_the_previous_watcher() {
     static RUNTIME: std::sync::OnceLock<Arc<kage_plugin::PluginRuntime>> =
         std::sync::OnceLock::new();
 
-    fn load(_: &Path, _: &kage_plugin::SharedHostLog) -> Arc<kage_plugin::PluginRuntime> {
+    fn load(
+        _: &Path,
+        _: &kage_core::config::Config,
+        _: &kage_plugin::SharedHostLog,
+        _: Option<Arc<kage_plugin::PluginRuntime>>,
+    ) -> Arc<kage_plugin::PluginRuntime> {
         Arc::clone(RUNTIME.get().unwrap())
     }
 
-    fn has_plugin(path: &Path) -> bool {
+    fn has_plugin(path: &Path, _: &kage_core::config::Config) -> bool {
         path.join("plugins.marker").is_file()
     }
 
@@ -9875,7 +9881,12 @@ fn a_note_of_a_package_reaches_the_attached_client() {
     static RUNTIME: std::sync::OnceLock<Arc<kage_plugin::PluginRuntime>> =
         std::sync::OnceLock::new();
 
-    fn load(_: &Path, _: &kage_plugin::SharedHostLog) -> Arc<kage_plugin::PluginRuntime> {
+    fn load(
+        _: &Path,
+        _: &kage_core::config::Config,
+        _: &kage_plugin::SharedHostLog,
+        _: Option<Arc<kage_plugin::PluginRuntime>>,
+    ) -> Arc<kage_plugin::PluginRuntime> {
         Arc::clone(RUNTIME.get().unwrap())
     }
 
@@ -9913,7 +9924,7 @@ fn a_note_of_a_package_reaches_the_attached_client() {
 
     let h = serve(Vec::new(), dir.path(), dir.path());
     h.host
-        .set_projects_for_test(super::projects::Projects::with_hooks(load, |_| true));
+        .set_projects_for_test(super::projects::Projects::with_hooks(load, |_, _| true));
     assert!(go("early").is_err(), "a badge needs its capability");
     h.client
         .request(
@@ -9936,10 +9947,106 @@ fn a_note_of_a_package_reaches_the_attached_client() {
     assert_eq!(notices, expected);
 }
 
-/// A session without plugins refuses a session-bound attach, and so
-/// does an unknown session id.
+/// Writes the package `demo` into `root`, whose command `go` shows `text`.
+/// Without a text the package does not load.
+fn write_demo(root: &Path, text: Option<&str>) {
+    let package = root.join("demo");
+    std::fs::create_dir_all(package.join("modules")).unwrap();
+    let handler = text.map_or_else(
+        || "fn go(".to_owned(),
+        |text| format!("fn go(input: Str) -> List<CommandEffect> = [show(\"{text}\")]\n"),
+    );
+    for (file, text) in [
+        ("stav.pkg.stav", "name = \"demo\"\nversion = \"0.1.0\"\n"),
+        (
+            "kage.plugin.stav",
+            "descriptor_version = 1\napi = 1\ncapabilities = []\n",
+        ),
+        ("modules/m.stav", &handler),
+        (
+            "init.stav",
+            "import \"./modules/m.stav\" as m\ncommand go { run = m.go }\n",
+        ),
+    ] {
+        std::fs::write(package.join(file), text).unwrap();
+    }
+}
+
+/// An open session follows the plugins of its project: one that is added,
+/// one that is edited, and the last version that worked when an edit
+/// breaks it.
 #[test]
-fn an_attach_for_a_session_without_plugins_is_refused() {
+fn an_open_session_follows_the_plugins_of_its_project() {
+    fn load(
+        workdir: &Path,
+        _: &kage_core::config::Config,
+        _: &kage_plugin::SharedHostLog,
+        previous: Option<Arc<kage_plugin::PluginRuntime>>,
+    ) -> Arc<kage_plugin::PluginRuntime> {
+        let demo = kage_plugin::PackageSource {
+            name: "demo".to_owned(),
+            dir: workdir.join("demo"),
+            grants: Vec::new(),
+        };
+        let runtime = kage_plugin::PluginRuntime::builder()
+            .previous(previous)
+            .packages(vec![demo])
+            .build();
+        Arc::new(runtime)
+    }
+
+    fn files(workdir: &Path) -> super::projects::Stamp {
+        let module = std::fs::metadata(workdir.join("demo/modules/m.stav"));
+        super::projects::Stamp {
+            plugins: module.map_or(0, |meta| meta.len()),
+            config: 0,
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve(Vec::new(), dir.path(), dir.path());
+    h.host
+        .set_projects_for_test(super::projects::Projects::following(load, files));
+    let cwd = dir.path().display().to_string();
+    let attached = h.client.request(
+        "_kage/ui/attach",
+        serde_json::json!({"cwd": cwd, "attachId": 1, "sessionId": h.session}),
+    );
+    assert!(attached.unwrap()["commands"].as_array().unwrap().is_empty());
+    let go = || {
+        let request = serde_json::json!({
+            "cwd": cwd, "sessionId": h.session, "name": "go", "args": "",
+        });
+        h.client.request("_kage/ui/command", request).unwrap()["text"].clone()
+    };
+
+    write_demo(dir.path(), Some("one"));
+    h.host.follow_plugins();
+    assert_eq!(go(), "one");
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < until, "the command was not announced");
+        if let Ok(Inbound::Notification { method, params, .. }) =
+            h.inbox.recv_timeout(Duration::from_millis(100))
+            && method == "_kage/ui/update"
+        {
+            assert_eq!(params["commands"][0]["name"], "go");
+            break;
+        }
+    }
+
+    write_demo(dir.path(), Some("second"));
+    h.host.follow_plugins();
+    assert_eq!(go(), "second");
+
+    write_demo(dir.path(), None);
+    h.host.follow_plugins();
+    assert_eq!(go(), "second");
+}
+
+/// An attach for an unknown session is refused.
+#[test]
+fn an_attach_for_an_unknown_session_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(Vec::new(), dir.path(), dir.path());
     let attach = |session: &str, id: u64| {
@@ -9952,8 +10059,7 @@ fn an_attach_for_a_session_without_plugins_is_refused() {
             }),
         )
     };
-    let refused = attach(&h.session, 1);
-    assert_eq!(refused.unwrap_err().code, -32602);
+    assert!(attach(&h.session, 1).is_ok());
     let unknown = attach("zz", 2);
     assert_eq!(unknown.unwrap_err().code, -32602);
 }

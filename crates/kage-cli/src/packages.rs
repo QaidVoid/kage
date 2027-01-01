@@ -195,7 +195,15 @@ fn merge_providers(config: &mut Config, packages: Vec<(PackageSource, Descriptor
 /// The runtime of a run without a shared host, or `None` when no
 /// package loads.
 pub(crate) fn print_runtime(workdir: &Path) -> Option<Arc<PluginRuntime>> {
-    let runtime = crate::rpc::projects::load(workdir, &kage_plugin::default_host_log());
+    let sink = kage_plugin::default_host_log();
+    let config = Config::load_layered(workdir).unwrap_or_else(|e| {
+        lock(&sink).log(
+            LogLevel::Warn,
+            &format!("plugins: {e}; loading with the defaults"),
+        );
+        Config::default()
+    });
+    let runtime = crate::rpc::projects::load(workdir, &config, &sink, None);
     runtime.packages().is_some().then_some(runtime)
 }
 

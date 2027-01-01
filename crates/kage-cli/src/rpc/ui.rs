@@ -3,10 +3,9 @@
 //! Plugins run on the host, in a project's runtime. A
 //! client that draws their keymaps, commands, highlights, options and
 //! status asks for them with `_kage/ui/attach`, which also keeps the
-//! runtime loaded while the client is attached, and pins the watcher
-//! to a session's runtime when the attach names one. When something
-//! changes, the client gets the parts that did as a `_kage/ui/update`
-//! tagged with the attachment's id, at most every 200 ms.
+//! runtime loaded while the client is attached. An attach that names a
+//! session follows the session's runtime. When something changes, the
+//! client gets the parts that did as a `_kage/ui/update` tagged with the attachment's id, at most every 200 ms.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,9 +18,11 @@ use kage_acp::acp::{
     NoticeTone, UiCommand, UiCommandArg, UiDialogRequest, UiNotice, UiSnapshot, UiUpdate,
 };
 use kage_acp::agent::AgentPeer;
-use kage_core::keymap::Keymap;
+use kage_core::SessionId;
+use kage_core::keymap::{Keymap, desktop_keymap};
 use kage_core::options::{OPTIONS, option_to_json};
 use kage_core::sync::lock;
+use kage_plugin::keymap::default_keymap;
 use kage_plugin::registry::{ArgKind, ArgSpec};
 use kage_plugin::slots::PackageSlots;
 use kage_plugin::{LogLevel, PackageHost, PluginRuntime};
@@ -48,7 +49,7 @@ pub(super) struct Marker {
 
 /// The marker of `runtime` as it stands now. Each table is locked on its
 /// own, never two at once.
-pub(super) fn marker(runtime: &PluginRuntime) -> Marker {
+fn marker(runtime: &PluginRuntime) -> Marker {
     let keymap = lock(&runtime.keymap()).generation();
     let highlights = lock(&runtime.highlights()).generation();
     let options = lock(&runtime.options()).generation();
@@ -67,24 +68,42 @@ pub(super) fn marker(runtime: &PluginRuntime) -> Marker {
 pub(super) struct Watch {
     pub(super) host: Arc<Host>,
     pub(super) cwd: String,
-    pub(super) runtime: Arc<PluginRuntime>,
-    /// Whether the watcher follows the project's latest loaded
-    /// runtime. A watcher pinned to a session stays on the runtime its
-    /// session opened with, so what the UI advertises is what handles
-    /// the session's commands and mappings.
-    pub(super) reload: bool,
+    /// The session to follow the runtime of, so what the UI advertises
+    /// is what handles the session's commands and mappings. Without one
+    /// the watcher follows the project's.
+    pub(super) session: Option<SessionId>,
+    /// The runtime, or `None` while there are no plugins.
+    pub(super) runtime: Option<Arc<PluginRuntime>>,
     /// The attachment id this watcher's updates carry.
     pub(super) attach_id: u64,
-    pub(super) marker: Marker,
+    pub(super) marker: Option<Marker>,
     pub(super) sent: UiSnapshot,
     pub(super) peer: AgentPeer,
     pub(super) stop: Arc<AtomicBool>,
 }
 
+/// What `runtime` shows now, with the marker to compare later ones to.
+pub(super) fn begin(runtime: Option<&PluginRuntime>) -> (Option<Marker>, UiSnapshot) {
+    let marker = runtime.map(marker);
+    (marker, snapshot_of(runtime))
+}
+
+/// What a project shows: the built-in keys without a runtime.
+fn snapshot_of(runtime: Option<&PluginRuntime>) -> UiSnapshot {
+    runtime.map_or_else(
+        || UiSnapshot {
+            keymap: mappings(&default_keymap()),
+            desktop_keymap: mappings(&desktop_keymap()),
+            ..UiSnapshot::default()
+        },
+        snapshot,
+    )
+}
+
 /// Send `watch.peer` what changes in the project's plugin UI after
 /// `watch.sent`, as `_kage/ui/update`, until `watch.stop` is set or the
-/// peer is gone. The watcher holds the project, so it stays loaded, and
-/// moves to a freshly loaded runtime when the project's plugins change.
+/// peer is gone. The watcher holds the runtime, so it stays loaded, and
+/// moves to a freshly loaded one when the project's plugins change.
 pub(super) fn watch(watch: Watch) {
     let _ = thread::Builder::new()
         .name("kage-rpc-ui".to_owned())
@@ -97,22 +116,29 @@ fn run_watch(mut watch: Watch) {
         thread::sleep(WATCH);
         looks += 1;
         let mut moved = false;
-        if watch.reload
-            && looks.is_multiple_of(RELOAD_EVERY)
-            && let Some(current) = watch.host.project(Path::new(&watch.cwd))
-            && !Arc::ptr_eq(&current, &watch.runtime)
-        {
-            watch.runtime = current;
-            moved = true;
+        if looks.is_multiple_of(RELOAD_EVERY) {
+            let current = match watch.session {
+                Some(session) => watch.host.session_runtime(session),
+                None => watch.host.project(Path::new(&watch.cwd)),
+            };
+            if current.as_ref().map(Arc::as_ptr) != watch.runtime.as_ref().map(Arc::as_ptr) {
+                watch.runtime = current;
+                moved = true;
+            }
         }
-        let now = marker(&watch.runtime);
+        let runtime = watch.runtime.as_deref();
+        let now = runtime.map(marker);
         if !moved && now == watch.marker {
             continue;
         }
-        let seen = if moved { 0 } else { watch.marker.notices };
-        let notices = unread(&watch.runtime, seen);
+        let seen = match &watch.marker {
+            Some(marker) if !moved => marker.notices,
+            _ => 0,
+        };
+        let notices = runtime.map(|runtime| unread(runtime, seen));
+        let notices = notices.unwrap_or_default();
+        let mut fresh = snapshot_of(runtime);
         watch.marker = now;
-        let mut fresh = snapshot(&watch.runtime);
         fresh.generation = watch.sent.generation + 1;
         let Some(update) = changes(&watch.cwd, watch.attach_id, &watch.sent, &fresh, notices)
         else {
@@ -232,7 +258,7 @@ fn mappings(keymap: &Keymap) -> Vec<serde_json::Value> {
 }
 
 /// What `runtime` declares for a client to draw, as it stands now.
-pub(super) fn snapshot(runtime: &PluginRuntime) -> UiSnapshot {
+fn snapshot(runtime: &PluginRuntime) -> UiSnapshot {
     let keymap = mappings(&lock(&runtime.keymap()));
     let desktop_keymap = mappings(runtime.desktop_keymap());
     let highlights = serde_json::to_value(&*lock(&runtime.highlights())).unwrap_or_default();

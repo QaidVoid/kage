@@ -15,7 +15,7 @@ use kage_tools::{ExecMode, Tool, ToolContext, ToolError};
 use serde_json::{Value as Json, json};
 use stav::Value;
 
-use super::{HANDLER_BUDGET, Shared};
+use super::{HANDLER_BUDGET, Running, Shared};
 use crate::effects::TEXT_BYTES;
 
 /// How many times one call may ask for other tools.
@@ -46,6 +46,9 @@ pub struct ToolDecl {
 /// A declared tool of a loaded package.
 pub(super) struct PackageTool {
     pub(super) shared: Arc<Shared>,
+    /// Lets an agent that still has the tool use it after a reload.
+    #[expect(dead_code, reason = "held so the packages stay at work")]
+    pub(super) running: Arc<Running>,
     pub(super) package: usize,
     pub(super) decl: ToolDecl,
 }

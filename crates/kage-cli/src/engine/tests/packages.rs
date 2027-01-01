@@ -4,6 +4,7 @@ use kage_plugin::{Capability, PackageSource, PluginRuntime};
 
 use super::*;
 use crate::engine::session_effects::EngineSessions;
+use crate::engine::test_plugins::PluginTool;
 
 const WRITE: &[Capability] = &[Capability::SessionStatus, Capability::SessionWrite];
 
@@ -402,4 +403,53 @@ fn a_package_tool_does_not_take_the_name_of_a_kage_tool_unasked() {
         "{warned:?}"
     );
     assert!(!tool_result(&events).contains("milk"));
+}
+
+/// The next run of a session has the plugins its project loaded anew. A
+/// run in flight keeps the ones it started with.
+#[test]
+fn new_plugins_reach_a_session_once_its_run_ends() {
+    let with_tool = |name| -> Option<Arc<dyn SessionPlugins>> {
+        Some(Arc::new(TestPlugins {
+            tools: vec![PluginTool::named(name)],
+            ..TestPlugins::default()
+        }))
+    };
+    let mock = MockProvider::sequence(vec![
+        tool_turn("gate"),
+        text_turn("one"),
+        text_turn("two"),
+        text_turn("three"),
+    ]);
+    let h = harness(mock.clone());
+    let id = SessionId::new();
+    h.engine.open(SessionSpec {
+        plugins: with_tool("before"),
+        ..h.spec(id)
+    });
+    prompt(&h.engine, id, "go", Delivery::Steer);
+    wait_for(&h.events, is_tool_start);
+    h.engine.commander().set_plugins(id, with_tool("after"));
+    h.release.send(()).unwrap();
+    until_runs_end(&h.events, 1);
+    prompt(&h.engine, id, "go", Delivery::Steer);
+    until_runs_end(&h.events, 1);
+    h.engine.commander().set_plugins(id, None);
+    prompt(&h.engine, id, "go", Delivery::Steer);
+    until_runs_end(&h.events, 1);
+
+    let offered: Vec<Vec<String>> = mock
+        .requests()
+        .iter()
+        .map(|request| {
+            let names = request.tools.iter().map(|tool| tool.name.clone());
+            names
+                .filter(|name| name == "before" || name == "after")
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        offered,
+        [vec!["before"], vec!["before"], vec!["after"], vec![]]
+    );
 }

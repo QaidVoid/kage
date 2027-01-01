@@ -73,6 +73,7 @@ pub struct PluginRuntimeBuilder {
     slots: Slots,
     registry: Option<Registry>,
     packages: Vec<PackageSource>,
+    previous: Option<Arc<PluginRuntime>>,
     paths: Paths,
     hidden_env: Vec<String>,
 }
@@ -152,6 +153,14 @@ impl PluginRuntimeBuilder {
         self
     }
 
+    /// Keep the version of a package that `previous` ran when its new one
+    /// does not load.
+    #[must_use]
+    pub fn previous(mut self, previous: Option<Arc<PluginRuntime>>) -> Self {
+        self.previous = previous;
+        self
+    }
+
     /// Build the runtime. Binding entries that cannot be applied are
     /// logged and kept in [`PluginRuntime::keymap_errors`].
     #[must_use]
@@ -188,7 +197,8 @@ impl PluginRuntimeBuilder {
                 paths: self.paths,
                 hidden_env: self.hidden_env,
             };
-            PackageHost::load(&self.packages, tables, &leader)
+            let previous = self.previous.as_deref().and_then(PluginRuntime::packages);
+            PackageHost::load(&self.packages, tables, &leader, previous)
                 .inspect_err(|error| {
                     let error = format!("packages: {error}");
                     lock(&options.sink).log(crate::api::LogLevel::Error, &error);
@@ -287,7 +297,22 @@ impl PluginRuntime {
     /// The option is unknown, the value is refused, or the theme does
     /// not load.
     pub fn set_option(&self, name: &str, value: OptionValue) -> Result<(), PluginError> {
-        let change = self.options.set(name, value, OptionSource::Runtime)?;
+        self.set_option_from(name, value, OptionSource::Runtime)
+    }
+
+    /// Like [`Self::set_option`], with the `source` the value came from.
+    ///
+    /// # Errors
+    ///
+    /// The option is unknown, the value is refused, or the theme does
+    /// not load.
+    pub fn set_option_from(
+        &self,
+        name: &str,
+        value: OptionValue,
+        source: OptionSource,
+    ) -> Result<(), PluginError> {
+        let change = self.options.set(name, value, source)?;
         if let (Some(change), Some(packages)) = (change, &self.packages) {
             packages.notify("option_set", &crate::options::event(&change), None);
         }

@@ -1647,30 +1647,14 @@ impl Agent for CliAcpAgent {
         // Counted before the runtime resolves: a failed attach still
         // spent its id, so a retry must name a newer one.
         ui_watch.high = req.attach_id;
-        let (runtime, reload) = if let Some(client_session) = req.session_id.as_deref() {
-            let id = self.engine_id(client_session)?;
-            let runtime = self
-                .host
-                .session_runtime(id)
-                .ok_or_else(|| RpcError::new(-32602, "the session runs without plugins"))?;
-            (runtime, false)
-        } else {
-            let cwd = Path::new(&req.cwd);
-            let Some(project) = self.host.project(cwd) else {
-                ui_watch.stop.store(true, Ordering::SeqCst);
-                return Ok(UiSnapshot::default());
-            };
-            (project, true)
-        };
-        // Marked first, so a change while the snapshot is built is sent.
-        let marker = ui::marker(&runtime);
-        let snapshot = ui::snapshot(&runtime);
+        let (runtime, session) = self.ui_runtime(&req.cwd, req.session_id.as_deref())?;
+        let (marker, snapshot) = ui::begin(runtime.as_deref());
         let stop = Arc::new(AtomicBool::new(false));
         ui::watch(ui::Watch {
             host: Arc::clone(&self.host),
             cwd: req.cwd,
+            session,
             runtime,
-            reload,
             attach_id: req.attach_id,
             marker,
             sent: snapshot.clone(),

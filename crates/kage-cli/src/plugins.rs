@@ -20,6 +20,18 @@ use kage_plugin::{
 };
 use serde_json::json;
 
+/// The packages a runtime loads.
+#[derive(Default)]
+pub(crate) struct Packages {
+    /// Where they are and what they were granted.
+    pub(crate) sources: Vec<PackageSource>,
+    /// Globs of the environment variables their programs do not see.
+    pub(crate) hidden_env: Vec<String>,
+    /// The runtime this one takes over from. It lends the version of a
+    /// package whose new one does not load.
+    pub(crate) previous: Option<Arc<PluginRuntime>>,
+}
+
 /// Build a runtime over the `keybindings` table and `options`, the
 /// store seeded from the same config, and load `packages` into it.
 /// `sink` receives plugin output and each keybinding that does not
@@ -30,9 +42,8 @@ use serde_json::json;
 pub(crate) fn setup_user_runtime(
     keybindings: KeybindingsConfig,
     options: SharedOptions,
-    packages: Vec<PackageSource>,
+    packages: Packages,
     project: Option<&Path>,
-    hidden_env: Vec<String>,
     theme_dirs: Vec<PathBuf>,
     sink: SharedHostLog,
 ) -> Arc<PluginRuntime> {
@@ -43,7 +54,7 @@ pub(crate) fn setup_user_runtime(
     )]
     let tip = RandomState::new().hash_one(()) as usize;
     let mut runtime = PluginRuntime::builder();
-    if !packages.is_empty() {
+    if !packages.sources.is_empty() {
         runtime = runtime
             .registry(crate::packages::base_registry())
             .paths(kage_plugin::Paths {
@@ -52,8 +63,9 @@ pub(crate) fn setup_user_runtime(
                     .ok()
                     .map(|dir| dir.join("packages")),
             })
-            .hidden_env(hidden_env)
-            .packages(packages);
+            .hidden_env(packages.hidden_env)
+            .previous(packages.previous)
+            .packages(packages.sources);
     }
     let runtime = runtime
         .sink(sink)
@@ -451,9 +463,8 @@ mod tests {
         setup_user_runtime(
             keys,
             SharedOptions::default(),
-            Vec::new(),
+            Packages::default(),
             None,
-            Vec::new(),
             Vec::new(),
             kage_tui::hostlog::notification_host_log(notes.clone()),
         );

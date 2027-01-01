@@ -4913,9 +4913,8 @@ pub(crate) fn run(
     let runtime = setup_user_runtime(
         config.keybindings.clone(),
         Arc::clone(&options),
-        Vec::new(),
+        crate::plugins::Packages::default(),
         None,
-        Vec::new(),
         crate::packages::theme_dirs(&config.plugins),
         Arc::clone(&sink),
     );

@@ -1768,7 +1768,10 @@ impl Agent for CliAcpAgent {
     }
 
     fn models_list(&self) -> Result<ModelsResponse, RpcError> {
-        Ok(models::catalog(&self.host.registry()))
+        Ok(ModelsResponse {
+            providers: models::catalog(&self.host.registry()),
+            config_options: self.default_options(),
+        })
     }
 
     fn options_list(&self, req: ConfigGetRequest) -> Result<OptionsResponse, RpcError> {

@@ -5223,6 +5223,30 @@ mod tests {
     }
 
     #[test]
+    fn the_start_screen_takes_the_first_model() {
+        let mut store = welcome_store();
+        store.client.models_list();
+        let id = request_of(&store.take_outgoing(), "_kage/models/list");
+        store.absorb(Frame::Success {
+            id: RequestId::Number(id),
+            result: serde_json::json!({
+                "providers": [{"id": "p", "name": "P", "models": [
+                    {"id": "p/m", "name": "M", "thinking": [], "images": false},
+                ]}],
+                "configOptions": [{
+                    "id": "model", "name": "Model", "type": "select", "currentValue": "p/m",
+                    "options": [{"value": "p/m", "name": "M"}],
+                }],
+            }),
+        });
+        let model = store.composer_option("model").unwrap();
+        assert_eq!(
+            model.current_value, "p/m",
+            "the first provider gave a model"
+        );
+    }
+
+    #[test]
     fn a_refused_prompt_says_why_once() {
         let mut store = welcome_store();
         store.new_session();

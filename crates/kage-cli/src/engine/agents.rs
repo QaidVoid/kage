@@ -1455,10 +1455,7 @@ fn resumed_spec(
     } else {
         (
             from.state.model.clone(),
-            Some(format!(
-                "The model of this session, {}, is not available. Using {} instead.",
-                replay.model, from.state.model
-            )),
+            super::model_fallback(&replay.model, &from.state.model),
         )
     };
     let thinking = replay

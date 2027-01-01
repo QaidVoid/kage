@@ -577,6 +577,7 @@ impl Host {
         let default_model = model_override
             .as_deref()
             .map_or_else(|| crate::default_model(&registry), str::to_owned);
+        let snapshot_model = default_model.clone();
         let registry = Arc::new(registry);
         let models = model_choices(&registry);
         let snapshot = Arc::new(ProviderSnapshot {
@@ -597,8 +598,27 @@ impl Host {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = models;
         self.engine.commander().set_registry(registry);
+        self.give_model(&snapshot_model);
         self.news.models();
         Ok(())
+    }
+
+    /// Puts the open sessions that have no model on `model`, as the ones
+    /// started before the first provider was added.
+    fn give_model(&self, model: &str) {
+        if model.is_empty() {
+            return;
+        }
+        let without: Vec<SessionId> = lock(&self.open)
+            .iter()
+            .filter(|(_, open)| open.settings.model.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        for session in without {
+            let model = model.to_owned();
+            self.engine
+                .send(Command::to(session, CommandKind::SetModel { model }));
+        }
     }
 
     /// Fetches, off the caller's thread, the model list of each custom
@@ -1141,6 +1161,74 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         true
+    }
+
+    #[test]
+    fn a_session_started_without_a_provider_works_once_there_is_one() {
+        if isolated_log_test(
+            "rpc::host::tests::a_session_started_without_a_provider_works_once_there_is_one",
+        ) {
+            return;
+        }
+        let log = RecordedLog::default();
+        let host = Host::start_with_log(None, "test", None, log.sink()).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let first = super::super::tests::connect(&host);
+        let params = serde_json::json!({"cwd": cwd, "mcpServers": []});
+        let opened = first.client.request("session/new", params).unwrap();
+        let session = opened["sessionId"].as_str().unwrap().to_owned();
+        let model = |options: &serde_json::Value| {
+            let options = options["configOptions"].as_array().unwrap().iter();
+            let mut model = options.filter(|option| option["id"] == "model");
+            model.next().unwrap().clone()
+        };
+        assert_eq!(
+            model(&opened)["options"],
+            serde_json::json!([]),
+            "no empty row"
+        );
+        let refused = first.client.request(
+            "session/prompt",
+            serde_json::json!({
+                "sessionId": session, "prompt": [{"type": "text", "text": "hello there"}],
+            }),
+        );
+        assert!(refused.unwrap_err().message.contains("No provider"));
+
+        let second = super::super::tests::connect(&host);
+        let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+        second.client.request("session/load", params).unwrap();
+        let shown = second
+            .inbox
+            .try_iter()
+            .map(|inbound| format!("{inbound:?}"));
+        let shown = shown.collect::<String>();
+        assert!(shown.contains("hello there"), "{shown}");
+        assert!(shown.contains("No provider"), "{shown}");
+
+        let config = crate::config_dir().unwrap().join("kage.config.stav");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &config,
+            "providers.custom.local.kind = \"openai\"\n\
+             providers.custom.local.base_url = \"http://127.0.0.1:1/v1\"\n\
+             providers.custom.local.api_key_env = \"\"\n\
+             providers.custom.local.models = [{ id = \"small\" }]\n",
+        )
+        .unwrap();
+        host.reload_providers().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let inbound = second.inbox.recv_timeout(left).expect("no model arrived");
+            if let kage_jsonrpc::Inbound::Notification { params, .. } = inbound
+                && params["update"]["sessionUpdate"] == "config_option_update"
+                && model(&params["update"])["currentValue"] == "local/small"
+            {
+                break;
+            }
+        }
+        host.shutdown();
     }
 
     #[test]

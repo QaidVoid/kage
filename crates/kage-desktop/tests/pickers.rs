@@ -310,7 +310,7 @@ fn mode_and_model_pills_read_the_active_values() {
         "GPT-5 \u{b7} high"
     );
     let empty = option("model", "", Vec::new());
-    assert_eq!(model_pill_label(Some(&empty), None, None), "default");
+    assert_eq!(model_pill_label(Some(&empty), None, None), "No model");
 }
 
 #[test]

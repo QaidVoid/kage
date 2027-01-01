@@ -1371,6 +1371,10 @@ pub struct ModelProvider {
 pub struct ModelsResponse {
     /// Providers by id.
     pub providers: Vec<ModelProvider>,
+    /// The config options a new session opens with now, as
+    /// [`KageAgentInfo::config_options`] said when the client connected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_options: Vec<SessionConfigOption>,
 }
 
 /// `_kage/options/list` and `_kage/options/set` result.

@@ -1535,8 +1535,14 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         move || empty_choices().is_empty(),
         move || {
             let data = loading_store.borrow();
-            let loading = data.models().is_none() && data.composer_option("model").is_none();
-            label(if loading {
+            let option = data.composer_option("model");
+            let none = option
+                .as_ref()
+                .is_some_and(|option| option.options.is_empty())
+                && data.models().is_none_or(<[_]>::is_empty);
+            label(if none {
+                "There is no model yet. Add a provider to get one."
+            } else if data.models().is_none() && option.is_none() {
                 "Loading models..."
             } else {
                 "No models match"
@@ -1871,6 +1877,9 @@ impl PickerState {
     }
 }
 
+/// What the model pill says before any provider gives kage a model.
+const NO_MODEL: &str = "No model";
+
 /// The model pill's label: the option's value for the current model, its
 /// name from the catalog, or the last path segment of the value.
 #[must_use]
@@ -1880,7 +1889,7 @@ pub fn model_pill_label(
     thinking: Option<&str>,
 ) -> String {
     let Some(option) = option else {
-        return "default".to_owned();
+        return NO_MODEL.to_owned();
     };
     let name = option
         .options
@@ -1905,7 +1914,7 @@ pub fn model_pill_label(
                 .unwrap_or(&option.current_value)
                 .trim();
             if tail.is_empty() {
-                "default".to_owned()
+                NO_MODEL.to_owned()
             } else {
                 tail.to_owned()
             }

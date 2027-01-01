@@ -301,13 +301,14 @@ pub(crate) fn offered_modes() -> Vec<String> {
 }
 
 /// The model, thinking and mode options showing `settings`. The model
-/// option offers `models`, plus the current model when they lack it.
+/// option offers `models`, plus the current model, if any, when they lack
+/// it.
 pub(super) fn config_options(
     models: &[SessionConfigSelectOption],
     settings: &Settings,
 ) -> Vec<SessionConfigOption> {
     let mut model_choices = models.to_vec();
-    if !models.iter().any(|m| m.value == settings.model) {
+    if !settings.model.is_empty() && !models.iter().any(|m| m.value == settings.model) {
         model_choices.insert(0, choice(&settings.model, &settings.model, None));
     }
     let auto = choice(

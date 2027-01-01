@@ -1742,7 +1742,7 @@ impl Dispatcher {
             Ok(resolved) => (Arc::clone(resolved.provider), resolved.model),
             Err(err) => {
                 let message = unresolvable_model_message(&self.registry, &model, err);
-                self.fail_start(id, message);
+                self.fail_start(id, work, message);
                 return;
             }
         };
@@ -1830,15 +1830,23 @@ impl Dispatcher {
         run.spawn(self.tx.clone());
     }
 
-    /// Report that `id`'s model could not be resolved, fail every prompt
-    /// already queued behind it, and let the session schedule its next
-    /// work instead of stranding the queue.
-    fn fail_start(&mut self, id: SessionId, message: String) {
+    /// Report that `id`'s model could not be resolved, fail `work` and every
+    /// prompt already queued behind it, and let the session schedule its
+    /// next work instead of stranding the queue. The prompts stay in the
+    /// conversation, so they are there once the session has a model.
+    fn fail_start(&mut self, id: SessionId, mut work: Work, message: String) {
         notice(&self.bus, id, NoticeLevel::Error, message.clone());
         let outcome = RunOutcome::Failed {
             error: LoopError::Provider { message },
         };
         loop {
+            if let Work::Prompt(prompt) = work
+                && let Some(session) = self.sessions.get_mut(&id)
+            {
+                session.pending_history.push(prompt);
+                flush_pending(&self.bus, id, session);
+                self.record_stop(id, &outcome);
+            }
             self.bus.publish(
                 id,
                 HostEvent::RunEnded {
@@ -1854,9 +1862,10 @@ impl Dispatcher {
                     .get_mut(&id)
                     .and_then(|session| session.queued.pop_front())
             };
-            if next.is_none() {
+            let Some(next) = next else {
                 break;
-            }
+            };
+            work = Work::Prompt(Message::new(Role::User, next, None));
         }
         self.wake(id);
         self.end_orphans(id);
@@ -2678,6 +2687,14 @@ fn report_write(bus: &Bus, id: SessionId, result: Result<(), kage_session::Sessi
         format!("Could not save to the session: {err}"),
     );
     bus.publish(id, HostEvent::SavingStopped);
+}
+
+/// What the user is told when a session recorded on `wanted` goes on with
+/// `used`. One that never had a model lost none.
+fn model_fallback(wanted: &str, used: &str) -> Option<String> {
+    (!wanted.is_empty()).then(|| {
+        format!("The model of this session, {wanted}, is not available. Using {used} instead.")
+    })
 }
 
 /// The run-failure message for a model the registry cannot resolve:

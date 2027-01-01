@@ -2127,8 +2127,8 @@ impl Client {
             | Pending::Registry
             | Pending::RegistryInstall
             | Pending::ImageSave
-            | Pending::Models
             | Pending::Options) => settings_answer(id, pending, result),
+            Pending::Models => self.apply_models(id, result),
             Pending::SwarmResume { session_id }
             | Pending::Compact { session_id }
             | Pending::Rename { session_id } => vec![Change::Session { id: session_id }],
@@ -2552,6 +2552,22 @@ impl Client {
         }
         changes.push(Change::Failed { request: id, error });
         changes
+    }
+
+    /// Records the models kage can run now, and what a new session starts
+    /// with.
+    fn apply_models(&mut self, id: u64, result: Value) -> Vec<Change> {
+        match answer::<ModelsResponse>(id, result, "_kage/models result") {
+            Err(failed) => failed,
+            Ok(answer) => {
+                if !answer.config_options.is_empty() {
+                    self.state.agent_defaults = answer.config_options;
+                }
+                vec![Change::Models {
+                    providers: answer.providers,
+                }]
+            }
+        }
     }
 
     /// Marks a turn of `session_id` begun, or records its end.
@@ -3638,12 +3654,6 @@ fn settings_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
             Ok(result) => vec![Change::RegistryInstalled {
                 request: id,
                 result,
-            }],
-        },
-        Pending::Models => match answer::<ModelsResponse>(id, result, "_kage/models result") {
-            Err(failed) => failed,
-            Ok(answer) => vec![Change::Models {
-                providers: answer.providers,
             }],
         },
         Pending::Options => match answer::<OptionsResponse>(id, result, "_kage/options result") {

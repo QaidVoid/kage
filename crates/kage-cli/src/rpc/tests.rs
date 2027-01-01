@@ -105,9 +105,9 @@ struct Harness {
 }
 
 /// A second client on a harness host.
-struct Connection {
-    client: Peer,
-    inbox: mpsc::Receiver<Inbound>,
+pub(super) struct Connection {
+    pub(super) client: Peer,
+    pub(super) inbox: mpsc::Receiver<Inbound>,
 }
 
 impl Harness {
@@ -124,7 +124,7 @@ impl Harness {
 }
 
 /// Opens a second connection on `host`.
-fn connect(host: &Arc<Host>) -> Connection {
+pub(super) fn connect(host: &Arc<Host>) -> Connection {
     connect_with(host, |_| {})
 }
 
@@ -8267,7 +8267,7 @@ fn a_provider_outside_the_catalog_with_no_declared_models_is_left_out() {
     let registry = ProviderRegistry::new().with(Arc::new(MockProvider::replaying(vec![])));
     let catalog = models::catalog(&registry);
     assert!(
-        !catalog.providers.iter().any(|p| p.id == "mock"),
+        !catalog.iter().any(|p| p.id == "mock"),
         "mock declares no models and has no catalog entry"
     );
 }
@@ -8277,8 +8277,8 @@ fn a_catalog_provider_without_declared_models_lists_catalog_entries() {
     let registry =
         ProviderRegistry::new().with(Arc::new(CatalogDriven::of("anthropic", "Anthropic Direct")));
     let catalog = models::catalog(&registry);
-    assert_eq!(catalog.providers.len(), 1);
-    let provider = &catalog.providers[0];
+    assert_eq!(catalog.len(), 1);
+    let provider = &catalog[0];
     assert_eq!(provider.id, "anthropic");
     assert_eq!(provider.name, "Anthropic", "the catalog names the provider");
     let entry = provider

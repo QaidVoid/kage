@@ -2,17 +2,16 @@
 //! the engine can run now, with what the catalog knows of each, so a
 //! client's model picker can show context, prices and thinking levels.
 
-use kage_acp::acp::{ModelEntry, ModelProvider, ModelsResponse};
+use kage_acp::acp::{ModelEntry, ModelProvider};
 use kage_core::{Modalities, Modality, ModelCost, Reasoning};
 use kage_provider::ProviderRegistry;
 
 /// Every provider in `registry` with its models: the ones it declares,
 /// else the catalog's for its id, as the TUI's model picker lists them.
-pub(super) fn catalog(registry: &ProviderRegistry) -> ModelsResponse {
+pub(super) fn catalog(registry: &ProviderRegistry) -> Vec<ModelProvider> {
     let mut ids: Vec<&str> = registry.ids().collect();
     ids.sort_unstable();
-    let providers = ids
-        .into_iter()
+    ids.into_iter()
         .filter_map(|id| {
             let provider = registry.get(id)?;
             let declared = provider.models();
@@ -63,8 +62,7 @@ pub(super) fn catalog(registry: &ProviderRegistry) -> ModelsResponse {
                 models,
             })
         })
-        .collect();
-    ModelsResponse { providers }
+        .collect()
 }
 
 /// What the catalog or the provider knows of one model.
@@ -115,7 +113,7 @@ mod tests {
         ));
 
         let response = catalog(&registry);
-        let model = &response.providers[0].models[0];
+        let model = &response[0].models[0];
         assert_eq!(model.id, "openai/example");
         assert_eq!(model.context, Some(200_000));
         assert_eq!(model.released.as_deref(), Some("2026-11-01"));

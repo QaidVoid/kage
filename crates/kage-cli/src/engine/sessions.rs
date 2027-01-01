@@ -584,10 +584,7 @@ impl super::Dispatcher {
         if self.registry.resolve(&replay.model).is_ok() {
             session.state.model.clone_from(&replay.model);
         } else {
-            fallback = Some(format!(
-                "The model of this session, {}, is not available. Using {} instead.",
-                replay.model, session.state.model
-            ));
+            fallback = super::model_fallback(&replay.model, &session.state.model);
         }
         let plan = super::restore_replay(&mut cx, &mut replay);
         session.swarm_mode = replay.swarm_mode.unwrap_or(false);
@@ -951,10 +948,7 @@ impl super::Dispatcher {
             if self.registry.resolve(&replay.model).is_ok() {
                 session.state.model.clone_from(&replay.model);
             } else {
-                fallback = Some(format!(
-                    "The model of this session, {}, is not available. Using {} instead.",
-                    replay.model, session.state.model
-                ));
+                fallback = super::model_fallback(&replay.model, &session.state.model);
             }
             let mut cx = super::clone_shallow(&idle.cx);
             let plan = super::restore_replay(&mut cx, &mut replay);

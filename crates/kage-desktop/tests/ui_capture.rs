@@ -691,6 +691,13 @@ fn capture_all_states() {
 
     // 22: the find bar floating at the top right of the chat.
     state.find_panel_open.set(true);
+    state.store.borrow_mut().absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "drive", "update":
+            {"sessionUpdate": "session_info_update", "historyCursor": 10}}),
+    });
+    state.find_query.set("main.rs".to_owned());
+    state.refresh_all();
     settle(&mut app);
     snap(&mut app, "22-find-bar");
     close_all(&state);
@@ -1340,6 +1347,29 @@ fn capture_what_kage_told_the_model() {
     click(&mut app, center(row.bounds));
     settle(&mut app);
     snap(&mut app, "49-injected");
+}
+
+#[test]
+#[ignore = "writes captures for a person to look at"]
+fn capture_a_long_session() {
+    let (mut app, state) = shell();
+    for turn in 0..400 {
+        for (kind, text) in [
+            ("user_message_chunk", format!("Question {turn}")),
+            ("agent_message_chunk", format!("Answer {turn}. ").repeat(8)),
+        ] {
+            state.store.borrow_mut().absorb(Frame::Notification {
+                method: "session/update".to_owned(),
+                params: json!({"sessionId": "drive", "update": {
+                    "sessionUpdate": kind, "content": {"type": "text", "text": text}}}),
+            });
+        }
+    }
+    state.find_panel_open.set(true);
+    state.find_query.set("main.rs".to_owned());
+    state.refresh();
+    settle(&mut app);
+    snap(&mut app, "52-long-session");
 }
 
 #[test]

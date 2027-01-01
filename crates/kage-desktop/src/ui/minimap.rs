@@ -377,12 +377,15 @@ fn miniature(
                     .collect()
             })
         };
+        let (mut bubbles, mut lines) = (0.0_f32, 0.0_f32);
         for (index, y0, y1, user) in rows {
             let (y, h) = (y0 * scale, (y1 - y0) * scale);
-            if user {
-                draw_bubble(painter, &theme, y, h);
-            } else {
-                draw_lines(painter, &theme, index, y, h);
+            if user && y >= bubbles {
+                let end = draw_bubble(painter, &theme, y, h);
+                bubbles = end + 2.0 * LINE_STEP;
+                lines = lines.max(end + 1.0);
+            } else if !user {
+                lines = draw_lines(painter, &theme, index, y.max(lines), y + h).max(lines);
             }
         }
         let content = geometry.scroll.extent() * scale;
@@ -401,8 +404,8 @@ fn miniature(
 }
 
 /// Draws a user turn `y` down and `h` tall as a small bubble on the
-/// right, where the user's bubbles sit.
-fn draw_bubble(painter: &mut Painter, theme: &Theme, y: f32, h: f32) {
+/// right, where the user's bubbles sit. Returns where the bubble ends.
+fn draw_bubble(painter: &mut Painter, theme: &Theme, y: f32, h: f32) -> f32 {
     let width = painter.size().width;
     let h = (h * 0.5).clamp(2.0, 8.0);
     painter.fill_rect(
@@ -410,28 +413,38 @@ fn draw_bubble(painter: &mut Painter, theme: &Theme, y: f32, h: f32) {
         Corners::all(1.5),
         faded(theme.color(KAGE_MUTED), 0.6),
     );
+    y + h
 }
 
-/// Draws an agent row `y` down and `h` tall as lines of text, one every
-/// three pixels, of lengths that vary from line to line the way prose
-/// does. `index` seeds the lengths, so a row keeps its look.
-fn draw_lines(painter: &mut Painter, theme: &Theme, index: usize, y: f32, h: f32) {
+/// The distance from one drawn line to the next.
+const LINE_STEP: f32 = 3.0;
+
+/// Draws an agent row from `y` down to `end` as lines of text, of lengths
+/// that vary from line to line the way prose does. `index` seeds the
+/// lengths, so a row keeps its look. Returns where the next line has room,
+/// so the many rows of a long session thin out and never run together.
+fn draw_lines(painter: &mut Painter, theme: &Theme, index: usize, y: f32, end: f32) -> f32 {
     let span = painter.size().width - INK_X - 2.0;
     let color = faded(theme.color(KAGE_MUTED), 0.35);
-    let lines = ((h - 1.0) / 3.0).floor().max(1.0) as usize;
+    if end <= y {
+        return y;
+    }
+    let lines = ((end - y - 1.0) / LINE_STEP).floor().max(1.0) as usize;
     for line in 0..lines {
         let step = (index * 31 + line * 17) % 7;
         let length = span * (0.4 + step as f32 * 0.09);
-        let at = y + line as f32 * 3.0;
+        let at = y + line as f32 * LINE_STEP;
         painter.fill_rect(
             Rect::new(INK_X, at, INK_X + length, at + 1.5),
             Corners::all(0.75),
             color,
         );
     }
+    y + lines as f32 * LINE_STEP
 }
 
-/// The marks, each a target with its tooltip at its row's top.
+/// The marks, each a target with its tooltip at its row's top. Prompts too
+/// close to tell apart share the mark of the first one.
 fn marks(
     geometry: &Geometry,
     spans: &Memo<Spans>,
@@ -440,9 +453,11 @@ fn marks(
 ) -> AnyElement {
     let source = {
         let store = Rc::clone(store);
-        let spans = spans.clone();
+        let (geometry, spans) = (geometry.clone(), spans.clone());
         move || {
             tick.get();
+            let scale = geometry.scale();
+            let mut turns = f32::MIN;
             let data = store.borrow();
             let Some(session) = data.active_session() else {
                 return Vec::new();
@@ -451,8 +466,15 @@ fn marks(
                 spans
                     .0
                     .iter()
-                    .filter_map(|&(index, _, _)| {
-                        mark(session, index).map(|(kind, text)| (index, kind, text))
+                    .filter_map(|&(index, top, _)| {
+                        let (kind, text) = mark(session, index)?;
+                        if kind == Mark::Turn {
+                            if top * scale < turns {
+                                return None;
+                            }
+                            turns = top * scale + MARK_HIT;
+                        }
+                        Some((index, kind, text))
                     })
                     .collect::<Vec<_>>()
             })

@@ -587,6 +587,11 @@ fn an_unresolvable_model_fails_queued_prompts_instead_of_stranding_them() {
         .filter(|outcome| matches!(outcome, RunOutcome::Failed { .. }))
         .count();
     assert_eq!(failed, 2, "each queued prompt gets its own failure");
+    let notices = events
+        .iter()
+        .filter(|event| matches!(event.event, Event::Host(HostEvent::Notice { .. })))
+        .count();
+    assert_eq!(notices, 0, "the failure of the run already says why");
     h.engine.shutdown();
 }
 

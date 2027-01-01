@@ -1839,9 +1839,8 @@ impl Dispatcher {
     /// next work instead of stranding the queue. The prompts stay in the
     /// conversation, so they are there once the session has a model.
     fn fail_start(&mut self, id: SessionId, mut work: Work, message: String) {
-        notice(&self.bus, id, NoticeLevel::Error, message.clone());
         let outcome = RunOutcome::Failed {
-            error: LoopError::Provider { message },
+            error: LoopError::Model { message },
         };
         loop {
             if let Work::Prompt(prompt) = work

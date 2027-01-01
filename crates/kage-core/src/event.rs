@@ -248,6 +248,13 @@ pub struct ToolUpdate {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LoopError {
+    /// The run could not start on its model: kage does not know it, or has
+    /// no credentials for a provider. Retrying changes nothing.
+    #[error("{message}")]
+    Model {
+        /// Human-readable detail, naming the remedy.
+        message: String,
+    },
     /// Provider request or stream failed.
     #[error("provider error: {message}")]
     Provider {

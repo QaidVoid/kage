@@ -674,3 +674,43 @@ fn an_mcp_server_keeps_its_name_and_a_taken_one_is_refused() {
         [json!({"path": ["mcp", "servers", "web"], "value": null})]
     );
 }
+
+#[test]
+fn an_mcp_server_that_cannot_start_is_not_saved_and_says_why() {
+    let (mut app, state) = mount_at(3);
+    click(&mut app, &state, "Add server");
+    let no_name = "Name the server with letters, digits, dashes or underscores.";
+    for (field, text, said) in [
+        ("", "", no_name),
+        (
+            "server-name",
+            "new",
+            "Set the command that starts the server.",
+        ),
+        (
+            "KEY=value",
+            "TOKEN",
+            "Write each variable as KEY=value, not as TOKEN.",
+        ),
+        (
+            "https://",
+            "nonsense",
+            "The address must start with http:// or https://.",
+        ),
+    ] {
+        match field {
+            "KEY=value" => type_over(&mut app, &state, "command", "npx"),
+            "https://" => {
+                click(&mut app, &state, "http");
+            }
+            _ => {}
+        }
+        if !field.is_empty() {
+            type_over(&mut app, &state, field, text);
+            assert!(find(&app, no_name).is_none(), "an edit clears the reason");
+        }
+        let writes = click(&mut app, &state, "Save");
+        assert!(writes.is_empty(), "{writes:?}");
+        assert!(find(&app, said).is_some(), "missing {said:?}");
+    }
+}

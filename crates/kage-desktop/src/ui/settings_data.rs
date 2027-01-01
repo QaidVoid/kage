@@ -586,6 +586,45 @@ pub fn unless_empty<T: serde::Serialize>(value: T) -> Option<serde_json::Value> 
     (!empty).then_some(value)
 }
 
+/// Reads `text` with one name and value per line, split at `separator`.
+///
+/// # Errors
+///
+/// Gives back the first line that is not written that way.
+pub fn pairs(text: &str, separator: char) -> Result<BTreeMap<String, String>, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.split_once(separator)
+                .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+                .filter(|(name, _)| !name.is_empty())
+                .ok_or_else(|| line.to_owned())
+        })
+        .collect()
+}
+
+/// The lines of `text` that hold something, without the space around them.
+#[must_use]
+pub fn filled_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `url` is an address a client can send requests to.
+#[must_use]
+pub fn is_http_url(url: &str) -> bool {
+    ["http://", "https://"]
+        .iter()
+        .find_map(|scheme| url.strip_prefix(scheme))
+        .is_some_and(|rest| {
+            !rest.is_empty() && !rest.starts_with('/') && !rest.contains(char::is_whitespace)
+        })
+}
+
 /// The disabled list after plugin `name` is switched to `on`.
 ///
 /// A plugin the engine reports as not loading joins the list, and one that

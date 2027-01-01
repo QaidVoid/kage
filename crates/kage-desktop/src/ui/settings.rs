@@ -45,7 +45,9 @@ use super::brand;
 use super::bridge::{AppState, McpRow, OptionRow, ProviderRow, ToolRuleRow};
 #[cfg(not(target_arch = "wasm32"))]
 use super::images;
-use super::settings_data::{line_id, model_line, put, saved_entry, unless_empty};
+use super::settings_data::{
+    filled_lines, is_http_url, line_id, model_line, pairs, put, saved_entry, unless_empty,
+};
 
 /// One provider logo slot: loading, fetched, or known missing.
 #[derive(Clone)]
@@ -1390,6 +1392,19 @@ fn is_plain_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// What a form says about an address it cannot use.
+const URL_WRONG: &str = "The address must start with http:// or https://.";
+
+/// The headers in `text`, one per line, or what is wrong with them.
+fn headers(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    pairs(text, ':').map_err(|line| format!("Write each header as Name: value, not as {line}."))
+}
+
+/// The variables in `text`, one per line, or what is wrong with them.
+fn variables(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    pairs(text, '=').map_err(|line| format!("Write each variable as KEY=value, not as {line}."))
+}
+
 /// What a settings form says about saving: why it cannot, that the engine is
 /// at it, or why the engine refused it.
 #[derive(Clone)]
@@ -1460,6 +1475,20 @@ impl SaveLine {
             },
         )
         .into_any()
+    }
+
+    /// Clears the line when `fields`, the text of the form, changes. The
+    /// effect belongs to the form that is being built and ends with it.
+    fn clear_on_edit(&self, fields: impl Fn() -> String + 'static) {
+        let this = self.clone();
+        let last = RefCell::new(None::<String>);
+        let _effect = RenderEffect::new(move || {
+            let now = fields();
+            let before = last.replace(Some(now.clone()));
+            if before.is_some_and(|before| before != now) {
+                this.clear();
+            }
+        });
     }
 
     /// Runs `close` once the write lands. The effect belongs to the form
@@ -4216,61 +4245,46 @@ impl McpPanel {
             return;
         }
         let mut entry = saved.unwrap_or_default();
-        let http = self.transport.get() == "http";
-        let (command, args, env, url, headers) = if http {
-            let headers: std::collections::BTreeMap<String, String> = self
-                .headers
-                .get()
-                .lines()
-                .filter_map(|line| line.split_once(':'))
-                .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
-                .collect();
-            (
-                None,
-                None,
-                None,
-                Some(serde_json::json!(self.url.get())),
-                unless_empty(headers),
-            )
-        } else {
-            let args: Vec<String> = self
-                .args
-                .get()
-                .lines()
-                .map(str::trim)
-                .filter(|arg| !arg.is_empty())
-                .map(str::to_owned)
-                .collect();
-            let env: std::collections::BTreeMap<String, String> = self
-                .env
-                .get()
-                .lines()
-                .filter_map(|line| line.split_once('='))
-                .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
-                .collect();
-            (
-                Some(serde_json::json!(self.command.get())),
-                unless_empty(args),
-                unless_empty(env),
-                None,
-                None,
-            )
-        };
-        put(&mut entry, "command", command);
-        put(&mut entry, "args", args);
-        put(&mut entry, "env", env);
-        put(&mut entry, "url", url);
-        put(&mut entry, "headers", headers);
-        put(
-            &mut entry,
-            "disabled",
-            self.disabled.get().then(|| serde_json::json!(true)),
-        );
+        if let Err(why) = self.fill(&mut entry) {
+            self.save.refuse(why);
+            return;
+        }
         let request = self
             .store
             .borrow_mut()
             .config_set(&path, Some(serde_json::Value::Object(entry)));
         self.save.sent(request);
+    }
+
+    /// Puts what the form shows into `entry`. A transport takes only its own
+    /// settings.
+    fn fill(&self, entry: &mut super::settings_data::Entry) -> Result<(), String> {
+        for name in ["command", "args", "env", "url", "headers"] {
+            entry.remove(name);
+        }
+        if self.transport.get() == "http" {
+            let url = self.url.get().trim().to_owned();
+            if !is_http_url(&url) {
+                return Err(URL_WRONG.to_owned());
+            }
+            put(entry, "url", unless_empty(url));
+            put(
+                entry,
+                "headers",
+                unless_empty(headers(&self.headers.get())?),
+            );
+        } else {
+            let command = self.command.get().trim().to_owned();
+            if command.is_empty() {
+                return Err("Set the command that starts the server.".to_owned());
+            }
+            put(entry, "command", unless_empty(command));
+            put(entry, "args", unless_empty(filled_lines(&self.args.get())));
+            put(entry, "env", unless_empty(variables(&self.env.get())?));
+        }
+        let disabled = self.disabled.get().then(|| serde_json::json!(true));
+        put(entry, "disabled", disabled);
+        Ok(())
     }
 
     /// Deletes the server whose form shows.
@@ -4286,6 +4300,20 @@ impl McpPanel {
     fn form(&self) -> AnyElement {
         let opened = self.opened.clone();
         self.save.close_when_saved(move || opened.set(None));
+        let edited = self.clone();
+        self.save.clear_on_edit(move || {
+            [
+                &edited.name,
+                &edited.transport,
+                &edited.command,
+                &edited.args,
+                &edited.url,
+                &edited.env,
+                &edited.headers,
+            ]
+            .map(RwSignal::get)
+            .join("\0")
+        });
         let name = self.opened.get().unwrap_or_default();
         let new = name.is_empty();
         let show_transport = self.transport.clone();
@@ -4358,7 +4386,11 @@ impl McpPanel {
                                     .child(settings_row(
                                         "Env",
                                         "One KEY=value per line.",
-                                        framed(text_area(env.clone()).min_lines(2)),
+                                        framed(
+                                            text_area(env.clone())
+                                                .placeholder("KEY=value")
+                                                .min_lines(2),
+                                        ),
                                     ))
                             }
                         },
@@ -4382,7 +4414,11 @@ impl McpPanel {
                                     .child(settings_row(
                                         "Headers",
                                         "One Name: value per line.",
-                                        framed(text_area(headers.clone()).min_lines(2)),
+                                        framed(
+                                            text_area(headers.clone())
+                                                .placeholder("Name: value")
+                                                .min_lines(2),
+                                        ),
                                     ))
                             }
                         },

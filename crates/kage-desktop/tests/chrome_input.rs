@@ -627,6 +627,63 @@ fn show_plan(app: &mut App, state: &AppState, id: u64) {
 }
 
 #[test]
+fn the_folder_browser_finds_back_from_a_wrong_path_and_opens_only_real_folders() {
+    let (mut app, state) = shell();
+    let asked =
+        |state: &AppState| request(state.store.borrow_mut().take_outgoing(), "_kage/folders");
+    let refuse = |state: &AppState, id: RequestId| {
+        state.apply_event(&Event::Frame(Frame::Failure {
+            id,
+            error: kage_client::RpcError::new(-32602, "No such folder"),
+        }));
+    };
+    let project = state.project_name.get();
+    state.open_folder_browser();
+    asked(&state);
+    state.folder_browser_path.set("/work/gone".to_owned());
+    app.frame();
+    app.frame();
+    click(&mut app, "Open");
+    let (open, params) = asked(&state);
+    assert_eq!(params["path"], "/work/gone");
+    refuse(&state, open);
+    app.frame();
+    assert!(shows(&app, "No such folder"));
+    assert_eq!(state.project_name.get(), project);
+
+    click(&mut app, "Up");
+    let (up, params) = asked(&state);
+    assert_eq!(params["path"], "/work");
+    refuse(&state, up);
+    app.frame();
+    click(&mut app, "Home");
+    let (home, params) = asked(&state);
+    assert!(params["path"].is_null());
+    let listing = |path: &str| json!({"path": path, "folders": ["kage"], "parent": "/"});
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: home,
+        result: listing("/home"),
+    }));
+    app.frame();
+    click(&mut app, "kage");
+    let (folder, params) = asked(&state);
+    assert_eq!(params["path"], "/home/kage");
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: folder,
+        result: listing("/home/kage"),
+    }));
+    app.frame();
+    click(&mut app, "Open");
+    let (open, _) = asked(&state);
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: open,
+        result: listing("/home/kage"),
+    }));
+    assert!(!state.folder_browser_open.get());
+    assert_eq!(state.store.borrow().session_dir(), Some("/home/kage"));
+}
+
+#[test]
 fn compact_now_works_once_the_run_it_was_opened_in_ends() {
     let (mut app, state) = shell();
     state.store.borrow_mut().prompt("Take your time");

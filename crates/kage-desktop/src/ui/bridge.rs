@@ -394,6 +394,9 @@ pub struct AppState {
     pub folder_browser_listing: RwSignal<Option<FoldersRead>>,
     /// The listing ask in flight, until it answers.
     pub folder_browser_asked: RwSignal<Option<u64>>,
+    /// Whether the folder asked for becomes the project once the engine
+    /// could list it.
+    pub folder_browser_opens: RwSignal<bool>,
     /// The engine path the setup screen edits.
     pub setup_path: RwSignal<String>,
     /// The store behind the views.
@@ -538,6 +541,7 @@ impl AppState {
             folder_browser_path: RwSignal::new(String::new()),
             folder_browser_listing: RwSignal::new(None),
             folder_browser_asked: RwSignal::new(None),
+            folder_browser_opens: RwSignal::new(false),
             setup_path: RwSignal::new(engine_path),
             store,
             sender: Rc::new(RefCell::new(None)),
@@ -825,28 +829,56 @@ impl AppState {
         }
     }
 
-    /// Opens the in-app folder browser at `start`, or at the session's own
-    /// folder when the caller names none.
-    pub fn open_folder_browser(&self, start: Option<String>) {
-        let start = start.or_else(|| self.store.borrow().session_dir().map(str::to_owned));
-        self.folder_browser_path
-            .set(start.clone().unwrap_or_default());
-        self.folder_browser_listing.set(None);
-        let id = self.store.borrow_mut().ask_folders(start.as_deref());
-        self.folder_browser_asked.set(Some(id));
+    /// Makes `dir` the project the next session opens in.
+    pub fn choose_project(&self, dir: String) {
+        self.project_name.set(project_name_from(Some(&dir)));
+        let mut store = self.store.borrow_mut();
+        store.set_project(Some(dir));
+        self.projects.set(store.projects());
+    }
+
+    /// Opens the in-app folder browser at the folder the next session
+    /// opens in.
+    pub fn open_folder_browser(&self) {
+        let start = self.store.borrow().session_dir().map(str::to_owned);
+        self.browse_folder(start);
         self.folder_browser_open.set(true);
     }
 
     /// Asks the engine for the folders inside `path`; `None` lists the
     /// home folder.
     pub fn browse_folder(&self, path: Option<String>) {
+        self.folder_browser_opens.set(false);
         self.folder_browser_listing.set(None);
-        if let Some(path) = &path {
-            self.folder_browser_path.set(path.clone());
-        }
         let id = self.store.borrow_mut().ask_folders(path.as_deref());
         self.folder_browser_asked.set(Some(id));
-        self.folder_browser_open.set(true);
+        if let Some(path) = path {
+            self.folder_browser_path.set(path);
+        }
+    }
+
+    /// Lists the folder above the one in the browser, also when that one
+    /// could not be listed.
+    pub fn browse_up(&self) {
+        let listing = self.folder_browser_listing.read(Clone::clone);
+        match listing {
+            Some(Ok(listing)) if listing.parent.is_none() => {}
+            Some(Ok(listing)) => self.browse_folder(listing.parent),
+            _ => self.browse_folder(super::overlays::parent_folder(
+                &self.folder_browser_path.read(Clone::clone),
+            )),
+        }
+    }
+
+    /// Opens the path in the browser as the next session's project, once
+    /// the engine could list it.
+    pub fn open_browser_folder(&self) {
+        let path = self.folder_browser_path.read(Clone::clone);
+        if path.trim().is_empty() {
+            return;
+        }
+        self.browse_folder(Some(path));
+        self.folder_browser_opens.set(true);
     }
 
     /// Records the browser's listing answer once it arrives.
@@ -863,20 +895,13 @@ impl AppState {
         self.folder_browser_asked.set(None);
         if let Ok(listing) = &read {
             self.folder_browser_path.set(listing.path.clone());
+            if self.folder_browser_opens.get() && self.folder_browser_open.get() {
+                self.choose_project(listing.path.clone());
+                self.folder_browser_open.set(false);
+            }
         }
+        self.folder_browser_opens.set(false);
         self.folder_browser_listing.set(Some(read));
-    }
-
-    /// Opens the browser's current path as the next session's project.
-    pub fn open_browser_folder(&self) {
-        let path = self.folder_browser_path.get();
-        if path.trim().is_empty() {
-            return;
-        }
-        self.store.borrow_mut().set_project(Some(path.clone()));
-        self.project_name.set(project_name_from(Some(&path)));
-        self.projects.set(self.store.borrow().projects());
-        self.folder_browser_open.set(false);
     }
 }
 

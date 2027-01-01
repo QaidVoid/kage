@@ -699,6 +699,8 @@ fn capture_all_states() {
     state.welcome_open.set(true);
     settle(&mut app);
     snap(&mut app, "23-welcome");
+    let deep = "/home/someone/work/clients/a-rather-long-name/checkouts/desktop";
+    state.choose_project(deep.to_owned());
     state.welcome_project_open.set(true);
     settle(&mut app);
     snap(&mut app, "24-welcome-project");

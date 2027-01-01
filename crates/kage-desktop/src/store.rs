@@ -343,6 +343,8 @@ pub struct Store {
     /// The project the user picked for the next new session, over
     /// [`Store::cwd`].
     project: Option<String>,
+    /// The folders picked as projects since the start, the latest first.
+    picks: Vec<String>,
     /// What this client timed itself as frames arrived.
     timings: Timings,
     /// What the transport connects to.
@@ -541,6 +543,7 @@ impl Store {
             prompted: false,
             cwd: cwd.into(),
             project: None,
+            picks: Vec::new(),
             timings: Timings::default(),
             link: Link::serve(""),
             active: None,
@@ -741,10 +744,15 @@ impl Store {
     /// back to the default.
     pub fn set_project(&mut self, dir: Option<String>) {
         self.project = dir.filter(|dir| !dir.trim().is_empty());
+        if let Some(dir) = &self.project {
+            self.picks.retain(|pick| pick != dir);
+            self.picks.insert(0, dir.clone());
+        }
     }
 
-    /// Every directory a recorded or open session works in, most
-    /// recently used first.
+    /// The projects to choose from: the directory the next session opens
+    /// in, the ones picked since the start, and every directory a recorded
+    /// or open session works in, most recently used first.
     #[must_use]
     pub fn projects(&self) -> Vec<String> {
         let state = self.state();
@@ -768,7 +776,18 @@ impl Store {
             }
         }
         seen.sort_by(|a, b| b.1.cmp(&a.1));
-        seen.into_iter().map(|(dir, _)| dir).collect()
+        let mut projects: Vec<String> = Vec::new();
+        for dir in self
+            .session_dir()
+            .into_iter()
+            .chain(self.picks.iter().map(String::as_str))
+            .chain(seen.iter().map(|(dir, _)| dir.as_str()))
+        {
+            if !projects.iter().any(|known| known == dir) {
+                projects.push(dir.to_owned());
+            }
+        }
+        projects
     }
 
     /// When the last run of session `id` ended, in seconds since the Unix
@@ -4095,11 +4114,17 @@ mod tests {
         let _ = store.take_outgoing();
         assert_eq!(
             store.projects(),
-            ["/b", "/a"],
+            ["/w", "/b", "/a"],
             "newest first, no relative dirs"
         );
 
+        store.set_project(Some("/empty".into()));
         store.set_project(Some("/a".into()));
+        assert_eq!(
+            store.projects(),
+            ["/a", "/empty", "/b"],
+            "a picked folder stays in the list without a session"
+        );
         assert_eq!(store.session_dir(), Some("/a"));
         store.new_session();
         let outgoing = store.take_outgoing();

@@ -23,7 +23,7 @@ fn mount(
     state: AppState,
     width: f32,
     height: f32,
-    view: impl Fn(&AppState) -> AnyElement + 'static,
+    view: impl Fn(&Rc<AppState>) -> AnyElement + 'static,
 ) -> (App, Rc<AppState>) {
     TextSystem::bundled_only().install();
     let state = Rc::new(state);

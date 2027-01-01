@@ -272,6 +272,14 @@ pub fn join_folder(base: &str, name: &str) -> String {
     format!("{base}{separator}{name}")
 }
 
+/// The folder that holds `path`, when its text names one.
+#[must_use]
+pub fn parent_folder(path: &str) -> Option<String> {
+    let path = path.trim().trim_end_matches(['/', '\\']);
+    let cut = path.rfind(['/', '\\'])?;
+    Some(path[..cut.max(1)].to_owned())
+}
+
 /// The find bar, with its counter and its next and previous buttons.
 #[must_use]
 pub fn find_bar(state: &AppState) -> Element<Slot> {
@@ -671,10 +679,6 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
             let project = app.project_name.clone();
             let projects = app.projects.clone();
             let store = Rc::clone(&app.store);
-            let picker_open = app.folder_browser_open.clone();
-            let picker_path = app.folder_browser_path.clone();
-            let picker_listing = app.folder_browser_listing.clone();
-            let picker_asked = app.folder_browser_asked.clone();
 
             let hint_keys = app.keys.clone();
 
@@ -683,42 +687,25 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 move || project_open.update(|open| *open = !*open)
             };
             let pick = {
-                let project = project.clone();
-                let project_open = project_open.clone();
-                let store = Rc::clone(&store);
+                let app = Rc::clone(&app);
                 move |dir: String| {
-                    project.set(project_name_from(Some(&dir)));
-                    store.borrow_mut().set_project(Some(dir));
-                    project_open.set(false);
+                    app.choose_project(dir);
+                    app.welcome_project_open.set(false);
                 }
             };
             let browse = {
-                let store = Rc::clone(&store);
-                #[cfg(not(target_arch = "wasm32"))]
-                let project = project.clone();
-                #[cfg(target_arch = "wasm32")]
-                let _ = &project;
-                let picker_open = picker_open.clone();
-                let picker_path = picker_path.clone();
-                let picker_listing = picker_listing.clone();
-                let picker_asked = picker_asked.clone();
+                let app = Rc::clone(&app);
                 move || {
                     #[cfg(not(target_arch = "wasm32"))]
                     match crate::ui::images::pick_folder() {
                         Ok(Some(picked)) => {
-                            project.set(project_name_from(Some(&picked)));
-                            store.borrow_mut().set_project(Some(picked));
+                            app.choose_project(picked);
                             return;
                         }
                         Ok(None) => return,
                         Err(reason) => crate::warn(&reason),
                     }
-                    let start = store.borrow().session_dir().map(str::to_owned);
-                    picker_path.set(start.clone().unwrap_or_default());
-                    picker_listing.set(None);
-                    let id = store.borrow_mut().ask_folders(start.as_deref());
-                    picker_asked.set(Some(id));
-                    picker_open.set(true);
+                    app.open_folder_browser();
                 }
             };
 
@@ -767,7 +754,8 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                                 label(dir.clone())
                                     .font_size(12.0)
                                     .text_color(super::kage_palette::KAGE_FAINT)
-                                    .max_lines(Some(1)),
+                                    .max_lines(Some(1))
+                                    .truncate(Truncate::Start),
                             );
                         let mut row = project_menu_row(name, "folder").child(lines);
                         if checked {
@@ -1246,86 +1234,21 @@ pub fn help_overlay(state: &AppState) -> impl IntoElement {
 /// session's project. The rows are plain buttons, so the same view works
 /// without a native dialog.
 #[must_use]
-pub fn folder_browser(state: &AppState) -> impl IntoElement {
-    let open = state.folder_browser_open.clone();
-    let close = open.clone();
-    let path = state.folder_browser_path.clone();
-    let listing = state.folder_browser_listing.clone();
-    let asked = state.folder_browser_asked.clone();
-    let store = Rc::clone(&state.store);
-    let project = state.project_name.clone();
-    let projects = state.projects.clone();
+pub fn folder_browser(state: &Rc<AppState>) -> impl IntoElement + use<> {
+    let state = Rc::clone(state);
+    modal(state.folder_browser_open.clone(), move || {
+        let close = state.folder_browser_open.clone();
+        let path = state.folder_browser_path.clone();
+        let listing = state.folder_browser_listing.clone();
+        let on = |press: fn(&AppState)| {
+            let state = Rc::clone(&state);
+            move || press(&state)
+        };
+        let go: fn(&AppState) =
+            |state| state.browse_folder(Some(state.folder_browser_path.read(Clone::clone)));
 
-    modal(open, move || {
-        let close = close.clone();
-        let path = path.clone();
-        let listing = listing.clone();
-        let asked = asked.clone();
-        let store = Rc::clone(&store);
-        let project = project.clone();
-        let projects = projects.clone();
-
-        let browse: Rc<dyn Fn(Option<String>)> = {
-            let store = Rc::clone(&store);
-            let listing = listing.clone();
-            let path = path.clone();
-            let asked = asked.clone();
-            Rc::new(move |target: Option<String>| {
-                listing.set(None);
-                if let Some(target) = &target {
-                    path.set(target.clone());
-                }
-                let id = store.borrow_mut().ask_folders(target.as_deref());
-                asked.set(Some(id));
-            })
-        };
-        let go: Rc<dyn Fn()> = {
-            let browse = Rc::clone(&browse);
-            let path = path.clone();
-            Rc::new(move || browse(Some(path.get())))
-        };
-        let open_folder: Rc<dyn Fn()> = {
-            let store = Rc::clone(&store);
-            let path = path.clone();
-            let project = project.clone();
-            let projects = projects.clone();
-            let close = close.clone();
-            Rc::new(move || {
-                let value = path.get();
-                if value.trim().is_empty() {
-                    return;
-                }
-                store.borrow_mut().set_project(Some(value.clone()));
-                project.set(project_name_from(Some(&value)));
-                projects.set(store.borrow().projects());
-                close.set(false);
-            })
-        };
-        let home: Rc<dyn Fn()> = {
-            let browse = Rc::clone(&browse);
-            let listing = listing.clone();
-            Rc::new(move || {
-                if let Some(Ok(listing)) = listing.get()
-                    && let Some(home) = listing.home
-                {
-                    browse(Some(home));
-                }
-            })
-        };
-        let up: Rc<dyn Fn()> = {
-            let browse = Rc::clone(&browse);
-            let listing = listing.clone();
-            Rc::new(move || {
-                if let Some(Ok(listing)) = listing.get()
-                    && let Some(parent) = listing.parent
-                {
-                    browse(Some(parent));
-                }
-            })
-        };
-
-        let go_key = Rc::clone(&go);
-        let path_input = text_input(path.clone()).grow(1.0).on_key_first(
+        let go_key = on(go);
+        let path_input = text_input(path).grow(1.0).on_key_first(
             move |event: &smudge::core::input::KeyEvent| {
                 if event.pressed && event.key == smudge::core::input::Key::Enter {
                     go_key();
@@ -1342,7 +1265,7 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
         let truncated = listing.clone();
         let row_listing = listing.clone();
         let key_listing = listing.clone();
-        let row_browse = Rc::clone(&browse);
+        let row_state = Rc::clone(&state);
         let folders = for_each(
             move || match key_listing.get() {
                 Some(Ok(listing)) => listing.folders,
@@ -1350,12 +1273,12 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
             },
             |name| name.clone(),
             move |name| {
-                let browse = Rc::clone(&row_browse);
+                let state = Rc::clone(&row_state);
                 let listing = row_listing.clone();
                 let name_for_press = name.clone();
                 button(name).cursor(Cursor::Pointer).on_press(move || {
                     if let Some(Ok(listing)) = listing.get() {
-                        browse(Some(join_folder(&listing.path, &name_for_press)));
+                        state.browse_folder(Some(join_folder(&listing.path, &name_for_press)));
                     }
                 })
             },
@@ -1366,11 +1289,6 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
             height: 2.0,
         });
 
-        let home_press = Rc::clone(&home);
-        let up_press = Rc::clone(&up);
-        let go_press = Rc::clone(&go);
-        let open_press = Rc::clone(&open_folder);
-        let close_press = close.clone();
         column()
             .width(px(520.0))
             .max_width(pct(92.0))
@@ -1401,12 +1319,12 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                     .child(
                         button("Home")
                             .cursor(Cursor::Pointer)
-                            .on_press(move || home_press()),
+                            .on_press(on(|state| state.browse_folder(None))),
                     )
                     .child(
                         button("Up")
                             .cursor(Cursor::Pointer)
-                            .on_press(move || up_press()),
+                            .on_press(on(AppState::browse_up)),
                     ),
             )
             .child(
@@ -1421,11 +1339,7 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                     })
                     .align_items(Align::Center)
                     .child(path_input)
-                    .child(
-                        button("Go")
-                            .cursor(Cursor::Pointer)
-                            .on_press(move || go_press()),
-                    ),
+                    .child(button("Go").cursor(Cursor::Pointer).on_press(on(go))),
             )
             .child(show(
                 move || waiting.get().is_none(),
@@ -1462,13 +1376,13 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                     .child(
                         button("Cancel")
                             .cursor(Cursor::Pointer)
-                            .on_press(move || close_press.set(false)),
+                            .on_press(move || close.set(false)),
                     )
                     .child(
                         button("Open")
                             .primary()
                             .cursor(Cursor::Pointer)
-                            .on_press(move || open_press()),
+                            .on_press(on(AppState::open_browser_folder)),
                     ),
             )
     })

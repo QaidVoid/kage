@@ -714,6 +714,46 @@ fn the_card_moves_between_open_approvals_and_keeps_what_was_typed() {
     assert!(answer.to_string().contains("use just"), "{answer}");
 }
 
+/// Shows a question of `session` with two choices that can both be picked.
+fn show_question(app: &mut App, state: &AppState, session: &str, id: u64) {
+    state.store.borrow_mut().absorb(Frame::Request {
+        id: RequestId::Number(id),
+        method: "session/request_permission".to_owned(),
+        params: json!({"sessionId": session,
+        "toolCall": {"toolCallId": "ask", "title": "Sizes: Which ones?", "status": "pending"},
+        "options": [
+            {"optionId": "choice-0", "name": "Small", "kind": "allow_once"},
+            {"optionId": "choice-1", "name": "Huge", "kind": "allow_once"},
+            {"optionId": "skip", "name": "Skip", "kind": "reject_once"}
+        ],
+        "_meta": {"kage": {"question": {"prompt": {
+            "header": "Sizes", "question": "Which ones?", "multiSelect": true,
+            "options": [{"label": "Small", "description": ""}, {"label": "Huge", "description": ""}]
+        }}}}}),
+    });
+    state.refresh();
+    app.frame();
+    app.frame();
+}
+
+#[test]
+fn own_words_go_along_with_the_picked_choices() {
+    let (mut app, state) = shell();
+    show_question(&mut app, &state, "first", 901);
+    past_type_ahead(&mut app);
+    click(&mut app, "2. [ ] Huge");
+    click(&mut app, "Answer in your own words...");
+    type_text(&mut app, "and medium");
+
+    click(&mut app, "Done (2)");
+    let answer = answer_to(&state, 901).expect("the question is answered");
+    assert_eq!(answer["outcome"]["optionId"], "choice-1");
+    assert_eq!(
+        answer["_meta"]["kage"]["question"]["answer"],
+        json!(["Huge", "and medium"])
+    );
+}
+
 #[test]
 fn a_click_for_one_approval_does_not_answer_the_next() {
     let (mut app, state) = shell();

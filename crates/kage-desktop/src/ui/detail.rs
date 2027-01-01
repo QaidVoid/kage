@@ -1661,6 +1661,25 @@ impl OpenAsk {
         });
     }
 
+    /// Answers a question with the choices picked so far and the text of the
+    /// own-words field after them. Nothing goes out while both are empty.
+    fn send_answer(&self, question: &QuestionPrompt) {
+        let picks = self.draft.picks.get();
+        let words = self.draft.answer.get().trim().to_owned();
+        let answer: Vec<String> = picks
+            .iter()
+            .filter_map(|index| Some(question.options.get(*index)?.label.clone()))
+            .chain((!words.is_empty()).then_some(words))
+            .collect();
+        if answer.is_empty() {
+            return;
+        }
+        self.reply(&PermissionDecision::Answer {
+            option_id: format!("choice-{}", picks.first().unwrap_or(&0)),
+            answer,
+        });
+    }
+
     /// Refuses with the text of the own-words field, for the model.
     fn send_words(&self) {
         let text = self.draft.answer.get().trim().to_owned();
@@ -1861,46 +1880,30 @@ fn question_body(open: &OpenAsk, question: &QuestionPrompt) -> AnyElement {
         .placeholder("Answer in your own words...")
         .grow(1.0)
         .on_focus_within(move |focused| typing.set(focused))
-        .on_key_first(move |event| {
-            use smudge::core::input::{Handled, Key};
-            if !event.pressed || event.key != Key::Enter {
-                return Handled::No;
+        .on_key_first({
+            let question = question.clone();
+            move |event| {
+                use smudge::core::input::{Handled, Key};
+                if !event.pressed || event.key != Key::Enter {
+                    return Handled::No;
+                }
+                entered.send_answer(&question);
+                Handled::Yes
             }
-            let text = entered.draft.answer.get();
-            if text.trim().is_empty() {
-                return Handled::No;
-            }
-            entered.reply(&PermissionDecision::Answer {
-                option_id: "choice-0".to_owned(),
-                answer: vec![text.trim().to_owned()],
-            });
-            Handled::Yes
         });
     let mut actions = row().gap(ROW_GAP).align_items(Align::Center).child(field);
 
     if question.multi_select {
-        let count = open.draft.picks.clone();
+        let counted = open.draft.clone();
         let pressed = open.clone();
-        let choices = question.options.clone();
-        let done = button(move || format!("Done ({})", count.get().len()))
-            .primary()
-            .cursor(Cursor::Pointer)
-            .on_press(move || {
-                let picks = pressed.draft.picks.get();
-                let labels: Vec<String> = picks
-                    .iter()
-                    .filter_map(|index| choices.get(*index))
-                    .map(|choice| choice.label.clone())
-                    .collect();
-                if labels.is_empty() {
-                    return;
-                }
-                let first = picks.first().copied().unwrap_or(0);
-                pressed.reply(&PermissionDecision::Answer {
-                    option_id: format!("choice-{first}"),
-                    answer: labels,
-                });
-            });
+        let question = question.clone();
+        let done = button(move || {
+            let words = usize::from(!counted.answer.get().trim().is_empty());
+            format!("Done ({})", counted.picks.get().len() + words)
+        })
+        .primary()
+        .cursor(Cursor::Pointer)
+        .on_press(move || pressed.send_answer(&question));
         actions = actions.child(done);
     }
 

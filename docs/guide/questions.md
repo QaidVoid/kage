@@ -61,7 +61,8 @@ your answer`.
 The question shows as a card above the composer. A click on a choice
 answers it. On a question that allows several choices, clicks toggle
 them and `Done` sends them. The field under the choices takes an
-answer in your own words, and `Skip` declines. The session's row in
+answer in your own words, which goes along with the choices you
+picked, and `Skip` declines. The session's row in
 the sidebar shows `Answer` while a question waits.
 
 ## in editors over ACP

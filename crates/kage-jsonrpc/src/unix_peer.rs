@@ -19,7 +19,7 @@ use kage_core::sync::lock;
 use crate::unix_pipe::{GuardedWriteError, PipeWriter};
 use crate::{
     InboundSender, OrderedInbound, Peer, Pending, PendingReply, PendingRequest, ResponseBarrier,
-    RpcError, close_pending, closed, connect_inner,
+    RpcError, close_pending, closed, connect_inner, write_failed,
 };
 
 const MAX_ADMITTED: usize = 16;
@@ -518,7 +518,7 @@ impl UnixPeer {
                 let error = match e.kind() {
                     io::ErrorKind::Interrupted => RpcError::new(-32800, "write cancelled"),
                     io::ErrorKind::TimedOut => RpcError::new(-32000, "write timed out"),
-                    _ => RpcError::internal(format!("write: {e}")),
+                    _ => write_failed(&e),
                 };
                 Err(if clean_eof {
                     DispatchError::CleanEof(error)

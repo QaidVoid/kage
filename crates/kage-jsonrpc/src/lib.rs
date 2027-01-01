@@ -333,7 +333,7 @@ impl Peer {
         guard
             .write_all(&line)
             .and_then(|()| guard.flush())
-            .map_err(|e| RpcError::internal(format!("write: {e}")))
+            .map_err(|e| write_failed(&e))
     }
 
     /// Send a notification (no id, no reply).
@@ -562,6 +562,17 @@ fn closed() -> RpcError {
     RpcError::internal(CLOSED)
 }
 
+/// The error of a message that could not be written. A write can find the
+/// connection closed before its reader does, and a connection that takes no
+/// more bytes ends with that write.
+fn write_failed(error: &std::io::Error) -> RpcError {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, WriteZero};
+    match error.kind() {
+        BrokenPipe | ConnectionAborted | ConnectionReset | WriteZero => closed(),
+        _ => RpcError::internal(format!("write: {error}")),
+    }
+}
+
 /// A JSON-RPC response message shared by both reply paths.
 fn response_message(
     id: &serde_json::Value,
@@ -653,7 +664,7 @@ impl ReaderPeer {
         guard
             .write_all(&line)
             .and_then(|()| guard.flush())
-            .map_err(|e| RpcError::internal(format!("write: {e}")))
+            .map_err(|e| write_failed(&e))
     }
 }
 
@@ -1676,6 +1687,15 @@ mod tests {
         handle.join().unwrap();
         let err = peer.request("x", serde_json::Value::Null).unwrap_err();
         assert_eq!(err.code, -32603);
+    }
+
+    /// A write can find the peer gone before the reader does.
+    #[test]
+    fn a_request_written_to_a_gone_peer_fails_as_closed() {
+        let (peer, _in_w, out, _handle) = recorded(None);
+        drop(out);
+        let err = peer.request("x", serde_json::Value::Null).unwrap_err();
+        assert!(err.is_connection_closed(), "{err}");
     }
 
     #[test]

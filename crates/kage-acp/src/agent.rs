@@ -167,9 +167,7 @@ pub fn request_permission(
             }
             Err(_) => PermissionDecision::Deny(None),
         },
-        Err(e) if e.code == -32800 || e.message == "connection closed" => {
-            PermissionDecision::Unanswered
-        }
+        Err(e) if e.code == -32800 || e.is_connection_closed() => PermissionDecision::Unanswered,
         Err(_) => PermissionDecision::Deny(None),
     }
 }
@@ -260,9 +258,7 @@ pub fn request_plan_review(
             },
             Err(_) => PlanReviewDecision::Reject,
         },
-        Err(e) if e.code == -32800 || e.message == "connection closed" => {
-            PlanReviewDecision::Unanswered
-        }
+        Err(e) if e.code == -32800 || e.is_connection_closed() => PlanReviewDecision::Unanswered,
         Err(_) => PlanReviewDecision::Reject,
     }
 }
@@ -333,7 +329,7 @@ pub fn request_questions(
         };
         let resp = match peer.request_cancellable("session/request_permission", params, cancel) {
             Ok(value) => serde_json::from_value::<RequestPermissionResult>(value),
-            Err(e) if e.code == -32800 || e.message == "connection closed" => {
+            Err(e) if e.code == -32800 || e.is_connection_closed() => {
                 return QuestionsAnswer::Unanswered;
             }
             Err(_) => return QuestionsAnswer::Declined,

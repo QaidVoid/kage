@@ -1,7 +1,7 @@
 //! Buffer read-side: scroll, focus, cache geometry, search, folding queries.
 
 use super::*;
-use crate::view::custom::TURN_KIND;
+use crate::view::turn::closing_text;
 
 impl Buffer {
     /// Construct an empty buffer.
@@ -261,7 +261,7 @@ impl Buffer {
                     let label = crate::view::tool_view::describe(name, input);
                     Some(format!("{} {}", label.verb_done, label.target))
                 }
-                Block::Thinking { .. } | Block::ToolResult { .. } => None,
+                Block::Thinking { .. } | Block::ToolResult { .. } | Block::Turn { .. } => None,
             };
             if let Some(label) = label
                 .as_deref()
@@ -732,6 +732,9 @@ impl Buffer {
             Block::Custom { kind, text, .. } => {
                 ascii_icontains(kind, needle) || ascii_icontains(text, needle)
             }
+            Block::Turn { text, fields, .. } => {
+                ascii_icontains(&closing_text(text, fields), needle)
+            }
         }
     }
 
@@ -748,6 +751,7 @@ impl Buffer {
             | Block::Assistant { text, .. }
             | Block::Thinking { text, .. }
             | Block::Custom { text, .. } => text.clone(),
+            Block::Turn { text, fields, .. } => closing_text(text, fields),
             Block::ToolCall { input_pretty, .. } => input_pretty.clone(),
             Block::ToolResult { output, .. } => output.clone(),
         })
@@ -854,7 +858,7 @@ impl Buffer {
             | Block::ToolCall { folded, .. }
             | Block::ToolResult { folded, .. }
             | Block::Custom { folded, .. } => Some(*folded),
-            Block::User { .. } | Block::Assistant { .. } => None,
+            Block::User { .. } | Block::Assistant { .. } | Block::Turn { .. } => None,
         }
     }
 
@@ -886,12 +890,9 @@ impl Buffer {
         true
     }
 
-    /// Whether the selection keys stop on block `idx`. The line that
-    /// closes a turn opens with a click only.
+    /// Whether the selection keys stop on block `idx`.
     fn is_openable(&self, idx: usize) -> bool {
-        self.is_selectable(idx)
-            && self.blocks[idx].is_foldable()
-            && !matches!(self.blocks[idx].as_ref(), Block::Custom { kind, .. } if kind == TURN_KIND)
+        self.is_selectable(idx) && self.blocks[idx].is_foldable()
     }
 
     fn openable_before(&self, idx: usize) -> Option<usize> {

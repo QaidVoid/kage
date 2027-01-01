@@ -13,8 +13,8 @@ use kage_core::permissions::PermissionAction;
 use kage_core::protocol::{HostEvent, McpServerInfo, NoticeLevel, RunOutcome, Usage};
 use kage_core::sync::lock;
 use kage_core::{
-    CancelFlag, Content, CostStatus, LoopError, LoopEvent, Message, ModelCost, SessionId,
-    TokenCost, TokenUsage, ToolOutput,
+    CancelFlag, Content, CostStatus, LoopError, LoopEvent, Message, MessageId, ModelCost,
+    SessionId, TokenCost, TokenUsage, ToolOutput,
 };
 use kage_loop::{AgentContext, Hooks, LoopConfig};
 use kage_mcp::expand::ExpandError;
@@ -101,6 +101,16 @@ pub(super) enum Work {
     Prompt(Message),
     /// Summarize older turns now.
     Compact,
+}
+
+impl Work {
+    /// The prompt it answers.
+    pub(super) fn prompt(&self) -> Option<MessageId> {
+        match self {
+            Self::Prompt(prompt) => Some(prompt.id),
+            Self::Compact => None,
+        }
+    }
 }
 
 /// The session's MCP servers, lent to a run so their restarts and list
@@ -207,10 +217,11 @@ impl Run {
         };
         let worktree = self.worktree.clone();
         let session = self.session;
+        let prompt = self.work.prompt();
         thread::spawn(move || {
             let started_at = Instant::now();
             let mut finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                kage_plugin::Invocation::session(session).scope(|| self.execute(&done))
+                kage_plugin::Invocation::run(session, prompt).scope(|| self.execute(&done))
             }))
             .unwrap_or_else(|payload| self.panicked(session, started_at, payload.as_ref()));
             drop(ended);

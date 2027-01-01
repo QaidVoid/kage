@@ -112,7 +112,9 @@ pub(crate) fn environment_vars() -> BTreeMap<String, String> {
         .collect()
 }
 use kage_core::permissions::PermissionMode;
-use kage_core::protocol::{AgentTree, Command, CommandKind, Delivery, RunOutcome};
+use kage_core::protocol::{
+    AgentTree, Command, CommandKind, Delivery, RunOutcome, TurnEnd, TurnField,
+};
 use kage_core::sync::lock;
 use kage_core::{Content, LoopError, SessionId, StopReason as CoreStopReason, ThinkingLevel};
 use kage_jsonrpc::RpcError;
@@ -449,6 +451,10 @@ impl Ids {
 pub(super) struct PromptEnd {
     outcome: RunOutcome,
     stop: Option<CoreStopReason>,
+    /// The turn the run made.
+    turn: Option<TurnEnd>,
+    /// Fields set on the turn before this ending went out.
+    fields: Vec<TurnField>,
 }
 
 impl PromptEnd {
@@ -479,6 +485,9 @@ impl PromptEnd {
             phase: RunPhase::End,
             stop_reason,
             error,
+            turn: self.turn.map(|turn| turn.id.to_string()),
+            at: self.turn.map(|turn| turn.at.timestamp()),
+            took_ms: self.turn.map(|turn| turn.took_ms),
         }
     }
 }

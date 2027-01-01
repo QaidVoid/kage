@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 
-use kage_core::SessionId;
+use kage_core::{MessageId, SessionId};
 
 /// The session and client a piece of plugin work runs for. Both are
 /// `None` for work nothing in particular asked for, such as loading a
@@ -20,6 +20,8 @@ pub struct Invocation {
     pub session: Option<SessionId>,
     /// The connection that invoked a command or keybinding.
     pub client: Option<u64>,
+    /// The prompt that started the run an engine hook or event belongs to.
+    pub prompt: Option<MessageId>,
 }
 
 thread_local! {
@@ -27,6 +29,7 @@ thread_local! {
         Cell::new(Invocation {
             session: None,
             client: None,
+            prompt: None,
         })
     };
 }
@@ -37,7 +40,16 @@ impl Invocation {
     pub fn session(session: SessionId) -> Self {
         Self {
             session: Some(session),
-            client: None,
+            ..Self::default()
+        }
+    }
+
+    /// The work for the run of `session` that `prompt` started.
+    #[must_use]
+    pub fn run(session: SessionId, prompt: Option<MessageId>) -> Self {
+        Self {
+            prompt,
+            ..Self::session(session)
         }
     }
 
@@ -97,6 +109,7 @@ mod tests {
         let inner = Invocation {
             session: None,
             client: Some(3),
+            prompt: None,
         };
         outer.scope(|| {
             inner.scope(|| assert_eq!(Invocation::current(), inner));

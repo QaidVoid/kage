@@ -11,7 +11,6 @@
 //! the `[kind]` header, which is the useful debugging view for plugin
 //! authors.
 
-use chrono::{DateTime, Local, NaiveDate};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -33,59 +32,8 @@ enum Chrome {
     /// An agent's report: a header with its end word and run time
     /// above the reply.
     Report,
-    /// How long a turn took and what it changed.
-    Turn,
     /// The plugin-debug view: `[kind]` header, custom accent body.
     Raw,
-}
-
-/// The kind of the line that closes a turn.
-pub(crate) const TURN_KIND: &str = "kage:turn";
-
-/// The text of the line that closes a turn: how long kage worked, when it
-/// was done, then the files it changed with the added and removed lines.
-pub(crate) fn turn_text(
-    took_ms: u64,
-    done: &str,
-    files: usize,
-    (added, removed): (usize, usize),
-) -> String {
-    let took = super::tool_view::format_seconds(took_ms);
-    let text = format!("Worked for {took} \u{b7} done {done}");
-    if files == 0 {
-        return text;
-    }
-    let noun = if files == 1 { "file" } else { "files" };
-    let lines = if added + removed == 0 {
-        String::new()
-    } else {
-        format!(" +{added} -{removed}")
-    };
-    format!("{text} \u{b7} {files} {noun}{lines}")
-}
-
-/// The time of day of `at`, with its date when that is not today.
-pub(crate) fn done_at(at: DateTime<Local>, today: NaiveDate) -> String {
-    let format = if at.date_naive() == today {
-        "%H:%M"
-    } else {
-        "%Y-%m-%d %H:%M"
-    };
-    at.format(format).to_string()
-}
-
-/// A turn's closing line, with its line counts in the diff colors.
-fn turn_line(text: &str) -> Line<'static> {
-    let theme = current();
-    let spans = text.split_inclusive(' ').map(|word| {
-        let style = match word.as_bytes()[0] {
-            b'+' => Style::default().fg(theme.success_fg),
-            b'-' => Style::default().fg(theme.tool_error_fg),
-            _ => Style::default().fg(theme.muted_fg),
-        };
-        Span::styled(word.to_owned(), style)
-    });
-    Line::from(spans.collect::<Vec<_>>())
 }
 
 fn chrome_for(kind: &str) -> Chrome {
@@ -96,7 +44,6 @@ fn chrome_for(kind: &str) -> Chrome {
         "kage:error" => Chrome::Error,
         "kage:warning" | "kage:truncated" => Chrome::Alert,
         "kage:shell" => Chrome::Shell,
-        TURN_KIND => Chrome::Turn,
         _ => Chrome::Raw,
     }
 }
@@ -149,7 +96,6 @@ impl CustomBlockWidget {
             Chrome::Quiet => line("\u{2022}", theme.muted_fg),
             Chrome::Alert => line("!", theme.warning_fg),
             Chrome::Error => line("\u{2717}", theme.tool_error_fg),
-            Chrome::Turn => (None, vec![turn_line(&self.text)]),
             Chrome::Report => report(&self.text, self.folded),
             Chrome::Shell => {
                 let mut lines = self.text.lines();

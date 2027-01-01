@@ -1875,3 +1875,65 @@ fn an_unloaded_session_collects_a_run_until_it_is_over() {
     assert!(client.state().session("s1").unwrap().items.is_empty());
     assert!(client.reload("s1", 256).is_some());
 }
+
+#[test]
+fn a_field_lands_on_the_turn_it_names() {
+    let mut client = Client::new();
+    let field = |turn: &str, text: &str| {
+        json!({
+            "sessionUpdate": "_kage/turn_field", "turn": turn,
+            "package": "demo", "name": "speed", "text": text,
+        })
+    };
+    for turn in ["t1", "t2"] {
+        for sent in [
+            json!({"sessionUpdate": "_kage/run", "phase": "start"}),
+            json!({"sessionUpdate": "_kage/turn", "phase": "end"}),
+            json!({"sessionUpdate": "_kage/run", "phase": "end", "turn": turn}),
+        ] {
+            client.handle(update("s", &sent));
+        }
+    }
+    client.handle(update("s", &field("t1", "1 t/s")));
+    client.handle(update("s", &field("t2", "2 t/s")));
+    client.handle(update("s", &field("t1", "3 t/s")));
+    let shown: Vec<_> = client.state().sessions["s"]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::TurnEnd { turn, fields, .. } => {
+                Some((turn.clone().unwrap(), fields[0].text.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [("t1".into(), "3 t/s".into()), ("t2".into(), "2 t/s".into())]
+    );
+}
+
+#[test]
+fn a_field_shows_a_turn_that_ended_before_any_reply() {
+    let mut client = Client::new();
+    for sent in [
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "go"}}),
+        json!({"sessionUpdate": "_kage/run", "phase": "start"}),
+        json!({
+            "sessionUpdate": "_kage/run", "phase": "end",
+            "turn": "t1", "at": 1_700_000_000, "tookMs": 2_000,
+        }),
+    ] {
+        client.handle(update("s", &sent));
+    }
+    assert_eq!(client.state().sessions["s"].items.len(), 1);
+    let field = json!({
+        "sessionUpdate": "_kage/turn_field", "turn": "t1",
+        "package": "demo", "name": "speed", "text": "0 t/s",
+    });
+    client.handle(update("s", &field));
+    assert!(matches!(
+        client.state().sessions["s"].items.last(),
+        Some(TranscriptItem::TurnEnd { took_ms: Some(2_000), fields, .. }) if fields.len() == 1
+    ));
+}

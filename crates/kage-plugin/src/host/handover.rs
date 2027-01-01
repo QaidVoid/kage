@@ -177,6 +177,7 @@ impl Shared {
                 matched: Some(change.name.to_owned()),
                 payload: options::event(&change),
                 session: caller.session,
+                prompt: caller.prompt,
                 emitter: None,
                 depth: caller.depth + 1,
             });

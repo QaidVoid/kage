@@ -330,6 +330,7 @@ fn run_ended_stops_every_running_tool() {
         vec![
             kage_core::protocol::HostEvent::RunEnded {
                 outcome: kage_core::protocol::RunOutcome::Cancelled,
+                turn: None,
             }
             .into(),
         ],

@@ -308,8 +308,7 @@ fn selecting_walks_the_blocks_that_open_and_ends_past_the_newest() {
     buf.push_tool_call("c2", "read", json!({"path": "b.rs"}));
     buf.append_assistant_delta("done");
     buf.finish_streaming();
-    let files = "Worked for 6s \u{b7} 1 file\na.rs";
-    buf.push_custom(crate::view::custom::TURN_KIND, files, true);
+    buf.close_turn(None, 72_000, chrono::Local::now());
 
     assert!(buf.focus_prev());
     assert_eq!(buf.focus(), Some(4), "it begins with the newest");
@@ -1445,11 +1444,7 @@ fn the_first_fold_acts_on_the_last_foldable_block() {
     buf.finish_streaming();
     assert_eq!(buf.effective_focus(), Some(3));
     assert_eq!(buf.fold_target(), Some(1));
-    buf.push_custom(
-        crate::view::custom::TURN_KIND,
-        "Worked for 6s \u{b7} done 16:32 \u{b7} 1 file",
-        false,
-    );
+    buf.close_turn(None, 72_000, chrono::Local::now());
     assert_eq!(buf.fold_target(), Some(1), "one line has nothing to fold");
     buf.set_focus(Some(0));
     assert_eq!(buf.fold_target(), Some(0));
@@ -1625,7 +1620,7 @@ fn attempt_rollback_preserves_surviving_focus_without_requesting_a_scroll() {
 #[test]
 fn a_closed_turn_names_its_time_and_the_files_it_changed() {
     let closing = |buf: &Buffer| match buf.blocks().last().map(AsRef::as_ref) {
-        Some(Block::Custom { kind, text, .. }) if kind == "kage:turn" => Some(text.clone()),
+        Some(Block::Turn { text, .. }) => Some(text.clone()),
         _ => None,
     };
     let mut buf = Buffer::new();
@@ -1642,13 +1637,13 @@ fn a_closed_turn_names_its_time_and_the_files_it_changed() {
         naive.and_local_timezone(chrono::Local).unwrap()
     };
     let past = at("2026-03-04 16:32");
-    buf.close_turn(12_000, past);
+    buf.close_turn(None, 12_000, past);
     assert_eq!(closing(&buf), None, "a short turn without changes");
 
     write(&mut buf, "w1", "a.rs", false);
     write(&mut buf, "w2", "a.rs", false);
     write(&mut buf, "w3", "b.rs", true);
-    buf.close_turn(72_000, past);
+    buf.close_turn(None, 72_000, past);
     assert_eq!(
         closing(&buf).as_deref(),
         Some("Worked for 1m 12s \u{b7} done 2026-03-04 16:32 \u{b7} 1 file +4 -0"),
@@ -1657,9 +1652,60 @@ fn a_closed_turn_names_its_time_and_the_files_it_changed() {
 
     buf.push_user("c");
     let now = chrono::Local::now();
-    buf.close_turn(35_000, now);
+    buf.close_turn(None, 35_000, now);
     let done = now.format("Worked for 35s \u{b7} done %H:%M").to_string();
     assert_eq!(closing(&buf), Some(done), "today needs no date");
+}
+
+#[test]
+fn a_field_gives_a_short_turn_its_line_where_the_turn_ended() {
+    let field = |name: &str, text: &str| TurnField {
+        package: "demo".to_owned(),
+        name: name.to_owned(),
+        text: text.to_owned(),
+    };
+    let lines = |buf: &Buffer| -> Vec<(usize, String)> {
+        let blocks = buf.blocks().iter().enumerate();
+        blocks
+            .filter(|(_, block)| matches!(block.as_ref(), Block::Turn { .. }))
+            .map(|(at, _)| (at, buf.block_text(at).unwrap()))
+            .collect()
+    };
+    let at = chrono::Local::now();
+    let done = at.format("done %H:%M").to_string();
+    let mut buf = Buffer::new();
+    buf.push_user("a");
+    buf.close_turn(Some("t1".to_owned()), 2_000, at);
+    assert_eq!(lines(&buf), []);
+
+    buf.push_user("b");
+    buf.set_focus(Some(1));
+    buf.set_turn_field("t1", field("speed", "98 t/s"));
+    let first = format!("Worked for 2s \u{b7} {done} \u{b7} 98 t/s");
+    assert_eq!(lines(&buf), [(1, first.clone())]);
+    assert_eq!(buf.focus(), Some(2), "the selection stays on its block");
+
+    buf.close_turn(Some("t2".to_owned()), 3_000, at);
+    buf.set_turn_field("t2", field("speed", "50 t/s"));
+    let second = format!("Worked for 3s \u{b7} {done} \u{b7} 50 t/s");
+    assert_eq!(lines(&buf), [(1, first), (3, second)]);
+
+    buf.set_turn_field("t1", field("speed", "99 t/s"));
+    buf.set_turn_field("t1", field("cost", "$0.01"));
+    buf.set_turn_field("t1", field("speed", ""));
+    let first = format!("Worked for 2s \u{b7} {done} \u{b7} $0.01");
+    assert_eq!(lines(&buf)[0], (1, first));
+
+    buf.push_user("c");
+    buf.close_turn(Some("t3".to_owned()), 4_000, at);
+    let older = Block::User {
+        text: "0".to_owned(),
+    };
+    buf.prepend_blocks(vec![Arc::new(older)]);
+    buf.push_user("d");
+    buf.set_turn_field("t3", field("speed", "7 t/s"));
+    let third = format!("Worked for 4s \u{b7} {done} \u{b7} 7 t/s");
+    assert_eq!(lines(&buf)[2], (6, third), "an older page moves its place");
 }
 
 #[test]

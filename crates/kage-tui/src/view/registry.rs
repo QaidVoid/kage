@@ -129,6 +129,7 @@ impl BlockRenderer {
                 Some(f) => f.make(block),
                 None => self.custom_default.as_ref()?.make(block),
             },
+            Block::Turn { .. } => builtin_widget_for(block),
         }
     }
 
@@ -201,6 +202,8 @@ pub(crate) fn builtin_widget_for(block: &Block) -> Option<Box<dyn BlockWidget>> 
         Block::Thinking { .. } => BuiltinThinkingFactory.make(block),
         Block::ToolCall { .. } => BuiltinToolCallAloneFactory.make(block),
         Block::ToolResult { .. } => BuiltinToolResultAloneFactory.make(block),
+        Block::Turn { .. } => super::turn::TurnWidget::from_block(block)
+            .map(|widget| Box::new(widget) as Box<dyn BlockWidget>),
         Block::Custom { .. } => None,
     }
 }

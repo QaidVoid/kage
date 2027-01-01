@@ -168,7 +168,7 @@ fn printer(
     let printer: crate::engine::Subscriber = Box::new(move |envelope| {
         print_envelope(&mut io::stdout().lock(), envelope, session, json_mode);
         match &envelope.event {
-            Event::Host(HostEvent::RunEnded { outcome }) if envelope.session == session => {
+            Event::Host(HostEvent::RunEnded { outcome, .. }) if envelope.session == session => {
                 let _ = ended_tx.send(outcome.clone());
             }
             Event::Host(HostEvent::SavingStopped) => stopped.store(true, Ordering::Relaxed),

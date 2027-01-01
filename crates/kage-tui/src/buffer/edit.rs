@@ -6,7 +6,7 @@ use kage_client::reply;
 use chrono::{DateTime, Local};
 use kage_core::event::TOOL_CANCELLED_TEXT;
 
-use crate::view::custom::{done_at, turn_text};
+use crate::view::turn::{done_at, turn_text};
 
 impl Buffer {
     /// Append `block`, first finishing a live assistant or thinking
@@ -50,6 +50,9 @@ impl Buffer {
             for index in &mut attempt.blocks {
                 *index += shift;
             }
+        }
+        if let Some(short) = &mut self.short_turn {
+            short.at += shift;
         }
         self.focus = self.focus.map(|index| index + shift);
         self.last_drawn_focus = self.last_drawn_focus.map(|index| index + shift);
@@ -198,6 +201,12 @@ impl Buffer {
                 indices[index] = Some(kept);
                 kept += 1;
             }
+        }
+        if let Some(short) = &mut self.short_turn {
+            short.at -= removed[..short.at]
+                .iter()
+                .filter(|removed| **removed)
+                .count();
         }
         let mut index = 0;
         self.blocks.retain(|_| {
@@ -799,10 +808,10 @@ impl Buffer {
         });
     }
 
-    /// Close the turn since the last prompt, which was done `at`, with a
+    /// Close `turn`, the one since the last prompt, which was done `at`, with a
     /// line on its time and the files it changed. A short turn that
     /// changed nothing gets none.
-    pub fn close_turn(&mut self, took_ms: u64, at: DateTime<Local>) {
+    pub fn close_turn(&mut self, turn: Option<String>, took_ms: u64, at: DateTime<Local>) {
         const WORTH_A_LINE_MS: u64 = 30_000;
         let mut files = HashSet::new();
         let (mut added, mut removed) = (0, 0);
@@ -838,11 +847,74 @@ impl Buffer {
                 _ => {}
             }
         }
+        let done = done_at(at, Local::now().date_naive());
+        let text = turn_text(took_ms, &done, files.len(), (added, removed));
+        self.short_turn = None;
         if took_ms >= WORTH_A_LINE_MS || !files.is_empty() {
-            let done = done_at(at, Local::now().date_naive());
-            let text = turn_text(took_ms, &done, files.len(), (added, removed));
-            self.push_custom(crate::view::custom::TURN_KIND, text, false);
+            let fields = Vec::new();
+            self.push_block(Block::Turn { turn, text, fields });
+        } else if let Some(turn) = turn {
+            let at = self.blocks.len();
+            self.short_turn = Some(ShortTurn { turn, text, at });
         }
+    }
+
+    /// Show a field on the line that closes `turn`, or remove it. A turn too
+    /// short for a line gets one. A turn that is not here stays out.
+    pub fn set_turn_field(&mut self, turn: &str, field: TurnField) {
+        let line = self.blocks.iter().rposition(
+            |block| matches!(block.as_ref(), Block::Turn { turn: Some(name), .. } if name == turn),
+        );
+        if let Some(idx) = line {
+            let block = Arc::make_mut(&mut self.blocks[idx]);
+            self.total_text_bytes -= block.text_bytes();
+            if let Block::Turn { fields, .. } = block {
+                field.put(fields);
+            }
+            self.total_text_bytes += block.text_bytes();
+            self.invalidate_height(idx);
+            return;
+        }
+        if field.text.is_empty() {
+            return;
+        }
+        if let Some(short) = self.short_turn.take_if(|short| short.turn == turn) {
+            let line = Block::Turn {
+                turn: Some(short.turn),
+                text: short.text,
+                fields: vec![field],
+            };
+            self.insert_block(short.at, line);
+        }
+    }
+
+    /// Put `block` in front of the one at `at`, or at the end.
+    fn insert_block(&mut self, at: usize, block: Block) {
+        if at >= self.blocks.len() {
+            self.push_block(block);
+            return;
+        }
+        let moved = |index: usize| index + usize::from(index >= at);
+        self.total_text_bytes += block.text_bytes();
+        self.blocks.insert(at, Arc::new(block));
+        self.block_heights.insert(at, None);
+        self.block_render_lines.insert(at, None);
+        if let Some(attempt) = &mut self.attempt {
+            for index in &mut attempt.blocks {
+                *index = moved(*index);
+            }
+        }
+        self.focus = self.focus.map(moved);
+        self.last_drawn_focus = self.last_drawn_focus.map(moved);
+        self.last_user_focus = self.last_user_focus.map(moved);
+        for (index, ..) in &mut self.last_block_screen_rows {
+            *index = moved(*index);
+        }
+        for (index, ..) in &mut self.last_block_virtual_rows {
+            *index = moved(*index);
+        }
+        self.bump_epoch();
+        self.bump_version();
     }
 
     /// Replace the text of the last block when it is an unfolded
@@ -1040,6 +1112,7 @@ impl Buffer {
     /// render, and `set_focus`'s range check never sees this path.
     pub fn clear(&mut self) {
         self.blocks.clear();
+        self.short_turn = None;
         self.attempt = None;
         self.unshown.clear();
         self.total_text_bytes = 0;
@@ -1061,6 +1134,7 @@ impl Buffer {
     /// Take ownership of the blocks, leaving the buffer empty. Focus
     /// and scroll reset for the same reason as [`Self::clear`].
     pub fn take(&mut self) -> Vec<Arc<Block>> {
+        self.short_turn = None;
         self.attempt = None;
         self.scroll = None;
         self.history_paging = false;
@@ -1245,6 +1319,9 @@ impl Buffer {
                 .iter()
                 .filter_map(|index| index.checked_sub(k))
                 .collect();
+        }
+        if let Some(short) = &mut self.short_turn {
+            short.at = short.at.saturating_sub(k);
         }
         self.blocks.drain(0..k);
         self.block_heights.drain(0..k);

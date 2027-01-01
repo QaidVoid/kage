@@ -366,7 +366,7 @@ impl App {
                 questions,
             } => self.question_asked(request_id, tool_call_id, &questions),
             HostEvent::RunStarted => self.run_started = Some(Instant::now()),
-            HostEvent::RunEnded { outcome } => {
+            HostEvent::RunEnded { outcome, .. } => {
                 self.run_started = None;
                 self.compacting = None;
                 self.pending_compaction_before = None;
@@ -387,6 +387,7 @@ impl App {
             | HostEvent::AgentSpawned { .. }
             | HostEvent::AgentPaused { .. }
             | HostEvent::SavingStopped
+            | HostEvent::TurnField { .. }
             | HostEvent::PromptRefused { .. }
             | HostEvent::RunTime { .. } => {}
         }
@@ -428,7 +429,8 @@ impl App {
                         kage_core::protocol::TimelineItem::Message(message) => {
                             Some(Arc::clone(message))
                         }
-                        kage_core::protocol::TimelineItem::Compaction(_) => None,
+                        kage_core::protocol::TimelineItem::Compaction(_)
+                        | kage_core::protocol::TimelineItem::TurnField { .. } => None,
                     })
                     .collect();
                 let durations = crate::events::tool_durations(&messages);
@@ -561,7 +563,7 @@ impl App {
                 self.set_card_phase(session, ToolPhase::Running);
                 true
             }
-            HostEvent::RunEnded { outcome } => {
+            HostEvent::RunEnded { outcome, .. } => {
                 self.end_run(session, &outcome);
                 self.set_card_time(session);
                 true
@@ -615,6 +617,7 @@ impl App {
             | HostEvent::McpServers { .. }
             | HostEvent::AgentPaused { .. }
             | HostEvent::SavingStopped
+            | HostEvent::TurnField { .. }
             | HostEvent::PromptRefused { .. }
             // Only the main session asks questions.
             | HostEvent::QuestionAsked { .. }
@@ -1060,7 +1063,8 @@ impl App {
             .iter()
             .filter_map(|item| match item {
                 kage_core::protocol::TimelineItem::Message(message) => Some(Arc::clone(message)),
-                kage_core::protocol::TimelineItem::Compaction(_) => None,
+                kage_core::protocol::TimelineItem::Compaction(_)
+                | kage_core::protocol::TimelineItem::TurnField { .. } => None,
             })
             .collect();
         self.restore_agents(

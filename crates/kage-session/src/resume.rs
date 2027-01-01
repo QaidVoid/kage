@@ -455,6 +455,13 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
                     usage_total.add(rejected.usage);
                     accounting.record(Some(rejected.usage), cost.as_ref(), &accounting_model);
                 }
+                if let Some(change) = crate::package::FieldChange::of_custom(&c) {
+                    timeline.push(TimelineItem::TurnField {
+                        turn: change.turn,
+                        field: change.field,
+                        at: change.at,
+                    });
+                }
                 read_mode(&c, &mut swarm_mode, &mut plan_mode);
             }
         }
@@ -779,7 +786,7 @@ mod tests {
             .iter()
             .find_map(|item| match item {
                 TimelineItem::Compaction(card) => Some(card),
-                TimelineItem::Message(_) => None,
+                TimelineItem::Message(_) | TimelineItem::TurnField { .. } => None,
             })
             .unwrap();
         assert_eq!(card.after, Some(26));
@@ -1302,6 +1309,7 @@ mod tests {
                     other => panic!("expected text, got {other:?}"),
                 },
                 TimelineItem::Compaction(_) => "<card>".to_owned(),
+                TimelineItem::TurnField { .. } => panic!("expected no field"),
             })
             .collect();
         assert_eq!(
@@ -1326,6 +1334,7 @@ mod tests {
                 assert_eq!(card.summary, "summary");
             }
             other @ TimelineItem::Message(_) => panic!("expected the card, got {other:?}"),
+            TimelineItem::TurnField { .. } => panic!("expected no field"),
         }
     }
 
@@ -1369,6 +1378,7 @@ mod tests {
                     other => panic!("expected text, got {other:?}"),
                 },
                 TimelineItem::Compaction(_) => "<card>".to_owned(),
+                TimelineItem::TurnField { .. } => panic!("expected no field"),
             })
             .collect();
         assert_eq!(
@@ -1428,7 +1438,7 @@ mod tests {
             .iter()
             .find_map(|item| match item {
                 TimelineItem::Compaction(card) => Some(card),
-                TimelineItem::Message(_) => None,
+                TimelineItem::Message(_) | TimelineItem::TurnField { .. } => None,
             })
             .unwrap();
         assert_eq!(card.before, Some(9_000));
@@ -1462,7 +1472,7 @@ mod tests {
         let timeline = replay(&path).unwrap().timeline;
         match timeline.iter().find_map(|item| match item {
             TimelineItem::Compaction(card) => Some(card),
-            TimelineItem::Message(_) => None,
+            TimelineItem::Message(_) | TimelineItem::TurnField { .. } => None,
         }) {
             Some(card) => {
                 assert_eq!(card.before, None);

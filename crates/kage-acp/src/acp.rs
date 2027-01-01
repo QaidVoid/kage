@@ -62,8 +62,9 @@ pub use kage_acp_wire::schema::{
     StopReason, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate,
     SubagentUsage, Supported, SwarmMeta, SwarmResumeRequest, SwarmResumeResponse, TerminalRef,
     TextContent, ThemesRequest, ThemesResult, ToolCall, ToolCallContent, ToolCallMeta,
-    ToolCallStatus, ToolCallUpdate, ToolCalls, ToolKind, TurnPhase, TurnReason, TurnUpdate,
-    UsageMeta, UsageTokens, UsageUpdate, UserTheme, WithdrawRequest, parse_session_config_options,
+    ToolCallStatus, ToolCallUpdate, ToolCalls, ToolKind, TurnFieldUpdate, TurnPhase, TurnReason,
+    TurnUpdate, UsageMeta, UsageTokens, UsageUpdate, UserTheme, WithdrawRequest,
+    parse_session_config_options,
 };
 
 /// `_kage/config/get` result: the read-only sections a settings page
@@ -199,6 +200,8 @@ pub enum SessionUpdate {
     Turn(TurnUpdate),
     /// A run of the session began or ended.
     Run(RunUpdate),
+    /// A package set or removed a field of a turn that ended.
+    TurnField(TurnFieldUpdate),
     /// A provider message attempt began or committed.
     Message(MessageUpdate),
     /// A failed provider attempt is about to be retried.
@@ -238,6 +241,7 @@ impl From<SessionUpdate> for wire::SessionUpdate {
             SessionUpdate::SubagentUpdate(update) => Self::SubagentUpdate(update),
             SessionUpdate::Turn(update) => Self::Turn(update),
             SessionUpdate::Run(update) => Self::Run(update),
+            SessionUpdate::TurnField(update) => Self::TurnField(update),
             SessionUpdate::Message(update) => Self::Message(update),
             SessionUpdate::ProviderRetry(update) => Self::ProviderRetry(update),
             SessionUpdate::Notice(update) => Self::Notice(update),

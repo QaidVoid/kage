@@ -280,6 +280,7 @@ fn a_run_shows_its_time_on_the_box_and_moves_nothing() {
     };
     let ended = || kage_core::protocol::HostEvent::RunEnded {
         outcome: kage_core::protocol::RunOutcome::Completed,
+        turn: None,
     };
     let idle = snapshot_rows(&render_app(&mut app));
     assert!(idle.iter().all(|r| !r.contains("Working")), "{idle:?}");
@@ -631,7 +632,10 @@ fn ending_a_run_retires_provisional_ownership_without_removing_output() {
         app.apply_envelope(envelope(
             kage_core::SessionId::new(),
             1,
-            kage_core::protocol::HostEvent::RunEnded { outcome },
+            kage_core::protocol::HostEvent::RunEnded {
+                outcome,
+                turn: None,
+            },
         ));
         let mut buf = lock(&buffer);
         buf.discard_attempt(None);

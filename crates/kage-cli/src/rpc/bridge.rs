@@ -23,7 +23,7 @@ use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, AgentNode, AgentTree, Command, CommandKind, Delivery, EXIT_PLAN_TOOL,
     Envelope, Event, FileChange, HostEvent, McpServerInfo, McpServerStatus, NoticeLevel,
     PermissionDecision as Decision, PermissionGrant, Question, RequestId, RunOutcome, SessionState,
-    Usage, with_canonical_tool_names,
+    TurnEnd, TurnField, Usage, with_canonical_tool_names,
 };
 use kage_core::sync::lock;
 use kage_core::{
@@ -35,6 +35,7 @@ use super::content::source_block;
 use super::live::{Live, Seed};
 use super::mcp::prompt_commands;
 use super::options::{Settings, config_options};
+use super::sessions::turn_field_update;
 use super::{Deferred, Held, Ids, PendingPrompt, PromptEnd, ShownBySession, Waiters};
 use crate::engine::Commander;
 
@@ -381,8 +382,8 @@ impl Bridge {
             }
             None if is_agent => self.handle_agent(session, &envelope.event),
             None => {
-                if let Event::Host(HostEvent::RunEnded { outcome }) = &envelope.event {
-                    self.run_ended(session, outcome);
+                if let Event::Host(HostEvent::RunEnded { outcome, turn }) = &envelope.event {
+                    self.run_ended(session, outcome, *turn);
                 }
             }
         }
@@ -394,7 +395,7 @@ impl Bridge {
     /// outlives its `session/close` still gets its answer. Callers
     /// with a client close an open compaction first, through
     /// [`Self::finish_compaction`].
-    fn run_ended(&mut self, session: SessionId, outcome: &RunOutcome) {
+    fn run_ended(&mut self, session: SessionId, outcome: &RunOutcome, turn: Option<TurnEnd>) {
         self.end_asks(session);
         self.seen.remove(&session);
         self.names.remove(&session);
@@ -405,6 +406,8 @@ impl Bridge {
         let end = PromptEnd {
             outcome: outcome.clone(),
             stop,
+            turn,
+            fields: Vec::new(),
         };
         self.ended.insert(session, end);
         self.settle(session);
@@ -427,6 +430,23 @@ impl Bridge {
             self.send(session, client_id, update);
         } else if self.compacting_started.remove(&session) {
             self.send(session, client_id, compaction_aborted());
+        }
+    }
+
+    /// Passes on a field of a turn, after the end of its run when that has
+    /// not gone out yet.
+    fn turn_field(
+        &mut self,
+        session: SessionId,
+        client_id: &str,
+        turn: MessageId,
+        field: &TurnField,
+    ) {
+        match self.ended.get_mut(&session) {
+            Some(end) if end.turn.is_some_and(|end| end.id == turn) => {
+                end.fields.push(field.clone());
+            }
+            _ => self.send(session, client_id, turn_field_update(turn, field)),
         }
     }
 
@@ -503,12 +523,18 @@ impl Bridge {
                     phase: RunPhase::Start,
                     stop_reason: None,
                     error: None,
+                    turn: None,
+                    at: None,
+                    took_ms: None,
                 });
                 self.send(session, &client_id, update);
             }
-            Event::Host(HostEvent::RunEnded { outcome }) => {
+            Event::Host(HostEvent::TurnField { turn, field }) => {
+                self.turn_field(session, &client_id, *turn, field);
+            }
+            Event::Host(HostEvent::RunEnded { outcome, turn }) => {
                 self.finish_compaction(session, &client_id);
-                self.run_ended(session, outcome);
+                self.run_ended(session, outcome, *turn);
             }
             Event::Host(HostEvent::SessionChanged {
                 path,
@@ -1003,6 +1029,8 @@ impl Bridge {
                     },
                 },
                 stop: None,
+                turn: None,
+                fields: Vec::new(),
             });
         }
     }
@@ -1035,6 +1063,8 @@ impl Bridge {
         let _ = prompt.done.send(PromptEnd {
             outcome: RunOutcome::Cancelled,
             stop: None,
+            turn: None,
+            fields: Vec::new(),
         });
     }
 
@@ -1239,6 +1269,11 @@ impl Bridge {
         let client_id = lock(&self.ids).by_engine.get(&session).cloned();
         if let Some(client_id) = client_id.filter(|_| !child) {
             self.send(session, &client_id, SessionUpdate::Run(end.run_update()));
+            if let Some(turn) = end.turn {
+                for field in &end.fields {
+                    self.send(session, &client_id, turn_field_update(turn.id, field));
+                }
+            }
         }
         for waiter in lock(&self.waiters).remove(&session).unwrap_or_default() {
             let _ = waiter.done.send(end.clone());
@@ -1356,7 +1391,7 @@ impl Bridge {
                     AskKind::Permission(tool_call),
                 );
             }
-            Event::Host(HostEvent::RunEnded { outcome }) => {
+            Event::Host(HostEvent::RunEnded { outcome, .. }) => {
                 progress(
                     match outcome {
                         RunOutcome::Completed => "done",
@@ -1739,12 +1774,14 @@ pub(super) fn to_update(
             reason: None,
             at: None,
             took_ms: None,
+            turn: None,
         })),
         LoopEvent::TurnEnded { had_tool_calls, .. } => Some(SessionUpdate::Turn(TurnUpdate {
             phase: TurnPhase::End,
             reason: Some(turn_reason(*had_tool_calls)),
             at: None,
             took_ms: None,
+            turn: None,
         })),
         LoopEvent::ProviderRetry {
             attempt,

@@ -318,7 +318,7 @@ fn outcomes(events: &[Envelope]) -> Vec<RunOutcome> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            Event::Host(HostEvent::RunEnded { outcome }) => Some(outcome.clone()),
+            Event::Host(HostEvent::RunEnded { outcome, .. }) => Some(outcome.clone()),
             _ => None,
         })
         .collect()
@@ -3669,6 +3669,7 @@ fn assert_pre_run_child_steering_withdrawn(paused: bool, budget: bool) {
                     event.event,
                     Event::Host(HostEvent::RunEnded {
                         outcome: RunOutcome::Cancelled,
+                        ..
                     })
                 )
         })
@@ -6870,7 +6871,7 @@ fn an_image_only_prompt_to_a_text_only_model_ends_the_run_at_once() {
     let ends: Vec<RunOutcome> = events
         .iter()
         .filter_map(|e| match &e.event {
-            Event::Host(HostEvent::RunEnded { outcome }) => Some(outcome.clone()),
+            Event::Host(HostEvent::RunEnded { outcome, .. }) => Some(outcome.clone()),
             _ => None,
         })
         .collect();
@@ -7029,6 +7030,7 @@ fn closing_an_idle_parent_records_a_waiting_background_childs_cancelled_report()
                 event.event,
                 Event::Host(HostEvent::RunEnded {
                     outcome: RunOutcome::Cancelled,
+                    ..
                 })
             )
     });
@@ -8275,7 +8277,7 @@ fn closing_the_root_ends_a_queued_descendant_as_cancelled() {
     h.engine.send(Command::to(root, CommandKind::Close));
     events.extend(wait_for(&h.events, |e| {
         e.session == g2
-            && matches!(&e.event, Event::Host(HostEvent::RunEnded { outcome })
+            && matches!(&e.event, Event::Host(HostEvent::RunEnded { outcome, .. })
                 if *outcome == RunOutcome::Cancelled)
     }));
     // The queued child's cancelled result reaches the waiting call on

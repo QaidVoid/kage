@@ -605,6 +605,8 @@ fn a_turn_that_goes_on_with_tool_calls_has_not_ended() {
             reason,
             at: None,
             took_ms: Some(70),
+            fields: Vec::new(),
+            turn: None,
         };
         let shown = item_shows(&client, &item).into_iter();
         shown.map(|(text, _)| text).collect()

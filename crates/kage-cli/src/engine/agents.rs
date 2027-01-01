@@ -1012,7 +1012,7 @@ impl super::Dispatcher {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.queued.clear();
         }
-        self.publish_run_end(id, RunOutcome::Cancelled, false);
+        self.publish_run_end(id, RunOutcome::Cancelled, None, false);
         self.deliver(
             id,
             &RunOutcome::Cancelled,
@@ -1038,7 +1038,7 @@ impl super::Dispatcher {
         };
         let history = idle.cx.history.clone();
         let usage = session.usage;
-        self.publish_run_end(id, RunOutcome::Cancelled, false);
+        self.publish_run_end(id, RunOutcome::Cancelled, None, false);
         self.deliver(id, &RunOutcome::Cancelled, &history, usage, Duration::ZERO);
         self.reap_agent(id);
     }

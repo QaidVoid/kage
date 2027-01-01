@@ -1331,7 +1331,11 @@ fn child_waiters_survive_a_rate_limit_and_settle_without_a_tree_node() {
     let event = |outcome| kage_core::protocol::Envelope {
         session: child,
         seq: 0,
-        event: kage_core::protocol::HostEvent::RunEnded { outcome }.into(),
+        event: kage_core::protocol::HostEvent::RunEnded {
+            outcome,
+            turn: None,
+        }
+        .into(),
     };
     bridge.handle(&event(RunOutcome::Failed {
         error: LoopError::RateLimited {
@@ -1462,6 +1466,7 @@ fn a_foreground_agent_stays_live_until_its_parents_run_ends() {
         child,
         kage_core::protocol::HostEvent::RunEnded {
             outcome: RunOutcome::Completed,
+            turn: None,
         },
     );
     assert!(live.in_use(child), "the parent's run still goes on");
@@ -1471,6 +1476,7 @@ fn a_foreground_agent_stays_live_until_its_parents_run_ends() {
         root,
         kage_core::protocol::HostEvent::RunEnded {
             outcome: RunOutcome::Completed,
+            turn: None,
         },
     );
     assert!(!live.in_use(child), "the parent's run ended");
@@ -1518,6 +1524,7 @@ fn child_prompt_ownership_checks_every_owned_ancestor() {
                     retry_after_secs: None,
                 },
             },
+            turn: None,
         },
     ] {
         live.observe(&kage_core::protocol::Envelope {
@@ -1540,6 +1547,7 @@ fn child_prompt_ownership_checks_every_owned_ancestor() {
         seq: 0,
         event: kage_core::protocol::HostEvent::RunEnded {
             outcome: RunOutcome::Completed,
+            turn: None,
         }
         .into(),
     });
@@ -3272,6 +3280,65 @@ fn a_loaded_session_replays_the_recorded_times() {
     let end_at = kinds.iter().position(|k| *k == "_kage/turn").unwrap();
     assert_eq!(kinds[end_at - 1], "agent_message_chunk");
     assert_eq!(kinds[end_at + 1], "user_message_chunk");
+}
+
+#[test]
+fn a_loaded_session_brings_back_the_fields_of_its_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let hello = message(Role::User, vec![text("hello")], None);
+    let answer = message(Role::Assistant, vec![text("hi")], None);
+    let interrupted = message(Role::User, vec![text("more")], None);
+    let on = |turn: &SessionEntry, text: &str| {
+        let SessionEntry::Message(entry) = turn else {
+            unreachable!()
+        };
+        let field = kage_core::protocol::TurnField {
+            package: "demo".to_owned(),
+            name: "speed".to_owned(),
+            text: text.to_owned(),
+        };
+        kage_session::package::FieldChange {
+            turn: entry.message.id,
+            at: entry.message.ts + chrono::Duration::seconds(3),
+            field,
+        }
+        .entry()
+    };
+    let fields = [on(&answer, "98 t/s"), on(&interrupted, "0 t/s")];
+    let [first, second] = fields;
+    let session = record(
+        dir.path(),
+        &cwd,
+        "mock/m",
+        1,
+        &[hello, answer, first, interrupted, second],
+    );
+    let h = serve(vec![text_turn("ok")], dir.path(), dir.path());
+
+    let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+    h.client.request("session/load", params).unwrap();
+    let updates = updates_until(&h.inbox, &session, "usage_update");
+    let kinds = update_kinds(&updates);
+    let ends: Vec<_> = (0..kinds.len())
+        .filter(|at| kinds[*at] == "_kage/turn")
+        .collect();
+    assert_eq!(ends.len(), 2, "{kinds:?}");
+    assert_eq!(
+        updates[ends[1]]["update"]["tookMs"], 3_000,
+        "a turn without a reply took until it ended"
+    );
+    for (end, text) in ends.into_iter().zip(["98 t/s", "0 t/s"]) {
+        let turn = &updates[end]["update"]["turn"];
+        assert!(turn.is_string());
+        assert_eq!(
+            updates[end + 1]["update"],
+            serde_json::json!({
+                "sessionUpdate": "_kage/turn_field", "turn": turn,
+                "package": "demo", "name": "speed", "text": text,
+            })
+        );
+    }
 }
 
 #[test]
@@ -8515,14 +8582,11 @@ fn a_plain_client_that_asks_to_wake_hears_every_run_begin_and_end() {
         .unwrap()
         .unwrap();
     assert_eq!(response["stopReason"], "end_turn");
-    let prompted = until_run_end(&inbox, &session);
-    assert_eq!(
-        runs(&prompted),
-        [
-            serde_json::json!({"sessionUpdate": "_kage/run", "phase": "start"}),
-            serde_json::json!({"sessionUpdate": "_kage/run", "phase": "end", "stopReason": "end_turn"}),
-        ]
-    );
+    let prompted = runs(&until_run_end(&inbox, &session));
+    assert_eq!(prompted.len(), 2);
+    assert_eq!(prompted[0]["phase"], "start");
+    assert_eq!(prompted[1]["phase"], "end");
+    assert_eq!(prompted[1]["stopReason"], "end_turn");
 
     release.send(()).unwrap();
     let woken = until_run_end(&inbox, &session);
@@ -12477,6 +12541,7 @@ fn provisional_attempt_state_is_forgotten_on_close_replacement_and_run_end() {
             },
             _ => HostEvent::RunEnded {
                 outcome: RunOutcome::Completed,
+                turn: None,
             },
         };
         if cleanup > 0 {

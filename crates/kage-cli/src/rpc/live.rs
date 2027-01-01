@@ -550,7 +550,7 @@ impl Live {
                 self.paused.remove(&session);
                 self.runs.insert(session);
             }
-            HostEvent::RunEnded { outcome } => self.run_ended(session, outcome, is_agent),
+            HostEvent::RunEnded { outcome, .. } => self.run_ended(session, outcome, is_agent),
             HostEvent::AgentSpawned { .. } => {
                 if let Some(expired) = self
                     .steering_lifetimes
@@ -1173,6 +1173,9 @@ impl CliAcpAgent {
                 phase: RunPhase::Start,
                 stop_reason: None,
                 error: None,
+                turn: None,
+                at: None,
+                took_ms: None,
             }));
         }
     }

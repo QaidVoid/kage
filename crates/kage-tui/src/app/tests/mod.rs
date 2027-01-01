@@ -423,7 +423,11 @@ fn spawn_agent(
 }
 
 fn run_ended(outcome: kage_core::protocol::RunOutcome) -> kage_core::protocol::Event {
-    kage_core::protocol::HostEvent::RunEnded { outcome }.into()
+    kage_core::protocol::HostEvent::RunEnded {
+        outcome,
+        turn: None,
+    }
+    .into()
 }
 
 #[test]

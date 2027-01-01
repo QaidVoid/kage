@@ -22,6 +22,7 @@ pub mod fork;
 pub mod layout;
 pub mod list;
 pub mod migrate;
+pub mod package;
 pub mod reader;
 pub mod resume;
 pub mod search;

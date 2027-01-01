@@ -2446,6 +2446,9 @@ pub enum SessionUpdate {
     /// A run of the session began or ended.
     #[serde(rename = "_kage/run")]
     Run(RunUpdate),
+    /// A package set or removed a field of a turn that ended.
+    #[serde(rename = "_kage/turn_field")]
+    TurnField(TurnFieldUpdate),
     /// A provider message attempt began or committed.
     #[serde(rename = "_kage/message")]
     Message(MessageUpdate),
@@ -2983,7 +2986,7 @@ pub enum TurnReason {
 
 /// A `_kage/turn` update: one provider round trip of the running
 /// prompt, with the tool calls it asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnUpdate {
     /// Whether the turn began or ended.
@@ -2999,6 +3002,25 @@ pub struct TurnUpdate {
     /// replayed end of a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
+    /// The name of the turn that a [`TurnFieldUpdate`] uses. Present on the
+    /// replayed end of a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+}
+
+/// A `_kage/turn_field` update: a package set or removed a field of a turn
+/// that ended, such as its speed. Clients show it where the turn ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnFieldUpdate {
+    /// The turn, as its [`TurnUpdate`] or [`RunUpdate`] end named it.
+    pub turn: String,
+    /// The package that set the field.
+    pub package: String,
+    /// What the package calls it. Setting it again replaces it.
+    pub name: String,
+    /// What it shows, or empty to remove it.
+    pub text: String,
 }
 
 /// Whether a `_kage/run` update opens or closes a run.
@@ -3028,6 +3050,16 @@ pub struct RunUpdate {
     /// Why the run failed. Present on the `end` of a failed run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The name of the turn that a [`TurnFieldUpdate`] uses. Present, like
+    /// `at` and `took_ms`, on the `end` of a run that made one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    /// When the turn ended, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+    /// How long the turn took, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_ms: Option<u64>,
 }
 
 /// Severity of a `_kage/notice` update.
@@ -4567,6 +4599,7 @@ mod tests {
                 reason: None,
                 at: None,
                 took_ms: None,
+                turn: None,
             }),
             serde_json::json!({"sessionUpdate": "_kage/turn", "phase": "start"}),
         );
@@ -4580,6 +4613,7 @@ mod tests {
                     reason: Some(reason),
                     at: None,
                     took_ms: None,
+                    turn: None,
                 }),
                 serde_json::json!({
                     "sessionUpdate": "_kage/turn",
@@ -4597,6 +4631,9 @@ mod tests {
                 phase: RunPhase::Start,
                 stop_reason: None,
                 error: None,
+                turn: None,
+                at: None,
+                took_ms: None,
             }),
             serde_json::json!({"sessionUpdate": "_kage/run", "phase": "start"}),
         );
@@ -4605,6 +4642,9 @@ mod tests {
                 phase: RunPhase::End,
                 stop_reason: Some(StopReason::EndTurn),
                 error: None,
+                turn: None,
+                at: None,
+                took_ms: None,
             }),
             serde_json::json!({"sessionUpdate": "_kage/run", "phase": "end", "stopReason": "end_turn"}),
         );
@@ -4613,6 +4653,9 @@ mod tests {
                 phase: RunPhase::End,
                 stop_reason: None,
                 error: Some("provider down".into()),
+                turn: None,
+                at: None,
+                took_ms: None,
             }),
             serde_json::json!({"sessionUpdate": "_kage/run", "phase": "end", "error": "provider down"}),
         );

@@ -14,12 +14,12 @@ use serde_json::Value;
 
 use kage_acp_wire::{
     ApprovalMeta, CancelNotification, ChangedFiles, ClientCapabilities, CloseSessionRequest,
-    CompactionPhase, ConfigGetRequest, ContentBlock, FsOp, FsRequest, Implementation,
-    InitializeRequest, KageMeta, ListSessionsRequest, LoadSessionRequest, McpRestartRequest,
-    McpServer, MessagePhase, ModelsResponse, NewSessionKage, NewSessionMeta, NewSessionRequest,
-    NoticeUpdate, OptionSetRequest, OptionsResponse, PROTOCOL_VERSION, PermissionOptionKind,
-    PermissionOutcome, PlanReview, PromptDelivery, PromptRef, PromptRequest, PromptResponse,
-    QuestionMeta, RequestMeta, RequestPermissionRequest, RequestPermissionResult,
+    CompactionPhase, CompactionUpdate, ConfigGetRequest, ContentBlock, FsOp, FsRequest,
+    Implementation, InitializeRequest, KageMeta, ListSessionsRequest, LoadSessionRequest,
+    McpRestartRequest, McpServer, MessagePhase, ModelsResponse, NewSessionKage, NewSessionMeta,
+    NewSessionRequest, NoticeUpdate, OptionSetRequest, OptionsResponse, PROTOCOL_VERSION,
+    PermissionOptionKind, PermissionOutcome, PlanReview, PromptDelivery, PromptRef, PromptRequest,
+    PromptResponse, QuestionMeta, RequestMeta, RequestPermissionRequest, RequestPermissionResult,
     RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest, RewindWhat, SelectedOption,
     SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
     SessionHistoryResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
@@ -2442,12 +2442,7 @@ impl Client {
         let mut changes = vec![Change::Session {
             id: session_id.into(),
         }];
-        if turn.phase == kage_acp_wire::TurnPhase::End {
-            session.items.push(TranscriptItem::TurnEnd {
-                reason: turn.reason,
-                at: turn.at,
-                took_ms: turn.took_ms,
-            });
+        if apply_item(session, SessionUpdate::Turn(turn), true) {
             changes.push(Change::Transcript {
                 id: session_id.into(),
             });
@@ -2535,6 +2530,7 @@ impl Client {
             | SessionUpdate::ToolCall(_)
             | SessionUpdate::ToolCallUpdate(_)
             | SessionUpdate::Plan(_)
+            | SessionUpdate::TurnField(_)
             | SessionUpdate::Compaction(_) => self.apply_transcript_update(session_id, update),
             SessionUpdate::AvailableCommandsUpdate(update) => {
                 self.session_mut(session_id).commands = update.available_commands;
@@ -2608,8 +2604,7 @@ impl Client {
             }
             SessionUpdate::SessionReplaced(replaced) => self.replace_session(session_id, replaced),
             SessionUpdate::Run(run) => {
-                self.session_mut(session_id)
-                    .mark_run(run.phase == kage_acp_wire::RunPhase::Start);
+                self.session_mut(session_id).mark_run(run);
                 vec![Change::Session {
                     id: session_id.into(),
                 }]
@@ -3051,28 +3046,37 @@ fn apply_item(session: &mut Session, update: SessionUpdate, merge: bool) -> bool
             });
             true
         }
-        SessionUpdate::Compaction(compaction) => match compaction.phase {
-            CompactionPhase::Started => {
-                session.compacting = true;
-                true
-            }
-            CompactionPhase::Complete => {
-                session.compacting = false;
-                session.items.push(TranscriptItem::Compaction {
-                    kept: compaction.kept.unwrap_or(0),
-                    before: compaction.before,
-                    after: compaction.after,
-                    summarized: compaction.summarized,
-                    summary: compaction.summary,
-                });
-                true
-            }
-            CompactionPhase::Aborted => {
-                session.compacting = false;
-                true
-            }
-        },
+        SessionUpdate::Compaction(compaction) => {
+            apply_compaction(session, compaction);
+            true
+        }
+        SessionUpdate::Turn(turn) if turn.phase == kage_acp_wire::TurnPhase::End => {
+            session.items.push(TranscriptItem::TurnEnd {
+                reason: turn.reason,
+                at: turn.at,
+                took_ms: turn.took_ms,
+                turn: turn.turn,
+                fields: Vec::new(),
+            });
+            true
+        }
+        SessionUpdate::TurnField(update) => session.set_turn_field(update),
         _ => false,
+    }
+}
+
+/// Marks a compaction as running or over, and adds the record of one that
+/// finished.
+fn apply_compaction(session: &mut Session, compaction: CompactionUpdate) {
+    session.compacting = compaction.phase == CompactionPhase::Started;
+    if compaction.phase == CompactionPhase::Complete {
+        session.items.push(TranscriptItem::Compaction {
+            kept: compaction.kept.unwrap_or(0),
+            before: compaction.before,
+            after: compaction.after,
+            summarized: compaction.summarized,
+            summary: compaction.summary,
+        });
     }
 }
 

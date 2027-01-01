@@ -22,13 +22,14 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
 use crate::permissions::{PermissionMode, RuleSet};
 use crate::{
-    Content, CostStatus, LoopError, LoopEvent, Message, Modalities, ThinkingLevel, TokenUsage,
-    ToolCallId,
+    Content, CostStatus, LoopError, LoopEvent, Message, MessageId, Modalities, ThinkingLevel,
+    TokenUsage, ToolCallId,
 };
 
 /// The most conversation blocks a client keeps in its transcript
@@ -156,6 +157,16 @@ pub enum HostEvent {
     RunEnded {
         /// How the run ended.
         outcome: RunOutcome,
+        /// The turn the run made. `None` when it added no message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnEnd>,
+    },
+    /// A package set or removed a field of a turn that ended. Durable.
+    TurnField {
+        /// The last message of the turn.
+        turn: MessageId,
+        /// The field, whose empty text removes it.
+        field: TurnField,
     },
     /// Writing to the session's file failed, so nothing after it is saved.
     /// A [`Self::Notice`] says why. Durable.
@@ -621,6 +632,58 @@ pub enum TimelineItem {
     /// A compaction card: the turns before it were summarized into
     /// `summary`, which the model reads in their place.
     Compaction(CompactionRecord),
+    /// A package set or removed a field of an earlier turn.
+    TurnField {
+        /// The last message of the turn.
+        turn: MessageId,
+        /// The field, whose empty text removes it.
+        field: TurnField,
+        /// When the turn ended.
+        at: DateTime<Utc>,
+    },
+}
+
+/// The turn a run made, when it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnEnd {
+    /// Its last message, which names the turn.
+    pub id: MessageId,
+    /// When it ended.
+    pub at: DateTime<Utc>,
+    /// How long it took, in milliseconds.
+    pub took_ms: u64,
+}
+
+/// Something a package tells about a turn, such as its speed. It is saved
+/// with the session, and clients show it on the line that closes the turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnField {
+    /// The package that set it.
+    pub package: String,
+    /// What the package calls it.
+    pub name: String,
+    /// What it shows.
+    pub text: String,
+}
+
+impl TurnField {
+    /// The most fields one turn shows.
+    pub const LIMIT: usize = 16;
+
+    /// Put this field among the `fields` of a turn. It replaces the one of
+    /// the same package and name, and an empty text removes that one. A new
+    /// one beyond [`Self::LIMIT`] is left out.
+    pub fn put(self, fields: &mut Vec<Self>) {
+        let same = |field: &Self| field.package == self.package && field.name == self.name;
+        match fields.iter().position(same) {
+            Some(at) if self.text.is_empty() => {
+                fields.remove(at);
+            }
+            Some(at) => fields[at] = self,
+            None if self.text.is_empty() || fields.len() >= Self::LIMIT => {}
+            None => fields.push(self),
+        }
+    }
 }
 
 /// Running token and cost totals for a session.
@@ -1051,6 +1114,7 @@ mod tests {
                 outcome: RunOutcome::Failed {
                     error: LoopError::Cancelled,
                 },
+                turn: None,
             }
             .into(),
             HostEvent::StateChanged {
@@ -1294,6 +1358,7 @@ mod tests {
             HostEvent::RunStarted,
             HostEvent::RunEnded {
                 outcome: RunOutcome::Completed,
+                turn: None,
             },
             HostEvent::RunEnded {
                 outcome: RunOutcome::Failed {
@@ -1302,6 +1367,7 @@ mod tests {
                         message: "boom".into(),
                     },
                 },
+                turn: None,
             },
             HostEvent::StateChanged {
                 state: SessionState {

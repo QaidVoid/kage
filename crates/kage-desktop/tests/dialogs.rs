@@ -177,6 +177,8 @@ fn rewind_counts_read_turns_entries_calls_and_files() {
             reason: None,
             at: None,
             took_ms: None,
+            fields: Vec::new(),
+            turn: None,
         },
         prompt("second"),
     ];

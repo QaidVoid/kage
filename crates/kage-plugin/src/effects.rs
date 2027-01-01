@@ -73,6 +73,20 @@ pub enum Effect {
         /// The value.
         value: Option<String>,
     },
+    /// Keep a value with the session, or drop it with `None`.
+    Keep {
+        /// The name of the value.
+        name: String,
+        /// The value.
+        value: Option<String>,
+    },
+    /// Show a field on the line that closes the turn.
+    TurnField {
+        /// What the package calls it.
+        name: String,
+        /// What it shows, or empty to remove it.
+        text: String,
+    },
     /// Write a file of the project.
     WriteFile {
         /// Where, from the project directory.
@@ -113,6 +127,8 @@ pub enum Request {
     Env(String),
     /// Every value the package keeps.
     Store,
+    /// Every value the package keeps with the session.
+    SessionStore,
     /// The current time.
     Clock,
     /// The text of a file of the project.
@@ -261,6 +277,18 @@ fn effect(value: &Value) -> Result<Effect, String> {
         "forget" => Effect::Store {
             name: fields.line("name")?,
             value: None,
+        },
+        "session_store" => Effect::Keep {
+            name: fields.line("name")?,
+            value: Some(fields.text("value")?),
+        },
+        "session_forget" => Effect::Keep {
+            name: fields.line("name")?,
+            value: None,
+        },
+        "turn_field" => Effect::TurnField {
+            name: fields.line("name")?,
+            text: fields.line("text")?,
         },
         "write_file" => Effect::WriteFile {
             path: fields.line("path")?,
@@ -478,6 +506,7 @@ impl Fields<'_> {
             "read_usage" => Request::Session(SessionAction::ReadUsage),
             "read_env" => Request::Env(self.line("name")?),
             "read_store" => Request::Store,
+            "read_session_store" => Request::SessionStore,
             "read_clock" => Request::Clock,
             "read_file" => Request::File(self.line("path")?),
             "http" => Request::Http(self.http()?),

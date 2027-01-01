@@ -203,6 +203,7 @@ pub(crate) fn render_session_markdown(replay: &kage_session::ReplayResult) -> St
                 continue;
             }
             kage_core::protocol::TimelineItem::Message(message) => message,
+            kage_core::protocol::TimelineItem::TurnField { .. } => continue,
         };
         let role = match msg.role {
             Role::User => "User",
@@ -957,6 +958,7 @@ impl super::Dispatcher {
             let mut cx = super::clone_shallow(&idle.cx);
             let plan = super::restore_replay(&mut cx, &replay);
             session.swarm_mode = replay.swarm_mode.unwrap_or(false);
+            session.packages = super::session_effects::PackageState::default();
             session.gate.resume_plan(plan);
             super::fit_context(
                 &mut cx,
@@ -1152,6 +1154,7 @@ impl super::Dispatcher {
         session.thinking_changed = false;
         session.model_changed = false;
         session.title_pending = session.title.is_some() && title.is_none();
+        session.packages = super::session_effects::PackageState::default();
         session.pending_history.clear();
         session.queued.clear();
         kage_core::sync::lock(&session.inbox).clear();

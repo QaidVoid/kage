@@ -3,6 +3,7 @@
 use kage_core::display::{Details, Display, Facts, Tone};
 
 use super::{Block, ToolPhase};
+use crate::view::turn::closing_text;
 
 impl Block {
     /// What the block says, with the facts it holds about itself. The
@@ -42,6 +43,9 @@ impl Block {
                 Display::prose(output, None, facts)
             }
             Self::Custom { kind, text, .. } => custom(kind, text),
+            Self::Turn { text, fields, .. } => {
+                Display::prose(closing_text(text, fields), None, Facts::default())
+            }
         }
     }
 }

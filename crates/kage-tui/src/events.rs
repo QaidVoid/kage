@@ -429,6 +429,7 @@ pub fn populate_from_history(
                 buf.push_custom("kage:compaction", text, true);
             }
             TimelineItem::Message(msg) => push_replayed_message(buf, msg, tool_durations),
+            TimelineItem::TurnField { .. } => {}
         }
     }
     buf.interrupt_running_tools();

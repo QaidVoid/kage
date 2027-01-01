@@ -180,6 +180,10 @@ you typed.
 | `store(name, value)` | keeps a text for this package between runs of kage | |
 | `forget(name)` | drops a kept text | |
 | `read_store(state, next)` | asks for every kept text by name | |
+| `session_store(name, value)` | keeps a text [with the session](#what-a-session-keeps) | |
+| `session_forget(name)` | drops a text kept with the session | |
+| `read_session_store(state, next)` | asks for every text kept with the session by name | |
+| `turn_field(name, text)` | shows a [field](#what-a-session-keeps) on the line that closes the turn, or removes it when empty | `session_status` |
 | `read_clock(state, next)` | asks for the time, as `unix_ms` and `local` | |
 | `read_env(name, state, next)` | asks for a variable of the session's environment | `env:<name>` |
 | `read_file(path, state, next)` | asks for the text of a project file | |
@@ -192,6 +196,28 @@ styles packages gave to the `Kage*` groups. An option a package sets
 lasts until kage exits, and is not written to your config. In
 `highlight`, only the group is required, and a `link` to another group
 wins over the other fields.
+
+## what a session keeps
+
+`turn_field` adds something to the line that closes a turn, such as its
+speed, in the terminal, the desktop app and the browser:
+
+```stav
+fn ended(payload: Str) -> List<Effect> = [turn_field("speed", "98 t/s")]
+```
+
+The field is saved with the session, so it is still there when you open
+the session again, even without the package. A hook sets it on the turn
+it was called for, also when that turn ended meanwhile, and a command on
+the latest turn. Setting the same name again replaces the text, and an
+empty text removes it. A text is one line of at most 120 characters, and
+a turn shows at most 16 fields.
+
+`session_store` keeps texts of your own with the session, such as a
+running total. They belong to the conversation at that point: a fork
+takes them along, and a rewind brings back the ones from before. A
+package keeps at most 64 KiB in a session. `store` keeps a text for the
+package itself, whichever session is open.
 
 ## asking for something
 
@@ -219,7 +245,7 @@ fn shown(name: Str, reply: HttpReply) -> List<CommandEffect> = match reply {
 | `read_file` | `file(text)` or `failed(error)` |
 
 `read_env` answers with `none` when the variable is not set, and
-`read_store` with a `Map<Str, Str>`.
+`read_store` and `read_session_store` with a `Map<Str, Str>`.
 
 In a command, the effects after a request wait until its `next` is done.
 In a hook or a timer, `http`, `run` and `read_file` go on in the
@@ -535,7 +561,7 @@ you granted them all:
 | Capability | Lets the package |
 | --- | --- |
 | `draft_insert` | insert text into the prompt |
-| `session_status` | show text in the status bar and lay out the [slots](#slots) |
+| `session_status` | show text in the status bar and on finished turns, and lay out the [slots](#slots) |
 | `hook_events` | handle events |
 | `context` | see and change conversation text and what you type |
 | `session_write` | read entries, move and fork the session, and send messages |

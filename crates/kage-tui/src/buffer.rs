@@ -21,6 +21,7 @@ pub(crate) use ratatui::text::Line;
 
 pub(crate) use crate::view::tool_view::ToolPhase;
 pub(crate) use kage_core::diff::EditDiff;
+pub(crate) use kage_core::protocol::TurnField;
 
 /// One renderable region of the conversation.
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +119,26 @@ pub enum Block {
         /// Whether the user has collapsed the body.
         folded: bool,
     },
+    /// The line that closes a turn.
+    Turn {
+        /// The name of the turn that its fields are sent under.
+        turn: Option<String>,
+        /// How long it took, when it was done and the files it changed.
+        text: String,
+        /// What packages tell about it.
+        fields: Vec<TurnField>,
+    },
+}
+
+/// A turn that ended and was too short for a line.
+#[derive(Clone, Debug)]
+struct ShortTurn {
+    /// The name its fields are sent under.
+    turn: String,
+    /// The line it gets with its first field.
+    text: String,
+    /// The index of the block that line goes in front of.
+    at: usize,
 }
 
 impl Block {
@@ -132,6 +153,9 @@ impl Block {
             | Self::Assistant { text, .. }
             | Self::Thinking { text, .. }
             | Self::Custom { text, .. } => text.len(),
+            Self::Turn { text, fields, .. } => {
+                text.len() + fields.iter().map(|field| field.text.len()).sum::<usize>()
+            }
             Self::ToolCall {
                 input_summary,
                 input_pretty,
@@ -187,6 +211,7 @@ impl Block {
                     count_lines(text)
                 }
             }
+            Self::Turn { .. } => 1,
         }
     }
 
@@ -197,7 +222,7 @@ impl Block {
         match self {
             Self::Thinking { .. } | Self::ToolCall { .. } | Self::ToolResult { .. } => true,
             Self::Custom { kind, text, .. } => !kind.starts_with("kage:") || text.contains('\n'),
-            Self::User { .. } | Self::Assistant { .. } => false,
+            Self::User { .. } | Self::Assistant { .. } | Self::Turn { .. } => false,
         }
     }
 
@@ -570,6 +595,8 @@ pub struct Buffer {
     version: u64,
     /// The tokens the run in flight received so far, if any.
     received: Option<u64>,
+    /// The turn that ended last, when it was too short for a line.
+    short_turn: Option<ShortTurn>,
     /// Map of "what block currently sits under each screen row in
     /// the buffer area": `(block_idx, screen_top, screen_bottom)` in
     /// absolute terminal coordinates. The renderer rewrites this

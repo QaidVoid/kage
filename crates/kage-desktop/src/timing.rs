@@ -346,6 +346,8 @@ mod tests {
             reason: Some(TurnReason::ToolCalls),
             at: None,
             took_ms: None,
+            fields: Vec::new(),
+            turn: None,
         });
         session.items.push(TranscriptItem::Assistant {
             text: "done".into(),
@@ -354,6 +356,8 @@ mod tests {
             reason: Some(TurnReason::NoToolCalls),
             at: None,
             took_ms: None,
+            fields: Vec::new(),
+            turn: None,
         });
         times.observe(&session, at(4_000), 104);
         session.running = false;
@@ -379,6 +383,8 @@ mod tests {
             reason: Some(TurnReason::NoToolCalls),
             at: None,
             took_ms: None,
+            fields: Vec::new(),
+            turn: None,
         };
         let mut session = Session::new("s1");
         let mut times = SessionTimes::default();
@@ -410,6 +416,8 @@ mod tests {
                 reason: Some(TurnReason::NoToolCalls),
                 at: None,
                 took_ms: None,
+                fields: Vec::new(),
+                turn: None,
             },
         ];
         let mut times = SessionTimes::default();
@@ -426,6 +434,8 @@ mod tests {
             reason: Some(TurnReason::NoToolCalls),
             at: Some(90),
             took_ms: Some(6_000),
+            fields: Vec::new(),
+            turn: None,
         }];
         let mut timings = Timings::default();
         timings.observe(&session);
@@ -452,6 +462,8 @@ mod tests {
                 reason: Some(TurnReason::NoToolCalls),
                 at: Some(90),
                 took_ms: Some(6_000),
+                fields: Vec::new(),
+                turn: None,
             },
         ];
         let mut times = SessionTimes::default();
@@ -484,6 +496,8 @@ mod tests {
             reason: None,
             at: None,
             took_ms: None,
+            fields: Vec::new(),
+            turn: None,
         });
         times.observe(&session, at(60), 101);
         session.running = false;
@@ -571,6 +585,8 @@ mod tests {
                 reason: None,
                 at: Some(100),
                 took_ms: Some(50),
+                fields: Vec::new(),
+                turn: None,
             },
         ];
         let mut times = SessionTimes::default();

@@ -1,5 +1,7 @@
 //! What packages do to live sessions, through a loaded runtime.
 
+use kage_core::protocol::TimelineItem;
+use kage_plugin::session_effects::{SessionAction, SessionPerformer};
 use kage_plugin::{Capability, PackageSource, PluginRuntime};
 
 use super::*;
@@ -452,4 +454,110 @@ fn new_plugins_reach_a_session_once_its_run_ends() {
         offered,
         [vec!["before"], vec!["before"], vec!["after"], vec![]]
     );
+}
+
+/// A field set while the turn runs, one set after it and one that comes
+/// when the next turn already ended are all saved under their own turn.
+#[test]
+fn fields_of_a_turn_are_saved_under_the_turn_they_are_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(MockProvider::sequence(vec![
+        text_turn("hello"),
+        tool_turn("gate"),
+        text_turn("done"),
+    ]));
+    let runtime = package(
+        &h,
+        &[
+            Capability::SessionStatus,
+            Capability::HookEvents,
+            Capability::Context,
+        ],
+        "said = { event = \"message_end\" }",
+        "fn said(p: Str) -> List<Effect> = [turn_field(\"hook\", \"heard\")]
+fn go(input: Str) -> List<CommandEffect> = [turn_field(input, input)]",
+        "hook said { run = m.said }\ncommand go { run = m.go }",
+    );
+    let (id, path) = recorded(&h, dir.path(), &runtime);
+    run(&runtime, "go after", id).unwrap();
+    let written = text_of(&path);
+    run(&runtime, "go after", id).unwrap();
+    assert_eq!(text_of(&path), written, "the same text writes nothing");
+    prompt(&h.engine, id, "work", Delivery::Steer);
+    wait_for(&h.events, is_tool_start);
+    run(&runtime, "go during", id).unwrap();
+    h.release.send(()).unwrap();
+    until_runs_end(&h.events, 1);
+
+    let replay = kage_session::replay(&path).unwrap();
+    let late = SessionAction::TurnField {
+        prompt: Some(replay.history[0].id),
+        field: kage_core::protocol::TurnField {
+            package: "demo".to_owned(),
+            name: "late".to_owned(),
+            text: "late".to_owned(),
+        },
+    };
+    EngineSessions(h.engine.commander())
+        .perform(id, &late)
+        .unwrap();
+
+    let ends = [replay.history[1].id, replay.history.last().unwrap().id];
+    let of = |turn| -> Vec<String> {
+        let replay = kage_session::replay(&path).unwrap();
+        let mut fields = Vec::new();
+        for item in replay.timeline {
+            if let TimelineItem::TurnField {
+                turn: on, field, ..
+            } = item
+                && on == turn
+            {
+                field.put(&mut fields);
+            }
+        }
+        let mut names: Vec<_> = fields.into_iter().map(|field| field.name).collect();
+        names.sort();
+        names
+    };
+    let deadline = Instant::now() + WAIT;
+    while of(ends[1]).len() < 2 {
+        assert!(Instant::now() < deadline, "{:?}", of(ends[1]));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(of(ends[0]), ["after", "hook", "late"]);
+    assert_eq!(of(ends[1]), ["during", "hook"]);
+}
+
+#[test]
+fn values_kept_with_a_session_follow_a_rewind_and_a_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let effects = "if input == \"follow\" { [fork_to()] } else { [session_store(\"n\", input)] }";
+    let runtime = command(&h, effects);
+    let kept = |id, package: &str| {
+        let action = SessionAction::ReadKept {
+            package: package.to_owned(),
+        };
+        let sessions = EngineSessions(h.engine.commander());
+        sessions.perform(id, &action).unwrap()
+    };
+    let (id, _) = recorded(&h, dir.path(), &runtime);
+    run(&runtime, "go one", id).unwrap();
+    prompt(&h.engine, id, "again", Delivery::Steer);
+    until_runs_end(&h.events, 1);
+    run(&runtime, "go two", id).unwrap();
+    assert_eq!(kept(id, "demo"), r#"{"n":"two"}"#);
+    assert_eq!(kept(id, "other"), "{}");
+
+    h.engine.send(Command::to(id, CommandKind::Undo));
+    moved_to(&h);
+    assert_eq!(kept(id, "demo"), r#"{"n":"one"}"#);
+
+    run(&runtime, "go follow", id).unwrap();
+    let child = kage_session::SessionTree::read(&moved_to(&h)).unwrap();
+    assert_eq!(kept(child.header().session, "demo"), r#"{"n":"one"}"#);
+
+    let large = "x".repeat(64 * 1024);
+    let error = run(&runtime, &format!("go {large}"), child.header().session).unwrap_err();
+    assert!(error.contains("at most 64 KiB"), "{error}");
 }

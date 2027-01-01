@@ -71,7 +71,7 @@ use kage_core::options::{OptionStore, OptionValue};
 use kage_core::permissions::PermissionMode;
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, Command, CommandKind, Delivery, EXIT_PLAN_TOOL, HostEvent, NoticeLevel,
-    PermissionDecision, RequestId, RunOutcome, SessionState, Usage,
+    PermissionDecision, RequestId, RunOutcome, SessionState, TurnEnd, Usage,
 };
 use kage_core::sync::lock;
 use kage_core::{
@@ -729,6 +729,8 @@ struct Session {
     /// Whether the session delegates repeated work through `swarm`.
     /// Drives the workflow block injected once per state change.
     swarm_mode: bool,
+    /// What packages set on its turns and keep with it.
+    packages: session_effects::PackageState,
     /// An output cap the opener set that differs from the model's own.
     /// It outlives model switches and run starts, which refit the
     /// context to the model.
@@ -1049,6 +1051,7 @@ impl Dispatcher {
                 model_instructions,
                 instance,
                 swarm_mode: false,
+                packages: session_effects::PackageState::default(),
                 output_cap,
             },
         );
@@ -1598,6 +1601,7 @@ impl Dispatcher {
                         outcome: RunOutcome::Failed {
                             error: LoopError::InvalidPrompt { message: text },
                         },
+                        turn: None,
                     },
                 );
                 return;
@@ -1762,6 +1766,7 @@ impl Dispatcher {
             }),
             Work::Compact => Work::Compact,
         };
+        session.packages.prompt = work.prompt();
         let tools = run_tools(session, id, &self.tx, question);
         let limits = run_limits(session, root);
         let worktree = session.link.as_ref().and_then(|l| l.worktree.clone());
@@ -1805,6 +1810,7 @@ impl Dispatcher {
                 id,
                 HostEvent::RunEnded {
                     outcome: outcome.clone(),
+                    turn: None,
                 },
             );
             self.deliver(id, &outcome, &[], Usage::default(), Duration::ZERO);
@@ -1906,6 +1912,7 @@ impl Dispatcher {
         session.limit = session.limit.or(limit);
         session.note = note;
         session.run_time += run_time;
+        let turn = session.packages.end_of(&cx.history, run_time);
         let run_time = session.run_time;
         append_history(
             &self.bus,
@@ -1953,7 +1960,8 @@ impl Dispatcher {
         session.cancel.reset();
         session.sync_state();
         let state = session.state.clone();
-        self.publish_run_end(id, outcome, requeued);
+        self.publish_run_end(id, outcome, turn, requeued);
+        self.settle_turn(id, turn);
         let next = if self.shutting_down {
             None
         } else {
@@ -1984,7 +1992,13 @@ impl Dispatcher {
 
     /// Settles pending steering and publishes a run's end in client order.
     /// Child withdrawals precede settlement; retrying children retain steering.
-    fn publish_run_end(&mut self, id: SessionId, outcome: RunOutcome, requeued: bool) {
+    fn publish_run_end(
+        &mut self,
+        id: SessionId,
+        outcome: RunOutcome,
+        turn: Option<TurnEnd>,
+        requeued: bool,
+    ) {
         let (child, withdrawn) = self.sessions.get_mut(&id).map_or_else(
             || (false, Vec::new()),
             |session| {
@@ -1999,9 +2013,9 @@ impl Dispatcher {
         );
         if child {
             hand_back_steers(&self.bus, id, withdrawn);
-            self.bus.publish(id, HostEvent::RunEnded { outcome });
+            self.bus.publish(id, HostEvent::RunEnded { outcome, turn });
         } else {
-            self.bus.publish(id, HostEvent::RunEnded { outcome });
+            self.bus.publish(id, HostEvent::RunEnded { outcome, turn });
             hand_back_steers(&self.bus, id, withdrawn);
         }
     }
@@ -2061,7 +2075,7 @@ impl Dispatcher {
             return false;
         }
         session.limit = Some(AgentLimit::Budget);
-        self.publish_run_end(id, RunOutcome::Cancelled, false);
+        self.publish_run_end(id, RunOutcome::Cancelled, None, false);
         self.deliver(
             id,
             &RunOutcome::Cancelled,

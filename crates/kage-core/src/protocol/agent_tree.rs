@@ -170,7 +170,7 @@ impl AgentTree {
                 node.started = Some(Instant::now());
                 node.error = None;
             }
-            Event::Host(HostEvent::RunEnded { outcome }) => node.end_run(outcome),
+            Event::Host(HostEvent::RunEnded { outcome, .. }) => node.end_run(outcome),
             Event::Host(HostEvent::StateChanged { state }) => {
                 node.model.clone_from(&state.model);
                 node.thinking = state.thinking_effective;
@@ -550,7 +550,13 @@ mod tests {
 
     fn end(tree: &mut AgentTree, session: SessionId, outcome: RunOutcome) -> AgentState {
         tree.apply(&envelope(session, HostEvent::RunStarted));
-        tree.apply(&envelope(session, HostEvent::RunEnded { outcome }));
+        tree.apply(&envelope(
+            session,
+            HostEvent::RunEnded {
+                outcome,
+                turn: None,
+            },
+        ));
         tree.get(session).unwrap().state
     }
 
@@ -597,6 +603,7 @@ mod tests {
             finished,
             HostEvent::RunEnded {
                 outcome: RunOutcome::Completed,
+                turn: None,
             },
         ));
         assert_eq!(
@@ -668,6 +675,7 @@ mod tests {
 
         let ended = HostEvent::RunEnded {
             outcome: RunOutcome::Completed,
+            turn: None,
         };
         assert!(tree.apply(&envelope(child, ended)));
         let node = tree.get(child).unwrap();
@@ -753,7 +761,13 @@ mod tests {
         assert_eq!(tree.get(child).unwrap().elapsed(), None);
         let ended = |tree: &mut AgentTree| {
             let outcome = RunOutcome::Completed;
-            tree.apply(&envelope(child, HostEvent::RunEnded { outcome }));
+            tree.apply(&envelope(
+                child,
+                HostEvent::RunEnded {
+                    outcome,
+                    turn: None,
+                },
+            ));
         };
         ended(&mut tree);
         assert_eq!(tree.get(child).unwrap().elapsed(), None, "never started");

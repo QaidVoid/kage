@@ -182,6 +182,9 @@ fn block_payload(block: &Block) -> serde_json::Value {
         Block::Custom { kind, text, folded } => serde_json::json!({
             "kind": kind, "text": text, "folded": folded,
         }),
+        Block::Turn { text, fields, .. } => serde_json::json!({
+            "kind": "turn", "text": super::turn::closing_text(text, fields),
+        }),
     }
 }
 

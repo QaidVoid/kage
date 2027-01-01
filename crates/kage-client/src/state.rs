@@ -13,11 +13,13 @@ use serde_json::Value;
 
 use kage_acp_wire::{
     AgentCapabilities, ContentBlock, Cost, Implementation, McpServerStatus, PermissionOption,
-    PermissionOptionKind, PromptRef, SessionConfigOption, SessionInfo, StopReason,
-    SubagentSessionCapabilities, SubagentState, SubagentSwarm, SwarmMeta, ToolCallContent,
-    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolKind, TurnReason, UsageTokens,
+    PermissionOptionKind, PromptRef, RunPhase, RunUpdate, SessionConfigOption, SessionInfo,
+    StopReason, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SwarmMeta,
+    ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolKind, TurnFieldUpdate,
+    TurnReason, UsageTokens,
 };
 use kage_core::display::Display;
+use kage_core::protocol::TurnField;
 
 use crate::display::decode;
 use crate::frame::RequestId;
@@ -254,6 +256,9 @@ pub struct Session {
     /// What the run in flight received from the model so far, which
     /// [`Self::received`] counts in tokens.
     pub incoming: Option<Received>,
+    /// The end of the last run, when it ended before any reply. It joins
+    /// the transcript with the first field a package sets on it.
+    pub unanswered: Option<TranscriptItem>,
     /// Whether the agent is summarizing older turns right now: a
     /// `_kage/compaction_started` opened and no `_kage/compaction`
     /// has closed it yet.
@@ -317,10 +322,56 @@ impl Session {
         }
     }
 
+    /// Sets or removes a field of a turn. Returns whether the transcript
+    /// has that turn.
+    pub(crate) fn set_turn_field(&mut self, update: TurnFieldUpdate) -> bool {
+        let unanswered = self.unanswered.take_if(|end| {
+            matches!(end, TranscriptItem::TurnEnd { turn: Some(name), .. } if *name == update.turn)
+        });
+        self.items.extend(unanswered);
+        let fields = self.items.iter_mut().rev().find_map(|item| match item {
+            TranscriptItem::TurnEnd {
+                turn: Some(name),
+                fields,
+                ..
+            } if *name == update.turn => Some(fields),
+            _ => None,
+        });
+        let field = TurnField {
+            package: update.package,
+            name: update.name,
+            text: update.text,
+        };
+        fields.map(|fields| field.put(fields)).is_some()
+    }
+
     /// Marks a `_kage/run` started or ended, which starts the count of
-    /// what it received anew.
-    pub(crate) fn mark_run(&mut self, started: bool) {
+    /// what it received anew. An end names the turn it closes.
+    pub(crate) fn mark_run(&mut self, run: RunUpdate) {
+        let started = run.phase == RunPhase::Start;
         self.in_run = started;
+        self.unanswered = None;
+        if run.turn.is_some() {
+            let since_prompt = self.items.iter_mut().rev();
+            let end = since_prompt
+                .take_while(|item| !matches!(item, TranscriptItem::User { .. }))
+                .find_map(|item| match item {
+                    TranscriptItem::TurnEnd { turn, .. } => Some(turn),
+                    _ => None,
+                });
+            match end {
+                Some(turn) => *turn = run.turn,
+                None => {
+                    self.unanswered = Some(TranscriptItem::TurnEnd {
+                        reason: None,
+                        at: run.at,
+                        took_ms: run.took_ms,
+                        turn: run.turn,
+                        fields: Vec::new(),
+                    });
+                }
+            }
+        }
         let output = self.usage.tokens.map(|tokens| tokens.output);
         self.incoming = started.then(|| Received::since(output));
     }
@@ -810,6 +861,10 @@ pub enum TranscriptItem {
         at: Option<i64>,
         /// How long the run took, as recorded on a replayed run end.
         took_ms: Option<u64>,
+        /// The name of the turn, once its run ended.
+        turn: Option<String>,
+        /// What packages tell about the turn.
+        fields: Vec<TurnField>,
     },
     /// A message for the user outside the conversation.
     Notice {

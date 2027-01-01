@@ -5,24 +5,87 @@
 //! take, so a fork or switch passes the same guards and is recorded and
 //! announced the same way.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+
+use chrono::{DateTime, Utc};
 
 use kage_plugin::session_effects::{
     SessionAction, SessionPerformer, to_message, to_pending_op, validate,
 };
 use kage_plugin::sessions::PendingSessionOp;
+use kage_session::SessionTree;
 use kage_session::entry::SessionEntry;
+use kage_session::package::{
+    FieldChange, PackageValue, PackageValues, package_values, turn_fields,
+};
 
 use super::sessions::{fork_session, short_id};
 use super::{Commander, Dispatcher, Input, SessionId};
-use kage_core::Content;
 use kage_core::environment::Environment;
-use kage_core::protocol::{Command, CommandKind, Delivery};
+use kage_core::protocol::{Command, CommandKind, Delivery, HostEvent, TurnEnd, TurnField};
+use kage_core::{Content, Message, MessageId, Role};
 
 /// How long a package waits for the engine. A fork of a long session
 /// writes a whole record first.
 const REPLY_BUDGET: Duration = Duration::from_secs(20);
+
+/// The most a package may keep with one session, in bytes. Each change is
+/// written to the session's file.
+const KEPT_BYTES: usize = 64 * 1024;
+
+/// What packages set on the turns of a session and keep with it. A turn
+/// is known by the prompt that started it, and its fields are saved under
+/// its last message, which only its end tells.
+#[derive(Default)]
+pub(super) struct PackageState {
+    /// The prompt of the run in flight, or of the last one.
+    pub(super) prompt: Option<MessageId>,
+    /// Fields set during the run in flight, until it ends.
+    fields: Vec<TurnField>,
+    /// The turns that ended since the session opened, and the one before
+    /// once a package sets a field on it.
+    ended: Vec<Turn>,
+    /// The values packages keep with the session, read from its file the
+    /// first time one is asked for.
+    kept: Option<PackageValues>,
+}
+
+/// A turn that ended.
+struct Turn {
+    /// The prompt that started it, if it is known.
+    prompt: Option<MessageId>,
+    /// Its last message.
+    last: MessageId,
+    /// When it ended.
+    at: DateTime<Utc>,
+    /// What packages tell about it.
+    fields: Vec<TurnField>,
+}
+
+impl PackageState {
+    /// The turn that a run of `took` left at the end of `history`, or
+    /// `None` when it added no message to it.
+    pub(super) fn end_of(&self, history: &[Arc<Message>], took: Duration) -> Option<TurnEnd> {
+        let id = history.last()?.id;
+        let known = self.ended.last().is_some_and(|turn| turn.last == id);
+        (self.prompt.is_some() && !known).then(|| TurnEnd {
+            id,
+            at: Utc::now(),
+            took_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+        })
+    }
+}
+
+/// What the file of `session` holds, or `None` before it has one.
+fn recorded_tree(session: &super::Session) -> Result<Option<SessionTree>, String> {
+    let recorded = session.path.as_ref().filter(|path| path.exists());
+    recorded
+        .map(|path| SessionTree::read(path).map_err(|err| err.to_string()))
+        .transpose()
+}
 
 /// Performs session effects on the engine a commander reaches. Never
 /// call it from the engine thread, which would wait for itself.
@@ -76,6 +139,30 @@ impl Dispatcher {
                     Some(op) => self.perform_session_op(id, op),
                     None => Ok(String::new()),
                 }
+            }
+            SessionAction::TurnField { prompt, field } => {
+                self.set_turn_field(id, *prompt, field.clone())?;
+                Ok(String::new())
+            }
+            SessionAction::Keep {
+                package,
+                name,
+                value,
+            } => {
+                self.keep(
+                    id,
+                    &PackageValue {
+                        package: package.clone(),
+                        name: name.clone(),
+                        value: value.clone(),
+                    },
+                )?;
+                Ok(String::new())
+            }
+            SessionAction::ReadKept { package } => {
+                let kept = self.kept(id)?.get(package);
+                serde_json::to_string(kept.unwrap_or(&BTreeMap::new()))
+                    .map_err(|err| format!("read_session_store: {err}"))
             }
             SessionAction::ReadSessions | SessionAction::ReadEntries | SessionAction::ReadUsage => {
                 self.read_session_action(id, action)
@@ -163,6 +250,16 @@ impl Dispatcher {
             let anchor = anchor.expect("plugin_op_entry drops only a label");
             return Err(format!("set_label: invalid entry id '{anchor}', dropping"));
         };
+        self.record_entry(id, entry)?;
+        Ok(String::new())
+    }
+
+    /// Write `entry` to the file of session `id`, now or after the run
+    /// that holds the recorder.
+    fn record_entry(&mut self, id: SessionId, entry: SessionEntry) -> Result<(), String> {
+        let Some(live) = self.sessions.get_mut(&id) else {
+            return Err("no live session is attached".to_owned());
+        };
         if let Some(recorder) = live.idle.as_mut().and_then(|idle| idle.recorder.as_mut()) {
             let written = recorder.append(&entry);
             let failed = written.as_ref().err().map(ToString::to_string);
@@ -173,7 +270,140 @@ impl Dispatcher {
         } else {
             live.pending_entries.push(entry);
         }
-        Ok(String::new())
+        Ok(())
+    }
+
+    /// Set `field` on the turn `prompt` started, or on the latest turn. One
+    /// of the run in flight waits for its end, which names the turn.
+    fn set_turn_field(
+        &mut self,
+        id: SessionId,
+        prompt: Option<MessageId>,
+        field: TurnField,
+    ) -> Result<(), String> {
+        let live = self.sessions.get_mut(&id).ok_or("the session is closed")?;
+        if live.idle.is_none() && (prompt.is_none() || prompt == live.packages.prompt) {
+            field.put(&mut live.packages.fields);
+            return Ok(());
+        }
+        if prompt.is_none() && live.packages.ended.is_empty() {
+            let history = live.idle.iter().flat_map(|idle| idle.cx.history.iter());
+            let last = history.rev().find(|message| message.role != Role::User);
+            let last = last.map(|message| (message.id, message.ts));
+            if let Some((last, at)) = last {
+                let fields = match recorded_tree(live)? {
+                    Some(tree) => turn_fields(&tree, last),
+                    None => Vec::new(),
+                };
+                live.packages.ended.push(Turn {
+                    prompt: None,
+                    last,
+                    at,
+                    fields,
+                });
+            }
+        }
+        let ended = live.packages.ended.iter();
+        let at = ended
+            .clone()
+            .rposition(|turn| prompt.is_none() || turn.prompt == prompt)
+            .ok_or("turn_field: the session has no such turn")?;
+        self.change_turn_field(id, at, field)
+    }
+
+    /// Set `field` on the turn at `at` among the ones that ended, unless it
+    /// says so already.
+    fn change_turn_field(
+        &mut self,
+        id: SessionId,
+        at: usize,
+        field: TurnField,
+    ) -> Result<(), String> {
+        let live = self.sessions.get_mut(&id).ok_or("the session is closed")?;
+        let turn = &mut live.packages.ended[at];
+        let before = turn.fields.clone();
+        field.clone().put(&mut turn.fields);
+        if turn.fields == before {
+            return Ok(());
+        }
+        let (turn, at) = (turn.last, turn.at);
+        live.pending_entries.retain(|entry| {
+            FieldChange::of(entry).is_none_or(|old| {
+                old.turn != turn
+                    || old.field.package != field.package
+                    || old.field.name != field.name
+            })
+        });
+        let change = FieldChange {
+            turn,
+            at,
+            field: field.clone(),
+        };
+        let written = self.record_entry(id, change.entry());
+        self.bus.publish(id, HostEvent::TurnField { turn, field });
+        written
+    }
+
+    /// Put the fields set during the run that just ended on its turn,
+    /// which made the turn `end`. A run that made none leaves them to the
+    /// turn before.
+    pub(super) fn settle_turn(&mut self, id: SessionId, end: Option<TurnEnd>) {
+        let Some(live) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let fields = std::mem::take(&mut live.packages.fields);
+        if let Some(end) = end {
+            live.packages.ended.push(Turn {
+                prompt: live.packages.prompt,
+                last: end.id,
+                at: end.at,
+                fields: Vec::new(),
+            });
+        }
+        let Some(at) = live.packages.ended.len().checked_sub(1) else {
+            return;
+        };
+        for field in fields {
+            let _ = self.change_turn_field(id, at, field);
+        }
+    }
+
+    /// The values packages keep with session `id`.
+    fn kept(&mut self, id: SessionId) -> Result<&mut PackageValues, String> {
+        let live = self.sessions.get_mut(&id).ok_or("the session is closed")?;
+        if live.packages.kept.is_none() {
+            let recorded = recorded_tree(live)?;
+            live.packages.kept = Some(recorded.as_ref().map(package_values).unwrap_or_default());
+        }
+        Ok(live.packages.kept.as_mut().expect("read above"))
+    }
+
+    /// Make the change `value` to what its package keeps with session `id`.
+    fn keep(&mut self, id: SessionId, value: &PackageValue) -> Result<(), String> {
+        let kept = self.kept(id)?;
+        let none = BTreeMap::new();
+        let of_package = kept.get(&value.package).unwrap_or(&none);
+        if of_package.get(&value.name) == value.value.as_ref() {
+            return Ok(());
+        }
+        let others = of_package.iter().filter(|(name, _)| **name != value.name);
+        let used: usize = others.map(|(name, text)| name.len() + text.len()).sum();
+        if let Some(text) = &value.value
+            && used + value.name.len() + text.len() > KEPT_BYTES
+        {
+            return Err(format!(
+                "session_store: a package keeps at most {} KiB with a session",
+                KEPT_BYTES / 1024
+            ));
+        }
+        value.clone().apply(kept);
+        if let Some(live) = self.sessions.get_mut(&id) {
+            live.pending_entries.retain(|entry| {
+                PackageValue::of(entry)
+                    .is_none_or(|old| old.package != value.package || old.name != value.name)
+            });
+        }
+        self.record_entry(id, value.entry())
     }
 
     /// Hand the text to the running turn, or start one.

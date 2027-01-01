@@ -15,6 +15,7 @@ use kage_client::explore::{self, is_exploring};
 use kage_client::tool_label::{self, ToolPhase};
 use kage_client::wire::{ContentBlock, NoticeTone, ToolCallContent, ToolCallStatus, TurnReason};
 use kage_client::{Session, ToolCallItem, TranscriptItem};
+use kage_core::protocol::TurnField;
 use serde_json::Value;
 use smudge::core::window::Cursor;
 use smudge::image::{ImageSource, LoadState};
@@ -969,6 +970,8 @@ fn row_body(
             reason,
             at,
             took_ms,
+            fields,
+            ..
         } => {
             // A tool-call boundary is not the end of the user's turn, so it
             // shows nothing. The run end carries the timestamp footer.
@@ -980,7 +983,7 @@ fn row_body(
                 Some(end) => (Some(end.at), Some(end.took)),
                 None => (*at, took_ms.map(Duration::from_millis)),
             };
-            match turn_footer_label(at, took) {
+            match turn_footer_label(at, took, fields) {
                 Some(text) => label(text)
                     .font_size(11.0)
                     .font_family(FontFamily::Monospace)
@@ -1026,6 +1029,8 @@ fn draws_nothing(session: &Session, index: usize, times: Option<&SessionTimes>) 
             reason,
             at,
             took_ms,
+            fields,
+            ..
         }) => {
             if *reason == Some(TurnReason::ToolCalls) {
                 return true;
@@ -1035,7 +1040,7 @@ fn draws_nothing(session: &Session, index: usize, times: Option<&SessionTimes>) 
                 .map(|end| end.took)
                 .or_else(|| took_ms.map(Duration::from_millis));
             let at = end.map(|end| end.at).or(*at);
-            turn_footer_label(at, took).is_none()
+            turn_footer_label(at, took, fields).is_none()
         }
         Some(TranscriptItem::Plan { .. }) => detail::plan_comes_from_todo_tool(session, index),
         _ => false,
@@ -1350,15 +1355,22 @@ pub fn thinking_label(took: Option<Duration>) -> String {
     }
 }
 
-/// The footer under a finished turn: the wall clock and how long it ran.
+/// The footer under a finished turn: the wall clock, how long it ran and
+/// what packages tell about it.
 #[must_use]
-pub fn turn_footer_label(at: Option<i64>, took: Option<Duration>) -> Option<String> {
-    let took = took?;
-    let duration = crate::clock::span(took);
-    Some(match at {
-        Some(at) => format!("{} \u{b7} {}", crate::clock::time_of_day(at), duration),
-        None => duration,
-    })
+pub fn turn_footer_label(
+    at: Option<i64>,
+    took: Option<Duration>,
+    fields: &[TurnField],
+) -> Option<String> {
+    let took = crate::clock::span(took?);
+    let parts: Vec<String> = at
+        .map(crate::clock::time_of_day)
+        .into_iter()
+        .chain([took])
+        .chain(fields.iter().map(|field| field.text.clone()))
+        .collect();
+    Some(parts.join(" \u{b7} "))
 }
 
 /// A 14px Lucide icon tinted with a theme token, held in a fixed box.

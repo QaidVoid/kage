@@ -7,19 +7,20 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use kage_acp::acp::{
     CompactionPhase, CompactionUpdate, ConfigOptionUpdate, ContentBlock, ListSessionsRequest,
     ListSessionsResponse, McpServer, NoticeTone, NoticeUpdate, PromptRef, SessionConfigOption,
     SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
     SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate,
     SessionUpdate, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate,
-    ToolCallStatus, ToolCallUpdate, TurnPhase, TurnReason, TurnUpdate,
+    ToolCallStatus, ToolCallUpdate, TurnFieldUpdate, TurnPhase, TurnReason, TurnUpdate,
 };
 use kage_acp::agent::AgentPeer;
 use kage_acp::agent::{PromptContext, send_update};
 use kage_client::wire::{HISTORY_NOTICE_KIND, READ_ONLY_NOTICE_KIND, RELEASED_NOTICE_KIND};
 use kage_core::protocol::{
-    AgentNode, AgentState, AgentTree, OPENING_WINDOW_BLOCKS, SwarmMember, TimelineItem,
+    AgentNode, AgentState, AgentTree, OPENING_WINDOW_BLOCKS, SwarmMember, TimelineItem, TurnField,
 };
 use kage_core::sync::lock;
 use kage_core::{
@@ -475,12 +476,7 @@ impl super::CliAcpAgent {
         let limit = usize::try_from(req.limit.unwrap_or(HISTORY_PAGE).clamp(1, MAX_HISTORY_PAGE))
             .unwrap_or(usize::MAX);
         let mut start = end.saturating_sub(limit);
-        while start > 0
-            && matches!(
-                &timeline[start],
-                TimelineItem::Message(message) if message.role == Role::ToolResult
-            )
-        {
+        while start > 0 && !opens_window(timeline, start) {
             start -= 1;
         }
         let opener = run_opener(timeline, start);
@@ -674,10 +670,14 @@ pub(super) fn window(timeline: &[TimelineItem], limit: u32) -> (&[TimelineItem],
     if limit == 0 {
         return (timeline, None);
     }
-    let start = if timeline.len() <= limit {
+    let fields = |item: &TimelineItem| matches!(item, TimelineItem::TurnField { .. });
+    let shown = (0..timeline.len())
+        .rev()
+        .filter(|at| !fields(&timeline[*at]));
+    let floor = shown.take(limit).last().unwrap_or(0);
+    let start = if floor == 0 {
         0
     } else {
-        let floor = timeline.len() - limit;
         (floor..timeline.len())
             .find(|at| opens_window(timeline, *at))
             .or_else(|| (0..floor).rev().find(|at| opens_window(timeline, *at)))
@@ -695,18 +695,24 @@ pub(super) fn window(timeline: &[TimelineItem], limit: u32) -> (&[TimelineItem],
 }
 
 /// Whether an item can open a window: a tool result cannot, because
-/// its call would be left out.
+/// its call would be left out, and neither can a field of an earlier turn.
 fn opens_window(timeline: &[TimelineItem], at: usize) -> bool {
-    !matches!(&timeline[at], TimelineItem::Message(m) if m.role == Role::ToolResult)
+    match &timeline[at] {
+        TimelineItem::Message(message) => message.role != Role::ToolResult,
+        TimelineItem::Compaction(_) => true,
+        TimelineItem::TurnField { .. } => false,
+    }
 }
 
 /// An upper bound on the updates replaying `timeline` produces: one
-/// per content block, plus one for the run end a message can close.
+/// per content block, plus one for the run end a message can close. The
+/// field of a turn goes on that end and takes no room of its own.
 fn update_bound(timeline: &[TimelineItem]) -> usize {
     timeline
         .iter()
         .map(|item| match item {
             TimelineItem::Compaction(_) => 1,
+            TimelineItem::TurnField { .. } => 0,
             TimelineItem::Message(message) => message.content.len() + 1,
         })
         .sum()
@@ -795,7 +801,7 @@ pub(super) fn opens_run(message: &Message) -> bool {
 /// are all here, with the card where the compaction ran.
 /// Thoughts and tool calls carry the durations the file recorded, and
 /// each run that ended closes with a `_kage/turn` end saying when and
-/// how long. No `plan` update: the todo list lives in memory only, so
+/// how long, and then the fields packages set on it. No `plan` update: the todo list lives in memory only, so
 /// a resumed session starts with an empty plan.
 ///
 /// A `timeline` that starts inside a run names the prompt that opened it
@@ -834,7 +840,7 @@ pub(super) fn replay_with<'a>(
                         .iter()
                         .any(|block| matches!(block, Content::ToolCall { .. }))
                 {
-                    updates.extend(run_end(start, last));
+                    updates.extend(run_end(start, last.id, last.ts));
                     run = None;
                 }
                 updates.push(SessionUpdate::Compaction(CompactionUpdate {
@@ -847,10 +853,20 @@ pub(super) fn replay_with<'a>(
                 }));
                 continue;
             }
+            TimelineItem::TurnField { turn, field, at } => {
+                if let Some((start, last)) = run
+                    && last.unwrap_or(start).id == *turn
+                {
+                    updates.extend(run_end(start, *turn, last.map_or(*at, |last| last.ts)));
+                    run = None;
+                }
+                updates.push(turn_field_update(*turn, field));
+                continue;
+            }
             TimelineItem::Message(message) => message,
         };
         if opens_run(message) {
-            updates.extend(run.and_then(|(start, last)| run_end(start, last?)));
+            updates.extend(run.and_then(|(start, last)| run_end(start, last?.id, last?.ts)));
             run = Some((message, None));
         } else if let Some((_, last)) = &mut run {
             *last = Some(message);
@@ -891,7 +907,7 @@ pub(super) fn replay_with<'a>(
             .iter()
             .any(|block| matches!(block, Content::ToolCall { .. }))
     {
-        updates.extend(run_end(start, last));
+        updates.extend(run_end(start, last.id, last.ts));
     }
     updates
 }
@@ -1280,16 +1296,28 @@ fn replied(history: &[Arc<Message>]) -> bool {
     })
 }
 
-/// The `_kage/turn` end of the run `start` prompted and `last` closed,
-/// with when it ended and how long it took.
-fn run_end(start: &Message, last: &Message) -> Option<SessionUpdate> {
-    let took = (last.ts - start.ts).to_std().ok()?;
+/// The `_kage/turn` end of the run that `start` prompted and that ended
+/// `at` with the message `last`.
+fn run_end(start: &Message, last: MessageId, at: DateTime<Utc>) -> Option<SessionUpdate> {
+    let took = (at - start.ts).to_std().ok()?;
     Some(SessionUpdate::Turn(TurnUpdate {
         phase: TurnPhase::End,
         reason: Some(TurnReason::NoToolCalls),
-        at: Some(last.ts.timestamp()),
+        at: Some(at.timestamp()),
         took_ms: Some(u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+        turn: Some(last.to_string()),
     }))
+}
+
+/// The `_kage/turn_field` update that sets `field` on the turn whose last
+/// message is `turn`.
+pub(super) fn turn_field_update(turn: MessageId, field: &TurnField) -> SessionUpdate {
+    SessionUpdate::TurnField(TurnFieldUpdate {
+        turn: turn.to_string(),
+        package: field.package.clone(),
+        name: field.name.clone(),
+        text: field.text.clone(),
+    })
 }
 
 /// How long `block` of `message` took, as recorded: a thought's own

@@ -19,13 +19,13 @@ use std::time::Instant;
 
 use chrono::{DateTime, Local};
 use kage_client::wire::{
-    CompactionPhase, ContentBlock, HISTORY_NOTICE_KIND, MessagePhase, NoticeTone, NoticeUpdate,
-    SessionNotification, SessionUpdate, ToolCallContent, ToolCallMeta, ToolCallStatus, TurnPhase,
-    UiCommand, UiCommandArg,
+    CompactionPhase, CompactionUpdate, ContentBlock, HISTORY_NOTICE_KIND, MessagePhase, NoticeTone,
+    NoticeUpdate, SessionNotification, SessionUpdate, ToolCallContent, ToolCallMeta,
+    ToolCallStatus, TurnFieldUpdate, TurnPhase, UiCommand, UiCommandArg,
 };
 use kage_client::{Change, Client, Frame, State, ToolCallItem};
 use kage_core::keymap::{Keymap, MappingData};
-use kage_core::protocol::CompactionCounts;
+use kage_core::protocol::{CompactionCounts, TurnField};
 use kage_core::sync::lock;
 use serde::Deserialize;
 use serde_json::Value;
@@ -501,32 +501,51 @@ fn apply_update(buf: &mut Buffer, update: &SessionUpdate) {
         ),
         SessionUpdate::Turn(turn) if turn.phase == TurnPhase::End => {
             buf.finish_attempt();
-            if let Some(took) = turn.took_ms {
-                let at = turn.at.and_then(|at| DateTime::from_timestamp(at, 0));
-                buf.close_turn(took, at.map_or_else(Local::now, Into::into));
-            }
+            close_turn(buf, turn.turn.as_ref(), turn.took_ms, turn.at);
         }
+        SessionUpdate::Run(run) => close_turn(buf, run.turn.as_ref(), run.took_ms, run.at),
+        SessionUpdate::TurnField(update) => set_turn_field(buf, update),
         SessionUpdate::Notice(notice) => push_notice(buf, notice),
-        SessionUpdate::Compaction(compaction) => {
-            if compaction.phase != CompactionPhase::Complete {
-                return;
-            }
-            let counts = compaction.summarized.map(|summarized| CompactionCounts {
-                summarized: usize::try_from(summarized).unwrap_or(0),
-                kept: usize::try_from(compaction.kept.unwrap_or(0)).unwrap_or(0),
-            });
-            let tokens = match (compaction.before, compaction.after) {
-                (Some(before), Some(after)) => Some((before, after)),
-                _ => None,
-            };
-            buf.push_custom(
-                "kage:compaction",
-                compaction_text(counts, tokens, compaction.summary.as_deref().unwrap_or("")),
-                true,
-            );
-        }
+        SessionUpdate::Compaction(compaction) => push_compaction(buf, compaction),
         _ => {}
     }
+}
+
+/// Close a turn that says how long it took.
+fn close_turn(buf: &mut Buffer, turn: Option<&String>, took_ms: Option<u64>, at: Option<i64>) {
+    if let Some(took) = took_ms {
+        let at = at.and_then(|at| DateTime::from_timestamp(at, 0));
+        buf.close_turn(turn.cloned(), took, at.map_or_else(Local::now, Into::into));
+    }
+}
+
+fn set_turn_field(buf: &mut Buffer, update: &TurnFieldUpdate) {
+    let field = TurnField {
+        package: update.package.clone(),
+        name: update.name.clone(),
+        text: update.text.clone(),
+    };
+    buf.set_turn_field(&update.turn, field);
+}
+
+/// Record a compaction that finished.
+fn push_compaction(buf: &mut Buffer, compaction: &CompactionUpdate) {
+    if compaction.phase != CompactionPhase::Complete {
+        return;
+    }
+    let counts = compaction.summarized.map(|summarized| CompactionCounts {
+        summarized: usize::try_from(summarized).unwrap_or(0),
+        kept: usize::try_from(compaction.kept.unwrap_or(0)).unwrap_or(0),
+    });
+    let tokens = match (compaction.before, compaction.after) {
+        (Some(before), Some(after)) => Some((before, after)),
+        _ => None,
+    };
+    buf.push_custom(
+        "kage:compaction",
+        compaction_text(counts, tokens, compaction.summary.as_deref().unwrap_or("")),
+        true,
+    );
 }
 
 /// Refresh a tool call's arguments, progress and terminal result.
@@ -883,6 +902,7 @@ mod tests {
                 Block::ToolCall { name, .. } => format!("call:{name}"),
                 Block::ToolResult { name, .. } => format!("result:{name}"),
                 Block::Custom { kind, .. } => kind.clone(),
+                Block::Turn { .. } => "turn".to_owned(),
             })
             .collect()
     }

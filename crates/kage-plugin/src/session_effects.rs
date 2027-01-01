@@ -5,11 +5,15 @@
 //! the engine's own fork, switch and recording paths. Forks and switches
 //! therefore pass the same guards as the user's commands.
 
-use kage_core::SessionId;
 use kage_core::environment::Environment;
+use kage_core::protocol::TurnField;
+use kage_core::{MessageId, SessionId};
 
 use crate::messages::{PendingMessage, PendingRole};
 use crate::sessions::PendingSessionOp;
+
+/// The longest text a field of a turn shows.
+const FIELD_CHARS: usize = 120;
 
 /// One session effect, with the field names of the package interface.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +69,29 @@ pub enum SessionAction {
     ReadEntries,
     /// Answer with the usage as a JSON object. Grant-free.
     ReadUsage,
+    /// Show a field on the line that closes a turn and save it with the
+    /// session. Gated as something the package shows.
+    TurnField {
+        /// The prompt that started the turn, or `None` for the latest turn.
+        prompt: Option<MessageId>,
+        /// The field, whose empty text removes it.
+        field: TurnField,
+    },
+    /// Keep a value with the session, or drop it with `None`. Grant-free.
+    Keep {
+        /// The package it belongs to.
+        package: String,
+        /// The name of the value.
+        name: String,
+        /// The value.
+        value: Option<String>,
+    },
+    /// Answer with the values `package` keeps with the session, as a JSON
+    /// object. Grant-free.
+    ReadKept {
+        /// The package they belong to.
+        package: String,
+    },
 }
 
 impl SessionAction {
@@ -83,6 +110,10 @@ impl SessionAction {
             Self::ReadSessions => "read_sessions",
             Self::ReadEntries => "read_entries",
             Self::ReadUsage => "read_usage",
+            Self::TurnField { .. } => "turn_field",
+            Self::Keep { value: Some(_), .. } => "session_store",
+            Self::Keep { value: None, .. } => "session_forget",
+            Self::ReadKept { .. } => "read_session_store",
         }
     }
 }
@@ -117,6 +148,15 @@ pub fn validate(action: &SessionAction) -> Result<(), String> {
         SessionAction::Append { kind, .. } if kind.is_empty() => {
             Err("append: kind must be a non-empty namespaced string".to_owned())
         }
+        SessionAction::Append { kind, .. } if kind.starts_with("kage:") => {
+            Err("append: kinds that start with `kage:` belong to kage".to_owned())
+        }
+        SessionAction::TurnField { field, .. } if field.name.is_empty() => {
+            Err("turn_field: `name` must not be empty".to_owned())
+        }
+        SessionAction::TurnField { field, .. } if field.text.chars().count() > FIELD_CHARS => Err(
+            format!("turn_field: `text` takes at most {FIELD_CHARS} characters"),
+        ),
         _ => Ok(()),
     }
 }

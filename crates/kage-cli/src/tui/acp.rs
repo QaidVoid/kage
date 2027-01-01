@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kage_client::paste::{self, Paste};
 use kage_client::wire::UiCompletion;
@@ -1235,9 +1235,6 @@ struct Pump {
     /// Whether the wire session's run is in flight, for the
     /// run-started and run-ended edges.
     running: bool,
-    /// When the run in flight was prompted from here. `None` for a run
-    /// this client joined, whose start it did not see.
-    prompted_at: Option<Instant>,
     /// The buffer the App was last handed for the wire session. A
     /// reset on the store side (a replaced session) swaps the object,
     /// which is when the App must be handed the new one.
@@ -2129,7 +2126,6 @@ impl Pump {
         let steers = self.running;
         if !self.running {
             self.running = true;
-            self.prompted_at = Some(Instant::now());
             self.publish(HostEvent::RunStarted);
         }
         self.publish(HostEvent::StateChanged {
@@ -2148,13 +2144,12 @@ impl Pump {
     /// the real one now.
     fn end_run(&mut self) {
         self.running = false;
-        if let Some(at) = self.prompted_at.take() {
-            let took = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            lock(&self.store.shared_buffer(&self.wire)).close_turn(took, chrono::Local::now());
-        }
         let outcome = self.run_outcome();
         let _ = self.recorder.send((self.model.clone(), outcome.clone()));
-        self.publish(HostEvent::RunEnded { outcome });
+        self.publish(HostEvent::RunEnded {
+            outcome,
+            turn: None,
+        });
         if self.mirror_rechecks < MIRROR_RECHECKS
             && lock(&self.mirror).path().is_some_and(|path| !path.exists())
         {
@@ -2658,7 +2653,13 @@ impl Pump {
         let app = track.app;
         self.child_transcript(wire);
         self.child_close_tail(wire);
-        self.publish_on(app, HostEvent::RunEnded { outcome });
+        self.publish_on(
+            app,
+            HostEvent::RunEnded {
+                outcome,
+                turn: None,
+            },
+        );
         self.prune_child(wire);
     }
 
@@ -2931,10 +2932,12 @@ impl Pump {
         if self.running {
             self.store.client().cancel(&self.wire);
             self.running = false;
-            self.prompted_at = None;
             let outcome = RunOutcome::Cancelled;
             let _ = self.recorder.send((self.model.clone(), outcome.clone()));
-            self.publish(HostEvent::RunEnded { outcome });
+            self.publish(HostEvent::RunEnded {
+                outcome,
+                turn: None,
+            });
         }
         if let Some(model) = self.pending_model.take() {
             self.model = model;
@@ -4326,10 +4329,12 @@ impl Pump {
         }
         if self.running {
             self.running = false;
-            self.prompted_at = None;
             let outcome = RunOutcome::Cancelled;
             let _ = self.recorder.send((self.model.clone(), outcome.clone()));
-            self.publish(HostEvent::RunEnded { outcome });
+            self.publish(HostEvent::RunEnded {
+                outcome,
+                turn: None,
+            });
         }
         // No update will finish a shell command the agent was running.
         if self.shells.values().any(|running| !running.is_empty()) {
@@ -5061,7 +5066,6 @@ pub(crate) fn run(
         system_prompt: system.to_owned(),
         seq: 0,
         running: false,
-        prompted_at: None,
         handed: None,
         pending_model: None,
         rebuild_models,
@@ -5756,7 +5760,6 @@ mod tests {
             system_prompt: String::new(),
             seq: 0,
             running: false,
-            prompted_at: None,
             handed: None,
             pending_model: None,
             rebuild_models: Box::new(|| None),
@@ -6169,7 +6172,7 @@ mod tests {
                 kage_core::protocol::Event::Host(HostEvent::RunStarted) => {
                     Some("runstart".to_owned())
                 }
-                kage_core::protocol::Event::Host(HostEvent::RunEnded { outcome }) => {
+                kage_core::protocol::Event::Host(HostEvent::RunEnded { outcome, .. }) => {
                     Some(format!("runend:{outcome:?}"))
                 }
                 _ => None,
@@ -6401,7 +6404,9 @@ mod tests {
             .try_iter()
             .filter(|envelope| envelope.session == child)
             .filter_map(|envelope| match envelope.event {
-                kage_core::protocol::Event::Host(HostEvent::RunEnded { outcome }) => Some(outcome),
+                kage_core::protocol::Event::Host(HostEvent::RunEnded { outcome, .. }) => {
+                    Some(outcome)
+                }
                 _ => None,
             })
             .collect();
@@ -6811,7 +6816,8 @@ mod tests {
                     [
                         kage_core::protocol::Event::Loop(LoopEvent::MessageEnd { .. }),
                         kage_core::protocol::Event::Host(HostEvent::RunEnded {
-                            outcome: RunOutcome::Cancelled
+                            outcome: RunOutcome::Cancelled,
+                            ..
                         })
                     ]
                 ),
@@ -8003,7 +8009,9 @@ mod tests {
     fn run_ended(app: &mpsc::Receiver<Envelope>) -> Vec<RunOutcome> {
         app.try_iter()
             .filter_map(|envelope| match envelope.event {
-                kage_core::protocol::Event::Host(HostEvent::RunEnded { outcome }) => Some(outcome),
+                kage_core::protocol::Event::Host(HostEvent::RunEnded { outcome, .. }) => {
+                    Some(outcome)
+                }
                 _ => None,
             })
             .collect()
@@ -8689,7 +8697,7 @@ mod tests {
         // the detached notice.
         while let Ok(envelope) = app.recv_timeout(Duration::from_secs(5)) {
             match envelope.event {
-                kage_core::protocol::Event::Host(HostEvent::RunEnded { outcome }) => {
+                kage_core::protocol::Event::Host(HostEvent::RunEnded { outcome, .. }) => {
                     assert_eq!(outcome, RunOutcome::Cancelled);
                     ended = true;
                 }
@@ -9827,7 +9835,8 @@ mod tests {
         assert!(events.iter().any(|event| matches!(
             event,
             kage_core::protocol::Event::Host(HostEvent::RunEnded {
-                outcome: RunOutcome::Failed { .. }
+                outcome: RunOutcome::Failed { .. },
+                ..
             })
         )));
         assert!(!events.iter().any(|event| matches!(

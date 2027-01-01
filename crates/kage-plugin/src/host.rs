@@ -19,10 +19,11 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kage_core::SessionId;
 use kage_core::environment::Environment;
 use kage_core::options::{OPTIONS, option_to_json};
+use kage_core::protocol::TurnField;
 use kage_core::sync::lock;
+use kage_core::{MessageId, SessionId};
 use kage_tools::Tool;
 use serde_json::Value as Json;
 use stav::Value;
@@ -34,6 +35,7 @@ use crate::api::{LogLevel, SharedHostLog};
 use crate::effects::{self, Arm, Effect, Emit, Next, Offer, Request};
 use crate::events::{SessionOpDecision, carries_context};
 use crate::hooks::{self, HookEntry, HookMode, HookRegistry, SharedHookRegistry};
+use crate::invocation::Invocation;
 use crate::mcp::SharedMcpRestart;
 use crate::options::Options;
 use crate::registry::{ArgKind, ArgSpec, Registry, SharedRegistry, parse_args, serialize_args};
@@ -181,6 +183,7 @@ struct Event {
     matched: Option<String>,
     payload: Json,
     session: Option<SessionId>,
+    prompt: Option<MessageId>,
     emitter: Option<String>,
     depth: usize,
 }
@@ -190,6 +193,7 @@ struct Timer {
     arm: Arm,
     id: u64,
     session: Option<SessionId>,
+    prompt: Option<MessageId>,
 }
 
 /// The answer to a request, and what takes it.
@@ -255,11 +259,13 @@ fn hook_input(event: &Event, payload: &str) -> Value {
     }
 }
 
-/// Whose handler returned an effect, and for which session.
+/// Whose handler returned an effect, and for which session and which run
+/// of it.
 #[derive(Clone, Copy)]
 struct Caller {
     package: usize,
     session: Option<SessionId>,
+    prompt: Option<MessageId>,
     depth: usize,
 }
 
@@ -472,6 +478,7 @@ impl PackageHost {
             matched: hooks::match_value(event, payload).map(str::to_owned),
             payload: payload.clone(),
             session,
+            prompt: Invocation::current().prompt,
             emitter: None,
             depth: 0,
         });
@@ -560,6 +567,7 @@ impl PackageHost {
         let caller = Caller {
             package,
             session,
+            prompt: None,
             depth: 0,
         };
         let mut client = Client {
@@ -592,6 +600,7 @@ impl PackageHost {
                 let caller = Caller {
                     package,
                     session,
+                    prompt: None,
                     depth: 0,
                 };
                 let mut client = Client {
@@ -783,6 +792,7 @@ impl Shared {
             let caller = Caller {
                 package,
                 session: event.session,
+                prompt: event.prompt,
                 depth: event.depth,
             };
             if let Err(error) = self.handle(caller, &entry.handler, input, None) {
@@ -790,12 +800,12 @@ impl Shared {
             }
         }
         if event.name == "agent_end" && event.emitter.is_none() {
-            self.finish(event.session);
+            self.finish(event.session, event.prompt);
         }
     }
 
     /// Tell the `on_finish` handlers how many runs ended so far.
-    fn finish(&self, session: Option<SessionId>) {
+    fn finish(&self, session: Option<SessionId>, prompt: Option<MessageId>) {
         let count = self.finished.fetch_add(1, Ordering::Relaxed) + 1;
         for (package, prepared) in self.packages.iter().enumerate() {
             let registration = prepared.registration();
@@ -805,6 +815,7 @@ impl Shared {
             let caller = Caller {
                 package,
                 session,
+                prompt,
                 depth: 0,
             };
             if let Err(error) = self.handle(caller, address, Value::Int(count), None) {
@@ -822,6 +833,7 @@ impl Shared {
         let caller = Caller {
             package,
             session: timer.session,
+            prompt: timer.prompt,
             depth: 0,
         };
         let input = Value::Str(timer.arm.payload.clone());
@@ -979,10 +991,11 @@ impl Shared {
                 Some(value) => Value::Str(value.to_string_lossy().into_owned()),
                 None => Value::None,
             },
-            Request::Store => {
-                let values = store::load(&self.store(caller)?)?;
-                let values = values.into_iter().map(|(name, v)| (name, Value::Str(v)));
-                Value::Map(values.collect())
+            Request::Store => texts(store::load(&self.store(caller)?)?),
+            Request::SessionStore => {
+                let package = self.owner(caller);
+                let kept = self.session(caller, &SessionAction::ReadKept { package })?;
+                texts(serde_json::from_str(&kept).map_err(|e| e.to_string())?)
             }
             Request::Clock => {
                 let now = chrono::Local::now();
@@ -1110,6 +1123,26 @@ impl Shared {
                 self.last(caller, effect)?;
             }
             Effect::Store { name, value } => store::set(&self.store(caller)?, &name, value)?,
+            Effect::Keep { name, value } => {
+                let package = self.owner(caller);
+                let action = SessionAction::Keep {
+                    package,
+                    name,
+                    value,
+                };
+                self.session(caller, &action)?;
+            }
+            Effect::TurnField { name, text } => {
+                self.require(caller, "turn_field", &Capability::SessionStatus)?;
+                let package = self.owner(caller);
+                let field = TurnField {
+                    package,
+                    name,
+                    text,
+                };
+                let prompt = caller.prompt;
+                self.session(caller, &SessionAction::TurnField { prompt, field })?;
+            }
             Effect::WriteFile { path, text } => {
                 self.require(caller, "write_file", &Capability::FsWrite)?;
                 self.outside(caller)?.write_file(&path, &text)?;
@@ -1147,6 +1180,7 @@ impl Shared {
                 arm,
                 id,
                 session: caller.session,
+                prompt: caller.prompt,
             },
         );
         drop(state);
@@ -1175,11 +1209,17 @@ impl Shared {
             matched: (!emit.matched.is_empty()).then_some(emit.matched),
             payload: Json::String(emit.payload),
             session: caller.session,
+            prompt: caller.prompt,
             emitter: Some(self.packages[caller.package].registration().owner.clone()),
             depth: caller.depth + 1,
             name: emit.event,
         });
         Ok(())
+    }
+
+    /// The name of the caller's package.
+    fn owner(&self, caller: Caller) -> String {
+        self.packages[caller.package].registration().owner.clone()
     }
 
     /// Change a session, or read one.
@@ -1259,6 +1299,14 @@ impl Outside {
             _ => failed("FileReply", "it is not outside kage".to_owned()),
         }
     }
+}
+
+/// The texts by name, as a handler receives them.
+fn texts(values: BTreeMap<String, String>) -> Value {
+    let values = values
+        .into_iter()
+        .map(|(name, text)| (name, Value::Str(text)));
+    Value::Map(values.collect())
 }
 
 /// What a dialog's `next` receives.

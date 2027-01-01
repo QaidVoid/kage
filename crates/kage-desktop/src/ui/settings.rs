@@ -1375,15 +1375,10 @@ impl SaveLine {
         self.error.set(Some(why.into()));
     }
 
-    /// Follows the write `request`, or says why it was not sent.
-    fn sent(&self, request: Result<u64, String>) {
-        match request {
-            Ok(request) => {
-                self.error.set(None);
-                self.request.set(Some(request));
-            }
-            Err(why) => self.refuse(format!("Not saved: {why}")),
-        }
+    /// Follows the write `request`.
+    fn sent(&self, request: u64) {
+        self.error.set(None);
+        self.request.set(Some(request));
     }
 
     /// The line, and whether it is about something that went wrong.
@@ -2000,7 +1995,7 @@ fn agents(
                     .border_color(KAGE_SUBTLE)
                     .corner_radius(12.0)
                     .child(
-                        label(format!("The engine refused the options ask: {why}"))
+                        label(format!("The settings could not be read: {why}"))
                             .font_size(12.5)
                             .text_color(ColorToken::TEXT),
                     )

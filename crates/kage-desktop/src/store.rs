@@ -37,17 +37,37 @@ use std::path::Path;
 use crate::timing::{SessionTimes, Timings};
 use crate::transport::{Link, State};
 
-/// Why a form could not save without a link.
-const LINK_LOST: &str = "The connection was lost";
-
-/// A [`Store::provider_submit`] on its way.
+/// What the settings wait for. [`Store::refuse`] tells each what went wrong.
 #[derive(Debug)]
-struct KeyWrite {
-    /// The id the form follows it under.
-    form: u64,
-    /// The provider whose key is saved next, and its key, or none to remove
-    /// it. Nothing once that was asked for.
-    save: Option<(String, Option<String>)>,
+enum Wait {
+    /// A step of what a form saves.
+    Form {
+        /// The id the form follows it under.
+        form: u64,
+        /// The provider whose key is saved after this step, and its key, or
+        /// none to remove it.
+        key: Option<(String, Option<String>)>,
+    },
+    /// A change of one setting in the user config.
+    Setting,
+    /// A change of one engine option.
+    EngineOption,
+    /// A new key binding.
+    Shortcut,
+    /// Something whose failure is a note that starts like this.
+    Noted(&'static str),
+    /// The engine options.
+    EngineOptions,
+    /// A test of a provider, an MCP server or an agent.
+    Test,
+    /// A provider directory.
+    Directory,
+    /// A folder listing.
+    Folders,
+    /// The plugin registry.
+    Registry,
+    /// An install from the plugin registry.
+    Install,
 }
 
 /// The most transcript items opening a session replays. Older items
@@ -461,9 +481,6 @@ pub struct Store {
     engine_options: Option<Vec<kage_client::wire::OptionEntry>>,
     /// The file name and text of an exported conversation to save.
     exported: Option<(String, String)>,
-    /// The `_kage/options/list` request in flight, until it answers or
-    /// fails.
-    options_request: Option<u64>,
     /// Moves when a change was refused, so the control that made it shows
     /// the value in effect again.
     options_rev: u64,
@@ -473,38 +490,28 @@ pub struct Store {
     options_error: Option<String>,
     /// The models the engine can run, from `_kage/models/list`.
     models: Option<Vec<kage_client::wire::ModelProvider>>,
-    /// Config writes by request id: `None` while in flight, then
-    /// whether the engine took the write.
-    writes: HashMap<u64, Option<Result<(), String>>>,
-    /// The option writes the engine has not answered.
-    option_writes: HashSet<u64>,
-    /// The writes of [`Store::config_set`] and [`Store::config_list`] the
-    /// engine has not answered.
-    config_writes: HashSet<u64>,
-    /// What is left of each [`Store::provider_submit`], by the request
-    /// whose answer it waits for.
-    key_writes: HashMap<u64, KeyWrite>,
+    /// What the settings wait for, by request id. See [`Store::wait`].
+    waiting: BTreeMap<u64, Wait>,
+    /// Whether the engine took each answered write of a form, by request id.
+    writes: HashMap<u64, Result<(), String>>,
     /// The write of the mode new sessions start in, until the engine sent
     /// what a new session starts with after it.
     mode_write: Option<u64>,
-    /// The writes of new shortcuts the engine has not answered.
-    shortcut_writes: HashSet<u64>,
     /// The keys as the host last sent them.
     shortcuts: Shortcuts,
     /// Moves when [`Store::shortcuts`] is worth reading again.
     shortcuts_rev: u64,
-    /// Provider, MCP and agent tests by request id: `None` while in
-    /// flight, then the result, a failed one when the engine refused.
-    tests: HashMap<u64, Option<kage_client::wire::ConfigTestResult>>,
-    /// Directory reads by request id: `None` while in flight, then the
-    /// providers, or why the read failed.
-    directories: HashMap<u64, Option<DirectoryRead>>,
-    /// Folder listings asked for, by request id, until they answer.
-    folders: HashMap<u64, Option<FoldersRead>>,
-    /// Plugin registry reads by request id: `None` while in flight.
-    registry_reads: HashMap<u64, Option<RegistryRead>>,
-    /// Registry installs by request id: `None` while in flight.
-    registry_installs: HashMap<u64, Option<RegistryInstall>>,
+    /// The results of provider, MCP and agent tests by request id, a failed
+    /// one when the engine refused.
+    tests: HashMap<u64, kage_client::wire::ConfigTestResult>,
+    /// The answers to directory reads by request id.
+    directories: HashMap<u64, DirectoryRead>,
+    /// The answers to folder listings by request id.
+    folders: HashMap<u64, FoldersRead>,
+    /// The answers to plugin registry reads by request id.
+    registry_reads: HashMap<u64, RegistryRead>,
+    /// The answers to registry installs by request id.
+    registry_installs: HashMap<u64, RegistryInstall>,
     /// The user themes on the engine's machine, once listed.
     themes: Vec<kage_client::wire::UserTheme>,
     /// Sources of the forks waiting for their copy.
@@ -612,16 +619,12 @@ impl Store {
             config: None,
             engine_options: None,
             exported: None,
-            options_request: None,
             options_rev: 0,
             boot_asked: false,
             options_error: None,
+            waiting: BTreeMap::new(),
             writes: HashMap::new(),
-            option_writes: HashSet::new(),
-            config_writes: HashSet::new(),
-            key_writes: HashMap::new(),
             mode_write: None,
-            shortcut_writes: HashSet::new(),
             shortcuts: Shortcuts::default(),
             shortcuts_rev: 0,
             tests: HashMap::new(),
@@ -1345,6 +1348,7 @@ impl Store {
         }
         let ran = answered.is_some_and(|id| self.package_runs.remove(&id));
         let asked = answered.and_then(|id| self.asked.remove(&id));
+        let mut waited = answered.and_then(|id| self.waiting.remove(&id));
         let failure = failure.or_else(|| {
             changes.iter().find_map(|change| match change {
                 Change::Failed { request, error } if Some(*request) == answered => {
@@ -1381,7 +1385,6 @@ impl Store {
         }
         if changes.contains(&Change::Connection) {
             self.boot_asked = false;
-            self.forget_writes();
             self.leave_host_prefs();
             self.gate = gate::check(self.client.state());
             self.gate_dismissed = false;
@@ -1513,10 +1516,10 @@ impl Store {
                 Change::Ui => self.read_shortcuts(),
                 Change::Deleted { session_id } => self.forget_marks(session_id),
                 Change::Config { request, config } => {
-                    self.shortcut_writes.remove(request);
-                    self.config_writes.remove(request);
                     self.config = Some(config.clone());
-                    self.write_landed(*request);
+                    if let Some(Wait::Form { form, key }) = waited.take() {
+                        self.go_on_saving(form, key);
+                    }
                     if let Some(host) = HostPrefs::read(config) {
                         self.follow_host_prefs(host);
                     }
@@ -1560,50 +1563,15 @@ impl Store {
                         whole.request.is_none_or(|waits_for| waits_for == *request)
                     });
                     self.prefs_answered(*request, Some(&error.message));
-                    if self.shortcut_writes.remove(request) {
-                        self.shortcuts_rev += 1;
-                        self.note(
-                            NoticeTone::Error,
-                            format!("The shortcut was not saved: {}", error.message),
-                        );
-                    }
                     if let Some(failed) = asked {
-                        self.note(NoticeTone::Error, format!("{failed}: {}", error.message));
-                        self.options_rev += 1;
+                        self.say_failed(failed, &error.message);
                     }
-                    self.option_writes.remove(request);
-                    self.config_writes.remove(request);
-                    let form = self.key_writes.remove(request).map(|write| write.form);
-                    self.mode_write.take_if(|write| write == request);
+                    if let Some(wait) = waited.take() {
+                        self.refuse(*request, wait, error);
+                    }
                     let refused = self.resending.take_if(|it| it.request == *request);
                     if let Some(refused) = refused {
                         self.returned_prompt = Some(refused.prompt);
-                    }
-                    if self.options_request == Some(*request) {
-                        self.options_request = None;
-                        self.options_error = Some(error.message.clone());
-                    }
-                    if let Some(outcome) = self.writes.get_mut(&form.unwrap_or(*request)) {
-                        *outcome = Some(Err(error.message.clone()));
-                    }
-                    if let Some(read) = self.directories.get_mut(request) {
-                        *read = Some(Err(error.message.clone()));
-                    }
-                    if let Some(test) = self.tests.get_mut(request) {
-                        *test = Some(kage_client::wire::ConfigTestResult {
-                            ok: false,
-                            message: error.message.clone(),
-                            ..Default::default()
-                        });
-                    }
-                    if let Some(read) = self.folders.get_mut(request) {
-                        *read = Some(Err(error.message.clone()));
-                    }
-                    if let Some(read) = self.registry_reads.get_mut(request) {
-                        *read = Some(Err(error.message.clone()));
-                    }
-                    if let Some(install) = self.registry_installs.get_mut(request) {
-                        *install = Some(Err(error.clone()));
                     }
                     if self
                         .fs_reading
@@ -1652,30 +1620,27 @@ impl Store {
                     self.settle_restore(*redo, *asked, files, changed);
                 }
                 Change::Folders { request, result } => {
-                    self.folders.insert(*request, Some(Ok(result.clone())));
+                    self.folders.insert(*request, Ok(result.clone()));
                 }
                 Change::Themes { themes } => self.themes.clone_from(themes),
                 Change::ProviderDirectory { request, providers } => {
-                    self.directories
-                        .insert(*request, Some(Ok(providers.clone())));
+                    self.directories.insert(*request, Ok(providers.clone()));
                 }
                 Change::Plugins { .. } => self.ask_config(),
                 Change::Registry { request, result } => {
-                    self.registry_reads
-                        .insert(*request, Some(Ok(result.clone())));
+                    self.registry_reads.insert(*request, Ok(result.clone()));
                 }
                 Change::RegistryInstalled { request, result } => {
-                    self.registry_installs
-                        .insert(*request, Some(Ok(result.clone())));
+                    self.registry_installs.insert(*request, Ok(result.clone()));
                     self.ask_config();
                 }
                 Change::Tested { request, result } => {
-                    self.tests.insert(*request, Some(result.clone()));
+                    self.tests.insert(*request, result.clone());
                 }
-                Change::KeySaved { request, .. } => {
+                Change::KeySaved { .. } => {
                     let asked = self.request_config();
-                    if let Some(write) = self.key_writes.remove(request) {
-                        self.key_writes.insert(asked, write);
+                    if let Some(form @ Wait::Form { .. }) = waited.take() {
+                        self.wait(asked, form);
                     }
                 }
                 Change::Reloaded => {
@@ -1684,16 +1649,15 @@ impl Store {
                         self.ask_engine_options();
                     }
                 }
-                Change::Options { request, options } => {
-                    self.option_writes.remove(request);
+                Change::Options { options, .. } => {
                     self.engine_options = Some(options.clone());
-                    self.options_request = None;
                     self.options_error = None;
                 }
                 Change::Models { providers } => {
                     self.models = Some(providers.clone());
-                    let writes = &self.config_writes;
-                    self.mode_write.take_if(|write| !writes.contains(write));
+                    let waiting = &self.waiting;
+                    self.mode_write
+                        .take_if(|write| !waiting.contains_key(write));
                 }
                 Change::Session { id } => self.settle_fork(id),
                 Change::Fs {
@@ -1927,11 +1891,7 @@ impl Store {
             self.attachment = None;
             self.completion = Completion::default();
             self.asked.clear();
-            self.forget_writes();
-            self.key_writes.clear();
-            for outcome in self.writes.values_mut().filter(|it| it.is_none()) {
-                *outcome = Some(Err(LINK_LOST.to_owned()));
-            }
+            self.end_waits();
             self.closing.clear();
             self.deleting.clear();
         }
@@ -1945,6 +1905,7 @@ impl Store {
     /// the initialize, so an id the old link used is never handed out
     /// again.
     pub fn handshake(&mut self, replay_sessions: bool) {
+        self.end_waits();
         for lost in self
             .left
             .drain(..)
@@ -2609,8 +2570,8 @@ impl Store {
     /// Asks for the configuration snapshot, the models and the themes once
     /// per connection, after the handshake, so settings kept in
     /// kage.config.stav such as the System theme picks apply from the
-    /// start and the model picker knows every model. A recording is never
-    /// asked.
+    /// start and the model picker knows every model. Options that could not
+    /// be read before are asked for again. A recording is never asked.
     pub fn ask_at_boot(&mut self) {
         if self.replay || self.boot_asked || self.state().capabilities.is_none() {
             return;
@@ -2619,6 +2580,9 @@ impl Store {
         self.ask_config();
         self.ask_models();
         self.ask_themes();
+        if self.options_error.is_some() {
+            self.ask_engine_options();
+        }
     }
 
     /// Asks the engine for its configuration snapshot, read for the
@@ -2666,7 +2630,7 @@ impl Store {
             Some(id) => self.client.options_list_for(&id),
             None => self.client.options_list(),
         };
-        self.options_request = Some(request);
+        self.wait(request, Wait::EngineOptions);
     }
 
     /// Moves when kage refused to save an engine option.
@@ -2693,15 +2657,15 @@ impl Store {
     /// [`Store::engine_options`], a refusal toasts.
     pub fn set_engine_option(&mut self, name: &str, value: serde_json::Value) {
         let id = self.client.set_engine_option(name, value);
-        self.option_writes.insert(id);
-        self.expect(id, "The setting was not saved");
+        self.wait(id, Wait::EngineOption);
     }
 
     /// Whether the engine answered every [`Store::set_engine_option`], so
     /// [`Store::engine_options`] is not behind what the user picked.
     #[must_use]
     pub fn options_settled(&self) -> bool {
-        self.option_writes.is_empty()
+        let mut waiting = self.waiting.values();
+        !waiting.any(|wait| matches!(wait, Wait::EngineOption))
     }
 
     /// Replaces the user config entry at `path` with `value`, or removes
@@ -2709,7 +2673,7 @@ impl Store {
     /// [`Store::config`], and a refusal is a note for the user.
     pub fn config_set(&mut self, path: &[&str], value: Option<serde_json::Value>) {
         let request = self.client.config_set(self.active.as_deref(), path, value);
-        self.expect_write(request);
+        self.wait(request, Wait::Setting);
     }
 
     /// Puts `entries` on the user's own list at `path`, or takes them off
@@ -2719,28 +2683,23 @@ impl Store {
     pub fn config_list(&mut self, path: &[&str], entries: &[String], on: bool) {
         let active = self.active.as_deref();
         let request = self.client.config_list(active, path, entries, on);
-        self.expect_write(request);
+        self.wait(request, Wait::Setting);
     }
 
     /// Saves `mode` as the one new sessions start in.
     pub fn set_starting_mode(&mut self, mode: String) {
         let (path, mode) = (["permissions", "mode"], Some(mode.into()));
         let request = self.client.config_set(self.active.as_deref(), &path, mode);
-        self.expect_write(request);
         self.mode_write = Some(request);
-    }
-
-    /// Follows the config write `request`, whose refusal is a note.
-    fn expect_write(&mut self, request: u64) {
-        self.config_writes.insert(request);
-        self.expect(request, "The setting was not saved");
+        self.wait(request, Wait::Setting);
     }
 
     /// Whether the engine answered every change of the user config, so
     /// [`Store::config`] is not behind what the user picked.
     #[must_use]
     pub fn config_settled(&self) -> bool {
-        self.config_writes.is_empty()
+        let mut waiting = self.waiting.values();
+        !waiting.any(|wait| matches!(wait, Wait::Setting))
     }
 
     /// Whether what a new session starts with shows the last
@@ -2750,51 +2709,111 @@ impl Store {
         self.mode_write.is_none()
     }
 
-    /// Stops holding back what the engine says for answers that a lost link
-    /// cannot bring.
-    fn forget_writes(&mut self) {
-        self.option_writes.clear();
-        self.config_writes.clear();
+    /// Has the settings wait for the answer to `request`, which is returned.
+    /// Everything they wait for goes through here, so that an answer, a
+    /// refusal or a lost link ends it. Without a link `request` is not sent,
+    /// and fails at once.
+    fn wait(&mut self, request: u64, wait: Wait) -> u64 {
+        if self.connect.is_connected() {
+            self.waiting.insert(request, wait);
+        } else {
+            self.client.unsend(request);
+            self.refuse(request, wait, &self.no_link());
+        }
+        request
+    }
+
+    /// Why a request of the settings fails without a link.
+    fn no_link(&self) -> kage_client::RpcError {
+        let why = if self.had_link {
+            "The connection was lost"
+        } else {
+            "There is no connection yet"
+        };
+        kage_client::RpcError::new(-32000, why)
+    }
+
+    /// Ends everything the settings wait for, as the link that would have
+    /// brought the answers is gone.
+    fn end_waits(&mut self) {
+        for (request, wait) in std::mem::take(&mut self.waiting) {
+            self.refuse(request, wait, &self.no_link());
+        }
         self.mode_write = None;
+    }
+
+    /// Tells what waited for `request` that it failed with `error`.
+    fn refuse(&mut self, request: u64, wait: Wait, error: &kage_client::RpcError) {
+        let why = error.message.clone();
+        match wait {
+            Wait::Form { form, .. } => {
+                self.writes.insert(form, Err(why));
+            }
+            Wait::Setting => {
+                self.mode_write.take_if(|write| *write == request);
+                self.say_failed("The setting was not saved", &why);
+            }
+            Wait::EngineOption => self.say_failed("The setting was not saved", &why),
+            Wait::Shortcut => {
+                self.shortcuts_rev += 1;
+                self.say_failed("The shortcut was not saved", &why);
+            }
+            Wait::Noted(failed) => self.say_failed(failed, &why),
+            Wait::EngineOptions => self.options_error = Some(why),
+            Wait::Test => {
+                let failed = kage_client::wire::ConfigTestResult {
+                    message: why,
+                    ..Default::default()
+                };
+                self.tests.insert(request, failed);
+            }
+            Wait::Directory => {
+                self.directories.insert(request, Err(why));
+            }
+            Wait::Folders => {
+                self.folders.insert(request, Err(why));
+            }
+            Wait::Registry => {
+                self.registry_reads.insert(request, Err(why));
+            }
+            Wait::Install => {
+                self.registry_installs.insert(request, Err(error.clone()));
+            }
+        }
+    }
+
+    /// Notes that something the user asked for failed: `failed` starts the
+    /// sentence and `why` ends it.
+    fn say_failed(&mut self, failed: &str, why: &str) {
+        self.note(NoticeTone::Error, format!("{failed}: {why}"));
+        self.options_rev += 1;
     }
 
     /// Writes the user config like [`Store::config_set`], for a form that
     /// says itself what became of it: [`Store::write_outcome`] reports it
     /// under the returned id.
-    ///
-    /// # Errors
-    ///
-    /// Says that the connection was lost, and writes nothing, while there
-    /// is none.
-    pub fn config_submit(
+    pub fn config_submit(&mut self, path: &[&str], value: Option<serde_json::Value>) -> u64 {
+        self.write_form(path, value, None)
+    }
+
+    fn write_form(
         &mut self,
         path: &[&str],
         value: Option<serde_json::Value>,
-    ) -> Result<u64, String> {
-        if !self.connect.is_connected() {
-            return Err(LINK_LOST.to_owned());
-        }
-        let request = self.client.config_set(self.active.as_deref(), path, value);
-        self.writes.insert(request, None);
-        Ok(request)
+        key: Option<(String, Option<String>)>,
+    ) -> u64 {
+        let form = self.client.config_set(self.active.as_deref(), path, value);
+        self.wait(form, Wait::Form { form, key })
     }
 
-    /// Goes on with what the answer to `request` brought: the next step of
-    /// a [`Store::provider_submit`], or the end of a write.
-    fn write_landed(&mut self, request: u64) {
-        let Some(write) = self.key_writes.remove(&request) else {
-            if let Some(outcome) = self.writes.get_mut(&request) {
-                *outcome = Some(Ok(()));
-            }
-            return;
-        };
-        let KeyWrite { form, save } = write;
-        if let Some((provider, key)) = save {
+    /// Goes on with what `form` saves, now that a step of it landed: with
+    /// `key`, or else with the end.
+    fn go_on_saving(&mut self, form: u64, key: Option<(String, Option<String>)>) {
+        if let Some((provider, key)) = key {
             let request = self.client.auth_set(&provider, key);
-            self.key_writes
-                .insert(request, KeyWrite { form, save: None });
+            self.wait(request, Wait::Form { form, key: None });
         } else {
-            self.writes.insert(form, Some(Ok(())));
+            self.writes.insert(form, Ok(()));
         }
     }
 
@@ -2802,24 +2821,14 @@ impl Store {
     /// landed, and not before, it saves `key` as `provider`'s API key, or
     /// removes the saved one when `key` is `None`. The write has landed
     /// when [`Store::config`] shows both.
-    ///
-    /// # Errors
-    ///
-    /// The same as of [`Store::config_submit`].
     pub fn provider_submit(
         &mut self,
         path: &[&str],
         value: Option<serde_json::Value>,
         provider: &str,
         key: Option<String>,
-    ) -> Result<u64, String> {
-        let request = self.config_submit(path, value)?;
-        let write = KeyWrite {
-            form: request,
-            save: Some((provider.to_owned(), key)),
-        };
-        self.key_writes.insert(request, write);
-        Ok(request)
+    ) -> u64 {
+        self.write_form(path, value, Some((provider.to_owned(), key)))
     }
 
     /// The keys as the host last sent them, or the built-in ones.
@@ -2849,7 +2858,7 @@ impl Store {
             let path = ["keybindings", "bindings", &key.to_string()];
             let value = rhs.clone().map(serde_json::Value::from);
             let request = self.client.config_set(self.active.as_deref(), &path, value);
-            self.shortcut_writes.insert(request);
+            self.wait(request, Wait::Shortcut);
         }
     }
 
@@ -2857,15 +2866,14 @@ impl Store {
     /// once the engine answered: the engine's refusal on failure.
     #[must_use]
     pub fn write_outcome(&self, id: u64) -> Option<&Result<(), String>> {
-        self.writes.get(&id)?.as_ref()
+        self.writes.get(&id)
     }
 
     /// Asks the engine to list `provider`'s models; the answer lands
     /// under the returned id in [`Store::test_result`].
     pub fn config_test(&mut self, provider: kage_client::wire::ProviderProbe) -> u64 {
         let id = self.client.config_test(provider);
-        self.tests.insert(id, None);
-        id
+        self.wait(id, Wait::Test)
     }
 
     /// Asks the engine to connect to an MCP server or start an ACP
@@ -2873,8 +2881,7 @@ impl Store {
     /// [`Store::test_result`].
     pub fn config_probe(&mut self, request: &kage_client::wire::ConfigTestRequest) -> u64 {
         let id = self.client.test(request);
-        self.tests.insert(id, None);
-        id
+        self.wait(id, Wait::Test)
     }
 
     /// Asks the engine for a provider directory: models.dev without
@@ -2882,8 +2889,7 @@ impl Store {
     /// [`Store::directory`].
     pub fn ask_directory(&mut self, url: Option<&str>, api_key: Option<&str>) -> u64 {
         let id = self.client.providers_directory(url, api_key);
-        self.directories.insert(id, None);
-        id
+        self.wait(id, Wait::Directory)
     }
 
     /// Asks the engine for the folders inside `path`, the home folder
@@ -2891,26 +2897,25 @@ impl Store {
     /// [`Store::folders`].
     pub fn ask_folders(&mut self, path: Option<&str>) -> u64 {
         let id = self.client.folders(path);
-        self.folders.insert(id, None);
-        id
+        self.wait(id, Wait::Folders)
     }
 
     /// The answer to folder listing `id`, once it arrived.
     #[must_use]
     pub fn folders(&self, id: u64) -> Option<&FoldersRead> {
-        self.folders.get(&id)?.as_ref()
+        self.folders.get(&id)
     }
 
     /// The answer to directory read `id`, once it arrived.
     #[must_use]
     pub fn directory(&self, id: u64) -> Option<&DirectoryRead> {
-        self.directories.get(&id)?.as_ref()
+        self.directories.get(&id)
     }
 
     /// Removes the installed plugin `name`.
     pub fn remove_plugin(&mut self, name: &str) {
         let request = self.client.plugin_remove(name);
-        self.expect(request, "The plugin was not removed");
+        self.wait(request, Wait::Noted("The plugin was not removed"));
     }
 
     /// Asks the engine for the plugin registry's packages; `refresh`
@@ -2918,14 +2923,13 @@ impl Store {
     /// in [`Store::registry`].
     pub fn ask_registry(&mut self, refresh: bool) -> u64 {
         let id = self.client.registry_search("", refresh);
-        self.registry_reads.insert(id, None);
-        id
+        self.wait(id, Wait::Registry)
     }
 
     /// The answer to registry read `id`, once it arrived.
     #[must_use]
     pub fn registry(&self, id: u64) -> Option<&RegistryRead> {
-        self.registry_reads.get(&id)?.as_ref()
+        self.registry_reads.get(&id)
     }
 
     /// Installs package `name` from the plugin registry, its newest
@@ -2934,21 +2938,20 @@ impl Store {
     /// and the config snapshot refreshes.
     pub fn install_package(&mut self, name: &str, force: bool) -> u64 {
         let id = self.client.registry_install(name, None, force);
-        self.registry_installs.insert(id, None);
-        id
+        self.wait(id, Wait::Install)
     }
 
     /// The answer to registry install `id`, once it arrived.
     #[must_use]
     pub fn registry_install(&self, id: u64) -> Option<&RegistryInstall> {
-        self.registry_installs.get(&id)?.as_ref()
+        self.registry_installs.get(&id)
     }
 
     /// The answer to provider test `id`, once it arrived. An engine that
     /// refused the test answers a failed result carrying its reason.
     #[must_use]
     pub fn test_result(&self, id: u64) -> Option<&kage_client::wire::ConfigTestResult> {
-        self.tests.get(&id)?.as_ref()
+        self.tests.get(&id)
     }
 
     /// Saves `key` as `provider`'s API key in the engine's credential
@@ -2956,7 +2959,7 @@ impl Store {
     /// once the engine saved it.
     pub fn save_key(&mut self, provider: &str, key: Option<String>) {
         let request = self.client.auth_set(provider, key);
-        self.expect(request, "The key was not saved");
+        self.wait(request, Wait::Noted("The key was not saved"));
     }
 
     /// The last configuration snapshot the engine answered with.
@@ -5777,17 +5780,73 @@ mod tests {
     }
 
     #[test]
-    fn a_form_learns_that_the_connection_was_lost() {
+    fn what_the_settings_wait_for_ends_with_the_connection() {
+        let ask = |store: &mut Store| {
+            store.remove_plugin("web");
+            store.ask_engine_options();
+            let probe = kage_client::wire::ProviderProbe::default();
+            [
+                store.config_submit(&["mcp", "servers", "web"], None),
+                store.config_test(probe),
+                store.ask_directory(None, None),
+                store.ask_folders(None),
+                store.ask_registry(false),
+                store.install_package("web", false),
+            ]
+        };
+        let failures = |store: &mut Store, ids: [u64; 6]| {
+            let [form, test, directory, folders, registry, install] = ids;
+            let mut said = vec![
+                store.write_outcome(form).cloned().map(Result::unwrap_err),
+                store.test_result(test).map(|test| test.message.clone()),
+                store.directory(directory).cloned().map(Result::unwrap_err),
+                store.folders(folders).cloned().map(Result::unwrap_err),
+                store.registry(registry).cloned().map(Result::unwrap_err),
+                store.registry_install(install).map(|read| {
+                    let why = read.as_ref().unwrap_err();
+                    why.message.clone()
+                }),
+                store.options_error().map(str::to_owned),
+            ];
+            said.extend(store.take_notes().into_iter().map(|note| Some(note.text)));
+            said
+        };
+        let mut lost = vec![Some("The connection was lost".to_owned()); 7];
+        lost.push(Some(
+            "The plugin was not removed: The connection was lost".to_owned(),
+        ));
+
         let mut store = welcome_store();
-        let path = ["mcp", "servers", "web"];
-        let write = store.config_submit(&path, None).expect("there is a link");
-        assert_eq!(store.write_outcome(write), None);
-        store.set_connect(State::Closed);
-        let lost = Err("The connection was lost".to_owned());
-        assert_eq!(store.write_outcome(write), Some(&lost));
+        let asked = ask(&mut store);
+        assert_eq!(failures(&mut store, asked), vec![None; 7]);
         let _ = store.take_outgoing();
-        assert!(store.config_submit(&path, None).is_err());
+        store.set_connect(State::Closed);
+        assert_eq!(failures(&mut store, asked), lost);
+
+        let asked = ask(&mut store);
+        assert_eq!(failures(&mut store, asked), lost, "no link, no wait");
         assert!(store.take_outgoing().is_empty(), "nothing is sent later");
+
+        store.set_connect(State::Connected);
+        run_commands(&mut store);
+        let started = request_of(&store.take_outgoing(), "initialize");
+        store.absorb(init_answer_on(started, Some("0.1.0"), true, true));
+        let _ = store.take_outgoing();
+        store.ask_at_boot();
+        let options = request_of(&store.take_outgoing(), "_kage/options/list");
+        store.absorb(Frame::Success {
+            id: RequestId::Number(options),
+            result: serde_json::json!({"options": []}),
+        });
+        assert_eq!(store.options_error(), None, "asked for again by itself");
+        let again = store.ask_folders(None);
+        let _ = store.take_outgoing();
+        assert!(store.folders(again).is_none());
+        store.absorb(Frame::Success {
+            id: RequestId::Number(again),
+            result: serde_json::json!({"path": "/w", "folders": []}),
+        });
+        assert!(store.folders(again).is_some_and(Result::is_ok));
     }
 
     #[test]
@@ -5822,7 +5881,6 @@ mod tests {
             [format!("The setting was not saved: {broken}")]
         );
         let write = store.config_submit(&["mcp", "servers", "web"], None);
-        let write = write.expect("there is a link");
         assert!(refuse(&mut store, "_kage/config/set").is_empty());
         assert_eq!(
             store.write_outcome(write),

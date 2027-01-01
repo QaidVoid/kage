@@ -1031,7 +1031,6 @@ fn a_config_write_answers_with_the_snapshot_or_fails() {
     assert_eq!(
         changes,
         vec![Change::KeySaved {
-            request: id,
             provider: "lab".into()
         }]
     );

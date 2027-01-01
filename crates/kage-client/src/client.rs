@@ -355,6 +355,18 @@ impl Client {
         std::mem::take(&mut self.outgoing)
     }
 
+    /// Takes back `request`, unless [`Client::take_outgoing`] handed it out.
+    /// It is never sent and never answered.
+    pub fn unsend(&mut self, request: u64) {
+        let taken = RequestId::Number(request);
+        let before = self.outgoing.len();
+        self.outgoing
+            .retain(|frame| !matches!(frame, Frame::Request { id, .. } if *id == taken));
+        if self.outgoing.len() < before {
+            self.pending.remove(&taken);
+        }
+    }
+
     /// Stores the composer draft of `session_id`. See
     /// [`State::set_draft`].
     pub fn set_draft(&mut self, session_id: &str, draft: Draft) -> bool {
@@ -3629,10 +3641,7 @@ fn settings_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 }],
             }
         }
-        Pending::AuthSet { provider } => vec![Change::KeySaved {
-            request: id,
-            provider,
-        }],
+        Pending::AuthSet { provider } => vec![Change::KeySaved { provider }],
         Pending::Directory => match answer::<kage_acp_wire::DirectoryResult>(
             id,
             result,

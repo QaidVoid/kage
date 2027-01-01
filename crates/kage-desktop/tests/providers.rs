@@ -1123,6 +1123,25 @@ fn the_switch_of_a_plugin_goes_back_when_the_change_is_refused() {
 }
 
 #[test]
+fn the_registry_can_be_read_again_after_the_connection_was_lost() {
+    let (mut app, state) = mount_at(5);
+    sync(&mut app, &state);
+    let refresh = find(&app, "Refresh").expect("the button");
+    press_at(&mut app, refresh);
+    let _ = state.store.borrow_mut().take_outgoing();
+    state.store.borrow_mut().set_connect(State::Closed);
+    sync(&mut app, &state);
+    let lost = "The registry cannot be read: The connection was lost";
+    assert!(find(&app, lost).is_some());
+
+    state.store.borrow_mut().set_connect(State::Connected);
+    click(&mut app, &state, "Refresh");
+    sync(&mut app, &state);
+    assert!(find(&app, lost).is_none());
+    assert!(find(&app, "faraway").is_some());
+}
+
+#[test]
 fn a_failed_install_offers_to_replace_only_what_is_in_the_way() {
     let (mut app, state) = mount_at(5);
     sync(&mut app, &state);

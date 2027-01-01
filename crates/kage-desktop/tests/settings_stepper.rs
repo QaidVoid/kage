@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use kage_client::{Frame, RequestId};
 use kage_desktop::store::Store;
+use kage_desktop::transport::State;
 use kage_desktop::ui::bridge::AppState;
 use kage_desktop::ui::overlays::Splash;
 use kage_desktop::ui::settings::{STEP_HOLD_DELAY, STEP_REPEAT_PERIOD};
@@ -55,7 +56,9 @@ fn fraction_option(value: f64) -> serde_json::Value {
 
 fn settings_shell() -> (App, Rc<AppState>) {
     TextSystem::bundled_only().install();
-    let state = Rc::new(AppState::new(Store::new("/workspace/default", false)));
+    let mut store = Store::new("/workspace/default", false);
+    store.set_connect(State::Connected);
+    let state = Rc::new(AppState::new(store));
     state.refresh();
     state.refresh_settings();
     state.splash.set(Splash::Gone);

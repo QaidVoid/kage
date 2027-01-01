@@ -154,6 +154,10 @@ fn metadata_chips_count_lines_and_duration() {
         [Meta::Chip("Lines 1 to 2 of a file of 64.0 MB".to_owned())]
     );
 
+    let mut refused = call("read", None, vec![text_chunk("permission denied")], None);
+    refused.status = ToolCallStatus::Failed;
+    assert_eq!(meta_chips(&refused, None), [], "the error is no file");
+
     let mut running = call("shell", None, Vec::new(), None);
     running.took_ms = Some(14_000);
     assert_eq!(meta_chips(&running, None), [Meta::Faint("14s".to_owned())]);

@@ -107,7 +107,8 @@ pub fn shell_run(call: &ToolCallItem) -> ShellRun {
     }
 }
 
-/// The detail box of one call, under its head.
+/// The detail box of one call, under its head. What a failed call says is
+/// shown as plain text, since it is no file and no page.
 pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement {
     let path = input_str(call, "path");
     let output = call.text();
@@ -156,6 +157,8 @@ pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement
     } else if let Some(results) = search_results(call) {
         detail_box(None, search_body(&results))
     } else {
+        let reads = call.title == "read" && call.status != ToolCallStatus::Failed;
+        let jumps = jumps.filter(|_| call.status != ToolCallStatus::Failed);
         let head = match call.title.as_str() {
             "read" => Some(detail_head(
                 "file",
@@ -178,12 +181,12 @@ pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement
             )),
             _ => None,
         };
-        let language = if call.title == "read" {
+        let language = if reads {
             super::detail::language_for(&path)
         } else {
             String::new()
         };
-        detail_box(head, code_body(&output, &language, call.title != "read"))
+        detail_box(head, code_body(&output, &language, !reads))
     };
     under_head(detail)
 }

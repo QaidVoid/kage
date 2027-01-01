@@ -1592,7 +1592,7 @@ pub fn meta_chips(call: &ToolCallItem, took: Option<Duration>) -> Vec<Meta> {
                 .count();
             chips.push(Meta::Chip(format!("{done}/{}", todos.len())));
         }
-    } else if call.title == "read" {
+    } else if call.title == "read" && call.status != ToolCallStatus::Failed {
         let lines = || {
             let lines = call_line_count(call)?;
             Some(format!("{lines} line{}", if lines == 1 { "" } else { "s" }))

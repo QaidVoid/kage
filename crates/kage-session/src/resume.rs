@@ -92,6 +92,7 @@ impl ReplayResult {
             .iter()
             .chain(&self.history)
             .map(AsRef::as_ref)
+            .filter(|message| records_agents(message))
     }
 }
 
@@ -241,7 +242,7 @@ impl ReplayUsage {
 /// Sessions recorded before tool results were capped can hold results
 /// of many megabytes. Replay applies the same cap as a live run, so an
 /// oversized result is bounded however the session was written.
-fn capped(mut message: Arc<Message>) -> Arc<Message> {
+pub(crate) fn capped(mut message: Arc<Message>) -> Arc<Message> {
     let over = |block: &Content| {
         matches!(block, Content::ToolResultBlock { output, .. }
             if output.len() > kage_core::MAX_TOOL_RESULT_BYTES)
@@ -299,11 +300,6 @@ fn record_message(
 /// and return an error instead.
 pub fn replay(path: &Path) -> Result<ReplayResult, SessionError> {
     replay_tree(path, SessionTree::read(path)?)
-}
-
-pub(crate) fn replay_file(path: &Path, file: std::fs::File) -> Result<ReplayResult, SessionError> {
-    let reader = crate::reader::SessionReader::from_file(path.to_path_buf(), file)?;
-    replay_tree(path, SessionTree::read_reader(path, reader)?)
 }
 
 /// [`replay`] of a tree already read from `path`, taking its entries
@@ -1085,7 +1081,7 @@ mod tests {
 
         for result in [
             replay(&path),
-            replay_file(&path, std::fs::File::open(&path).unwrap()),
+            crate::Outline::read(&path).map(|outline| outline.replay),
         ] {
             assert!(matches!(result, Err(SessionError::Io { path: p, source })
                 if p == path && source.kind() == std::io::ErrorKind::Unsupported
@@ -1582,7 +1578,7 @@ mod tests {
             [Role::Assistant, Role::ToolResult],
             "the agent's call and result outlive the compaction"
         );
-        assert_eq!(result.agent_messages().count(), 4);
+        assert_eq!(result.agent_messages().count(), 2);
     }
 
     #[test]

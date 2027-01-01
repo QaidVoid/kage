@@ -17,7 +17,7 @@ impl CliAcpAgent {
     /// What the recorded session `client_id` names spent and did.
     pub(super) fn usage(&self, client_id: &str) -> Result<SessionUsageResponse, RpcError> {
         let path = self.recorded_path(client_id)?;
-        let replay = super::sessions::replay_native(&path)?;
+        let replay = kage_session::replay(&path).map_err(|e| RpcError::internal(e.to_string()))?;
         Ok(report(&replay, &self.host.providers().registry))
     }
 }

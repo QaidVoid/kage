@@ -150,7 +150,26 @@ impl SessionWriter {
     pub fn open_native_replay(
         path: impl Into<PathBuf>,
     ) -> Result<Option<(Self, crate::resume::ReplayResult)>, SessionError> {
-        let path = path.into();
+        Self::open_native_with(path.into(), |path, file| {
+            let mut reader = crate::reader::SessionReader::from_file(path.to_path_buf(), file)?;
+            let tree = crate::tree::SessionTree::read_reader(path, &mut reader)?;
+            crate::resume::replay_tree(path, tree)
+        })
+    }
+
+    /// [`Self::open_native_replay`] that leaves the timeline in the file.
+    pub fn open_native_outline(
+        path: impl Into<PathBuf>,
+    ) -> Result<Option<(Self, crate::Outline)>, SessionError> {
+        Self::open_native_with(path.into(), crate::Outline::of_file)
+    }
+
+    /// Opens the native session at `path` for appends, with what `read`
+    /// makes of it under the same lock.
+    fn open_native_with<T>(
+        path: PathBuf,
+        read: impl FnOnce(&Path, File) -> Result<T, SessionError>,
+    ) -> Result<Option<(Self, T)>, SessionError> {
         let (mut file, lock) = open_locked(&path, true, Use::Write)?;
         let header = check_version(&file, &path)?;
         if header.backend.is_some() {
@@ -160,7 +179,7 @@ impl SessionWriter {
             path: path.clone(),
             source,
         })?;
-        let replay = crate::resume::replay_file(
+        let replay = read(
             &path,
             file.try_clone().map_err(|source| SessionError::Io {
                 path: path.clone(),
@@ -657,62 +676,66 @@ fn check_version(file: &File, path: &Path) -> Result<Header, SessionError> {
     }
 }
 
+/// Bytes read at a time while looking back for the start of the last line.
+const TAIL_BYTES: u64 = 64 * 1024;
+
+/// The last line of `file`, with its newline when it has one, and where it
+/// starts. It is read back from the end, so the length of the session does
+/// not matter. The search stops once the line is longer than any entry.
+fn last_line(file: &mut File) -> std::io::Result<(u64, Vec<u8>)> {
+    let mut start = file.metadata()?.len();
+    let mut line = Vec::new();
+    while start > 0 && u64::try_from(line.len()).unwrap_or(u64::MAX) <= crate::MAX_ENTRY_BYTES {
+        let take = TAIL_BYTES.min(start);
+        start -= take;
+        let mut chunk = Vec::new();
+        file.seek(SeekFrom::Start(start))?;
+        (&mut *file).take(take).read_to_end(&mut chunk)?;
+        let before_end = chunk.len() - usize::from(line.is_empty());
+        let newline = chunk[..before_end].iter().rposition(|&byte| byte == b'\n');
+        if let Some(at) = newline {
+            chunk.drain(..=at);
+            start += u64::try_from(at + 1).unwrap_or(u64::MAX);
+        }
+        chunk.append(&mut line);
+        line = chunk;
+        if newline.is_some() {
+            break;
+        }
+    }
+    Ok((start, line))
+}
+
 /// Terminate a valid final line or remove an incomplete trailing fragment.
 fn repair_torn_tail(file: &mut File, path: &Path) -> Result<(), SessionError> {
     let io = |err: std::io::Error| SessionError::Io {
         path: path.to_path_buf(),
         source: err,
     };
-    file.rewind().map_err(io)?;
-    let len = file.metadata().map_err(io)?;
-    if len.len() == 0 {
+    let (offset, line) = last_line(file).map_err(io)?;
+    let size = u64::try_from(line.len()).unwrap_or(u64::MAX);
+    if size > crate::MAX_ENTRY_BYTES {
+        return Err(SessionError::EntryTooLarge {
+            path: path.to_path_buf(),
+            offset,
+            size,
+            limit: crate::MAX_ENTRY_BYTES,
+        });
+    }
+    if line.is_empty() || line.ends_with(b"\n") {
         return Ok(());
     }
-    let mut last_newline: Option<u64> = None;
-    let mut offset = 0u64;
-    let mut line = 0usize;
-    let mut reader = std::io::BufReader::new(&mut *file);
-    let mut chunk = Vec::new();
-    loop {
-        chunk.clear();
-        let start = offset;
-        let n = {
-            let mut limited = (&mut reader).take(crate::MAX_ENTRY_BYTES.saturating_add(1));
-            limited.read_until(b'\n', &mut chunk).map_err(io)?
-        };
-        if n == 0 {
-            break;
-        }
-        if u64::try_from(chunk.len()).unwrap_or(u64::MAX) > crate::MAX_ENTRY_BYTES {
-            return Err(SessionError::EntryTooLarge {
-                path: path.to_path_buf(),
-                offset: start,
-                size: u64::try_from(chunk.len()).unwrap_or(u64::MAX),
-                limit: crate::MAX_ENTRY_BYTES,
-            });
-        }
-        offset += u64::try_from(n).unwrap_or(u64::MAX);
-        line += 1;
-        if chunk.last() == Some(&b'\n') {
-            last_newline = Some(offset - 1);
-        } else {
-            break;
-        }
-    }
-    let ends_with_newline = last_newline.is_some_and(|pos| pos + 1 == offset);
-    if ends_with_newline {
-        return Ok(());
-    }
-    match classify_line(&chunk, false) {
+    match classify_line(&line, false) {
         Line::Entry(_) | Line::Blank => {
+            file.seek(SeekFrom::End(0)).map_err(io)?;
             file.write_all(b"\n").map_err(io)?;
             return file.sync_all().map_err(io);
         }
         Line::Torn => {}
         Line::Decode(source) => {
-            return Err(SessionError::Decode {
+            return Err(SessionError::DecodeAt {
                 path: path.to_path_buf(),
-                line,
+                offset,
                 source,
             });
         }
@@ -723,12 +746,12 @@ fn repair_torn_tail(file: &mut File, path: &Path) -> Result<(), SessionError> {
             )));
         }
     }
-    let Some(last_newline) = last_newline else {
+    if offset == 0 {
         return Err(SessionError::TornHeader {
             path: path.to_path_buf(),
         });
-    };
-    file.set_len(last_newline + 1).map_err(io)?;
+    }
+    file.set_len(offset).map_err(io)?;
     file.sync_all().map_err(io)
 }
 
@@ -2065,10 +2088,7 @@ mod tests {
             let bytes = format!("{header}\n{tail}");
             std::fs::write(&path, &bytes).unwrap();
             let err = SessionWriter::open(&path).unwrap_err();
-            assert!(
-                matches!(err, SessionError::Decode { line: 2, .. }),
-                "{err:?}"
-            );
+            assert!(matches!(err, SessionError::DecodeAt { .. }), "{err:?}");
             assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
         }
     }

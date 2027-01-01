@@ -78,13 +78,13 @@ impl SessionTree {
     /// version, a decode failure, duplicate entry IDs, or a `Branch`
     /// marker naming an entry the file does not hold at or before the marker.
     pub fn read(path: &Path) -> Result<Self, SessionError> {
-        Self::read_reader(path, SessionReader::iter(path)?)
+        Self::read_reader(path, &mut SessionReader::iter(path)?)
     }
 
     /// Build a tree from an already opened session reader.
     pub(crate) fn read_reader(
         path: &Path,
-        mut reader: SessionReader,
+        reader: &mut SessionReader,
     ) -> Result<Self, SessionError> {
         let Some(first) = reader.next() else {
             if reader.torn_trailing() {

@@ -22,6 +22,7 @@ pub mod fork;
 pub mod layout;
 pub mod list;
 pub mod migrate;
+pub mod outline;
 pub mod package;
 pub mod reader;
 pub mod resume;
@@ -50,7 +51,8 @@ pub use entry::{
 pub use error::SessionError;
 pub use fork::{Snapshot, fork, fork_as, resolve_entry_prefix, snapshot};
 pub use list::{SessionCache, SessionSummary, is_agent_session, list};
-pub use reader::{HistoryPage, SessionReader};
+pub use outline::{Outline, RecordedTimeline, agent_messages};
+pub use reader::SessionReader;
 pub use resume::{
     ModelAccounting, ReplayAccounting, ReplayResult, ReplayTimes, ReplayUsage, find_by_prefix,
     find_last, replay, replay_tree,

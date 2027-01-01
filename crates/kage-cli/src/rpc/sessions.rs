@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -30,7 +31,8 @@ use kage_core::{
 use kage_jsonrpc::RpcError;
 use kage_loop::TokenBudget;
 use kage_session::{
-    EntryId, ReplayResult, SessionEntry, SessionError, SessionReader, SessionWriter,
+    EntryId, Outline, RecordedTimeline, ReplayResult, SessionEntry, SessionError, SessionReader,
+    SessionWriter,
 };
 
 use super::Host;
@@ -111,13 +113,7 @@ impl super::CliAcpAgent {
         self.check_recording(id, settings.no_record)?;
         if lock(&self.ids).by_engine.contains_key(&id) {
             if replay_file && let Some(ctx) = ctx {
-                let replay = replay_native(&path)?;
-                for update in
-                    windowed_updates(&replay.timeline, self.history_window.load(Ordering::SeqCst))
-                {
-                    let _ = ctx.update(update);
-                }
-                self.announce_restored(&path, id, &replay, ctx);
+                let replay = self.show_recorded(&path, ctx)?;
                 if let Some(title) = replay.title {
                     let _ = ctx.update(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
                         title: Some(title),
@@ -144,8 +140,8 @@ impl super::CliAcpAgent {
             }
             opened => opened?,
         };
-        let (writer, replay) = if let Some((writer, replay)) = opened {
-            ((!settings.no_record).then_some(writer), replay)
+        let (writer, outline) = if let Some((writer, outline)) = opened {
+            ((!settings.no_record).then_some(writer), outline)
         } else {
             self.check_recording(id, settings.no_record)?;
             let settings = self
@@ -154,19 +150,21 @@ impl super::CliAcpAgent {
                 .ok_or_else(|| RpcError::internal("the session closed while it was opening"))?;
             return self.attach_live(id, client_id, &path, &settings, replay_file, ctx);
         };
+        let Outline { replay, timeline } = outline;
         let providers = self.host.providers();
         let initial_usage = crate::engine::usage_from_replay(&replay, &providers.registry);
         let replay_has_title = replay.title.is_some();
         if replay_file && let Some(ctx) = ctx {
+            let window = self.history_window.load(Ordering::SeqCst);
             // Nothing runs this session, so a call the file never closed
             // ended with the engine that made it.
-            for update in
-                windowed_updates(&replay.timeline, self.history_window.load(Ordering::SeqCst))
-                    .into_iter()
-                    .chain(interrupted_calls(&replay.history))
+            for update in recorded_updates(&timeline, window)?
+                .into_iter()
+                .chain(interrupted_calls(&replay.history))
             {
                 let _ = ctx.update(update);
             }
+            self.keep_timeline(timeline);
             self.announce_restored(&path, id, &replay, ctx);
             for update in orphaned_agents(&path, id, &replay.history, &providers.registry) {
                 let _ = ctx.update(SessionUpdate::SubagentUpdate(update));
@@ -244,10 +242,10 @@ impl super::CliAcpAgent {
     fn open_hosted(
         path: &Path,
         live: impl Fn() -> bool,
-    ) -> Result<Option<(SessionWriter, ReplayResult)>, RpcError> {
+    ) -> Result<Option<(SessionWriter, Outline)>, RpcError> {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            match SessionWriter::open_native_replay(path) {
+            match SessionWriter::open_native_outline(path) {
                 Ok(Some(opened)) => return Ok(Some(opened)),
                 Ok(None) => return Err(external_backend_error()),
                 Err(SessionError::Locked { .. }) if live() => return Ok(None),
@@ -271,13 +269,7 @@ impl super::CliAcpAgent {
         replay_file: bool,
     ) -> Result<Vec<SessionConfigOption>, RpcError> {
         if replay_file && let Some(ctx) = ctx {
-            let replay = replay_native(path)?;
-            for update in
-                windowed_updates(&replay.timeline, self.history_window.load(Ordering::SeqCst))
-            {
-                let _ = ctx.update(update);
-            }
-            self.announce_restored(path, replay.header.session, &replay, ctx);
+            let replay = self.show_recorded(path, ctx)?;
             if let Some(title) = replay.title {
                 let _ = ctx.update(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
                     title: Some(title),
@@ -307,12 +299,13 @@ impl super::CliAcpAgent {
         replay_file: bool,
     ) -> Result<Vec<SessionConfigOption>, RpcError> {
         let bytes = std::fs::metadata(path).map_or(0, |meta| meta.len());
-        let replay = replay_native(path)?;
+        let Outline { replay, timeline } = outline_native(path)?;
         let providers = self.host.providers();
         let usage = held_usage(&replay, &providers.registry);
         let settings = super::options::Settings::recorded(&replay, &providers);
         let limit = self.history_window.load(Ordering::SeqCst);
-        let start = replay.timeline.len() - window(&replay.timeline, limit).0.len();
+        let records = timeline.items().len();
+        let start = records - window(timeline.items(), limit).0.len();
         let notice = SessionUpdate::Notice(NoticeUpdate {
             tone: NoticeTone::Warn,
             text: "Another kage process is recording this session, so it is read-only here."
@@ -322,7 +315,7 @@ impl super::CliAcpAgent {
         });
         if let Some(ctx) = ctx {
             if replay_file {
-                for update in windowed_updates(&replay.timeline, limit) {
+                for update in recorded_updates(&timeline, limit)? {
                     let _ = ctx.update(update);
                 }
                 self.announce_restored(path, replay.header.session, &replay, ctx);
@@ -343,14 +336,10 @@ impl super::CliAcpAgent {
         }
         let shown = Followed {
             bytes,
-            records: replay.timeline.len(),
+            records,
             start,
-            sent: replay_updates(
-                &replay.timeline[start..],
-                run_opener(&replay.timeline, start),
-            )
-            .len(),
-            last: replay.timeline.last().cloned(),
+            sent: updates_between(&timeline, start..records)?.len(),
+            last: timeline.items().last().cloned(),
             title: replay.title,
             settings: settings.clone(),
         };
@@ -369,6 +358,36 @@ impl super::CliAcpAgent {
         Ok(config_options(&self.host.models(), &settings))
     }
 
+    /// Shows `ctx` the recorded session at `path`, its latest items and
+    /// the agents it started, and returns the rest of what it holds.
+    fn show_recorded(&self, path: &Path, ctx: &PromptContext) -> Result<ReplayResult, RpcError> {
+        let Outline { replay, timeline } = outline_native(path)?;
+        for update in recorded_updates(&timeline, self.history_window.load(Ordering::SeqCst))? {
+            let _ = ctx.update(update);
+        }
+        self.keep_timeline(timeline);
+        self.announce_restored(path, replay.header.session, &replay, ctx);
+        Ok(replay)
+    }
+
+    /// Keeps the timeline a client was just shown, which is most likely the
+    /// one whose older pages it asks for next.
+    pub(super) fn keep_timeline(&self, timeline: RecordedTimeline) -> Arc<RecordedTimeline> {
+        let timeline = Arc::new(timeline);
+        *lock(&self.paged) = Some(Arc::clone(&timeline));
+        timeline
+    }
+
+    /// The timeline of the session at `path` as its file is now, read again
+    /// only when the file changed since the last page.
+    fn paged_timeline(&self, path: &Path) -> Result<Arc<RecordedTimeline>, RpcError> {
+        let paged = lock(&self.paged).clone();
+        match paged {
+            Some(timeline) if timeline.is_current(path) => Ok(timeline),
+            _ => Ok(self.keep_timeline(outline_native(path)?.timeline)),
+        }
+    }
+
     /// Announces the finished agents the recorded session `root`
     /// started, at every depth: `root`'s own through `ctx`, deeper ones
     /// on the session of the agent that started them. Agents the live
@@ -381,8 +400,7 @@ impl super::CliAcpAgent {
         replay: &ReplayResult,
         ctx: &PromptContext,
     ) {
-        let live = lock(&self.host.live);
-        for (parent, update) in restored_subagents(path, root, replay, &live) {
+        for (parent, update) in restored_subagents(path, root, replay, &self.host.live) {
             let update = SessionUpdate::SubagentUpdate(update);
             if parent == root {
                 let _ = ctx.update(update);
@@ -458,8 +476,8 @@ impl super::CliAcpAgent {
         req: &SessionHistoryRequest,
     ) -> Result<SessionHistoryResponse, RpcError> {
         let path = self.recorded_path(&req.session_id)?;
-        let replay = replay_native(&path)?;
-        let timeline = &replay.timeline;
+        let recorded = self.paged_timeline(&path)?;
+        let timeline = recorded.items();
         let end = match req.cursor {
             Some(cursor) => usize::try_from(cursor)
                 .unwrap_or(usize::MAX)
@@ -479,9 +497,8 @@ impl super::CliAcpAgent {
         while start > 0 && !opens_window(timeline, start) {
             start -= 1;
         }
-        let opener = run_opener(timeline, start);
         Ok(SessionHistoryResponse {
-            updates: replay_updates(&timeline[start..end], opener)
+            updates: updates_between(&recorded, start..end)?
                 .into_iter()
                 .map(Into::into)
                 .collect(),
@@ -497,12 +514,15 @@ fn external_backend_error() -> RpcError {
     )
 }
 
-pub(super) fn replay_native(path: &Path) -> Result<ReplayResult, RpcError> {
-    let replay = kage_session::replay(path).map_err(|e| RpcError::internal(e.to_string()))?;
-    if replay.header.backend.is_some() {
-        return Err(external_backend_error());
-    }
-    Ok(replay)
+/// The recorded session at `path` with its timeline left in the file.
+pub(super) fn outline_native(path: &Path) -> Result<Outline, RpcError> {
+    require_native_backend(path)?;
+    Outline::read(path).map_err(session_error)
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "it is used in map_err")]
+fn session_error(error: SessionError) -> RpcError {
+    RpcError::internal(error.to_string())
 }
 
 fn require_native_backend(path: &Path) -> Result<(), RpcError> {
@@ -586,12 +606,14 @@ fn prompt_text(message: &Message) -> Option<&str> {
 /// away or not, then each agent's own from that agent's file in `dir`,
 /// parents first. Each comes with the session whose call started it.
 /// The records come from the `<agent>` and `<swarm>` results the
-/// engine wrote, so they survive a restart.
+/// engine wrote, so they survive a restart. Agents `live` tracks are left
+/// out. Its lock is taken once the files are read, because a session can
+/// have hundreds of agents and every other session waits for that lock.
 pub(super) fn restored_subagents(
     root_path: &Path,
     root: SessionId,
     replay: &ReplayResult,
-    live: &Live,
+    live: &Mutex<Live>,
 ) -> Vec<(SessionId, SubagentUpdate)> {
     let mut tree = AgentTree::default();
     tree.restore(root, replay.agent_messages());
@@ -606,17 +628,18 @@ pub(super) fn restored_subagents(
         if !seen.insert(session) {
             continue;
         }
-        let Ok(replay) = kage_session::replay(&kage_session::layout::agent_in(&chain, session))
-        else {
+        let file = kage_session::layout::agent_in(&chain, session);
+        let Ok(messages) = kage_session::agent_messages(&file) else {
             continue;
         };
-        tree.restore(session, replay.agent_messages());
+        tree.restore(session, &messages);
         pending.extend(
             tree.under(session)
                 .into_iter()
                 .map(|(_, node)| node.session),
         );
     }
+    let live = lock(live);
     tree.under(root)
         .into_iter()
         .filter(|(_, node)| !live.tracks(node.session))
@@ -754,8 +777,42 @@ fn run_opener(timeline: &[TimelineItem], end: usize) -> Option<&Message> {
 /// again.
 pub(super) fn windowed_updates(timeline: &[TimelineItem], limit: u32) -> Vec<SessionUpdate> {
     let (tail, left_out) = window(timeline, limit);
-    let start = timeline.len() - tail.len();
-    let opener = run_opener(timeline, start);
+    let shown = timeline.len() - tail.len()..timeline.len();
+    let updates = replay_updates(tail, run_opener(timeline, shown.start));
+    framed(updates, &shown, left_out, limit)
+}
+
+/// [`windowed_updates`] of a timeline that is still in its file, of which
+/// only the window is read.
+pub(super) fn recorded_updates(
+    timeline: &RecordedTimeline,
+    limit: u32,
+) -> Result<Vec<SessionUpdate>, RpcError> {
+    let items = timeline.items();
+    let (tail, left_out) = window(items, limit);
+    let shown = items.len() - tail.len()..items.len();
+    let updates = updates_between(timeline, shown.clone())?;
+    Ok(framed(updates, &shown, left_out, limit))
+}
+
+/// The updates replaying the items of `range`, read from their file.
+fn updates_between(
+    timeline: &RecordedTimeline,
+    range: Range<usize>,
+) -> Result<Vec<SessionUpdate>, RpcError> {
+    let opener = run_opener(timeline.items(), range.start);
+    let items = timeline.load(range).map_err(session_error)?;
+    Ok(replay_updates(&items, opener))
+}
+
+/// `window`, the updates of the items `shown`, between what
+/// [`windowed_updates`] sends before and after them.
+fn framed(
+    window: Vec<SessionUpdate>,
+    shown: &Range<usize>,
+    left_out: Option<usize>,
+    limit: u32,
+) -> Vec<SessionUpdate> {
     let mut updates = Vec::new();
     if let Some(prompts) = left_out {
         let text = match prompts {
@@ -770,11 +827,11 @@ pub(super) fn windowed_updates(timeline: &[TimelineItem], limit: u32) -> Vec<Ses
             kind: Some(HISTORY_NOTICE_KIND.to_owned()),
         }));
     }
-    updates.extend(replay_updates(tail, opener));
+    updates.extend(window);
     if limit > 0 {
         updates.push(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
-            history_cursor: Some(u64::try_from(start).unwrap_or(u64::MAX)),
-            history_end: Some(u64::try_from(timeline.len()).unwrap_or(u64::MAX)),
+            history_cursor: Some(u64::try_from(shown.start).unwrap_or(u64::MAX)),
+            history_end: Some(u64::try_from(shown.end).unwrap_or(u64::MAX)),
             ..SessionInfoUpdate::default()
         }));
     }
@@ -948,20 +1005,22 @@ impl Followed {
         if bytes == self.bytes {
             return Some(Vec::new());
         }
-        let Ok(replay) = kage_session::replay(path) else {
+        let Ok(Outline { replay, timeline }) = Outline::read(path) else {
             return Some(Vec::new());
         };
-        let timeline = &replay.timeline;
-        let kept = self.records.checked_sub(1).and_then(|at| timeline.get(at));
+        let items = timeline.items();
+        let kept = self.records.checked_sub(1).and_then(|at| items.get(at));
         if kept != self.last.as_ref() {
             return None;
         }
-        let mut updates = replay_updates(&timeline[self.start..], run_opener(timeline, self.start));
+        let Ok(mut updates) = updates_between(&timeline, self.start..items.len()) else {
+            return Some(Vec::new());
+        };
         let mut fresh = updates.split_off(self.sent.min(updates.len()));
         self.sent += fresh.len();
         self.bytes = bytes;
-        self.records = timeline.len();
-        self.last = timeline.last().cloned();
+        self.records = items.len();
+        self.last = items.last().cloned();
         let providers = host.providers();
         let registry = &providers.registry;
         let settings = super::options::Settings::recorded(&replay, &providers);
@@ -1113,7 +1172,7 @@ struct AgentFileStats {
 /// with `registry` where no cost was recorded. An unreadable file holds
 /// nothing.
 fn agent_file_stats(path: &Path, registry: &kage_provider::ProviderRegistry) -> AgentFileStats {
-    let Ok(replay) = kage_session::replay(path) else {
+    let Ok(Outline { replay, .. }) = Outline::read(path) else {
         return AgentFileStats::default();
     };
     let calls = replay
@@ -1541,10 +1600,10 @@ mod tests {
         };
         write_header(&header);
         assert!(super::require_native_backend(&path).is_ok());
-        let (writer, replay) = super::super::CliAcpAgent::open_hosted(&path, || false)
+        let (writer, outline) = super::super::CliAcpAgent::open_hosted(&path, || false)
             .unwrap()
             .unwrap();
-        assert_eq!(replay.header.session, header.session);
+        assert_eq!(outline.replay.header.session, header.session);
         drop(writer);
         header.backend = Some(SessionBackend::ExternalAcp(ExternalAcpSession {
             agent_name: "private-agent".into(),
@@ -1554,7 +1613,7 @@ mod tests {
         write_header(&header);
         let external_bytes = std::fs::read(&path).unwrap();
         assert!(super::super::CliAcpAgent::open_hosted(&path, || false).is_err());
-        assert!(super::replay_native(&path).is_err());
+        assert!(super::outline_native(&path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), external_bytes);
         let error = super::require_native_backend(&path)
             .unwrap_err()

@@ -632,6 +632,9 @@ struct CliAcpAgent {
     /// The most transcript items the client shows, `0` for all of them:
     /// see [`sessions::window`].
     history_window: Arc<AtomicU32>,
+    /// The timeline the client last saw a page of, so scrolling back does
+    /// not read the whole session again for every page.
+    paged: Mutex<Option<Arc<kage_session::RecordedTimeline>>>,
     /// The environment the client sent, which sessions it opens from now
     /// on start their processes with. The host's own until it sends one.
     env: Mutex<Environment>,
@@ -721,6 +724,7 @@ impl CliAcpAgent {
             kage_client,
             attempt_output,
             history_window,
+            paged: Mutex::new(None),
             env: Mutex::new(Environment::inherit()),
             takes_env: AtomicBool::new(false),
             ui_watch: Mutex::new(UiWatch {

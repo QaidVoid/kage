@@ -1064,16 +1064,15 @@ impl CliAcpAgent {
         replay_file: bool,
         ctx: Option<&PromptContext>,
     ) -> Result<(), RpcError> {
-        let replay = kage_session::replay(path).map_err(|e| RpcError::internal(e.to_string()))?;
+        let kage_session::Outline { replay, timeline } = super::sessions::outline_native(path)?;
         let file_ids: HashSet<MessageId> = replay.history.iter().map(|m| m.id).collect();
         let snap = lock(&self.host.live).snapshot(id);
         if replay_file && let Some(ctx) = ctx {
-            for update in super::sessions::windowed_updates(
-                &replay.timeline,
-                self.history_window.load(Ordering::SeqCst),
-            ) {
+            let window = self.history_window.load(Ordering::SeqCst);
+            for update in super::sessions::recorded_updates(&timeline, window)? {
                 let _ = ctx.update(update);
             }
+            self.keep_timeline(timeline);
             self.announce_restored(path, id, &replay, ctx);
         }
         self.announce_run(id, ctx);

@@ -931,13 +931,11 @@ impl Bridge {
         let _ = std::thread::Builder::new()
             .name("kage-rpc-agents".to_owned())
             .spawn(move || {
-                let Ok(replay) = kage_session::replay(&path) else {
+                let Ok(outline) = kage_session::Outline::read(&path) else {
                     return;
                 };
-                let restored = {
-                    let live = lock(&live);
-                    super::sessions::restored_subagents(&path, session, &replay, &live)
-                };
+                let restored =
+                    super::sessions::restored_subagents(&path, session, &outline.replay, &live);
                 for (parent, update) in restored {
                     let to = if parent == session {
                         client_id.clone()

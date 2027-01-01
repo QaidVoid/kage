@@ -58,7 +58,7 @@ thread_local! {
             "disabled_tools": ["post"],
             "startup_timeout_secs": 60,
             "a_later_setting": {"kept": true}
-        }}},
+        }, "resting": {"command": "npx", "disabled": true}}},
         "permissions": {
             "tools": {"grep": {"default": "ask", "allow": [], "deny": ["*secret*"]}},
             "commands": {"echo": "deny"}
@@ -812,4 +812,11 @@ fn a_provider_form_says_what_it_cannot_save_until_it_is_corrected() {
         find(&app, "Write each header as Name: value, not as X-Team.").is_some(),
         "the line is not dropped"
     );
+}
+
+#[test]
+fn a_disabled_mcp_server_is_shown_as_disabled() {
+    let (app, _state) = mount_at(3);
+    assert!(find(&app, "resting").is_some());
+    assert!(find(&app, "Disabled").is_some());
 }

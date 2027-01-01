@@ -4071,29 +4071,27 @@ fn mcp(
     content.into_any()
 }
 
-/// The tone a server's status reads as, and its lamp dot's color: disabled
-/// or unknown faint, connected ok, starting and needs-auth warn, failed
-/// danger.
-fn mcp_status_tone(disabled: bool, status: &str) -> (Tone, ColorToken) {
-    if disabled {
-        return (Tone::faint(), KAGE_FAINT);
+/// What the badge of a server says, how it reads, and the color of its dot.
+/// A server that is turned off says so, whatever a session that opened
+/// before reports.
+fn mcp_status(server: &McpRow) -> (&'static str, Tone, ColorToken) {
+    use kage_client::wire::McpServerStatus;
+    if server.disabled {
+        return ("Disabled", Tone::faint(), KAGE_FAINT);
     }
-    match status {
-        "connected" => (Tone::ok(), KAGE_OK),
-        "starting" | "needs auth" => (Tone::warn(), KAGE_WARN),
-        "failed" => (Tone::danger(), KAGE_DANGER),
-        _ => (Tone::faint(), KAGE_FAINT),
+    match &server.status {
+        Some(McpServerStatus::Connected) => ("Connected", Tone::ok(), KAGE_OK),
+        Some(McpServerStatus::Starting) => ("Starting", Tone::warn(), KAGE_WARN),
+        Some(McpServerStatus::NeedsAuth) => ("Needs Login", Tone::warn(), KAGE_WARN),
+        Some(McpServerStatus::Failed { .. }) => ("Failed", Tone::danger(), KAGE_DANGER),
+        Some(McpServerStatus::Unknown) | None => ("No Status Yet", Tone::faint(), KAGE_FAINT),
     }
 }
 
 /// One server row: its status dot, its mono name with transport and status
 /// badges, and the command or URL it starts with. A press opens its form.
 fn server_row(handle: &McpPanel, server: McpRow) -> Element<Panel> {
-    let status = server
-        .status
-        .clone()
-        .unwrap_or_else(|| "status unknown".to_owned());
-    let (tone, dot) = mcp_status_tone(server.disabled, &status);
+    let (status, tone, dot) = mcp_status(&server);
     let open = handle.clone();
     let name = server.name.clone();
     let row_name = name.clone();
@@ -4118,6 +4116,7 @@ fn server_row(handle: &McpPanel, server: McpRow) -> Element<Panel> {
         .border_color(KAGE_SUBTLE)
         .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
         .activate_on_keys()
+        .role(Role::Button)
         .accessible_label(name.clone())
         .cursor(Cursor::Pointer)
         .on_press(move || open.open(&name))
@@ -4139,7 +4138,7 @@ fn server_row(handle: &McpPanel, server: McpRow) -> Element<Panel> {
                                 .max_lines(Some(1)),
                         )
                         .child(small_badge(server.transport, Tone::plain()))
-                        .child(small_badge(status, tone)),
+                        .child(small_badge(status.to_owned(), tone)),
                 )
                 .child(
                     label(server.target)

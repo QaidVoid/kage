@@ -122,7 +122,7 @@ pub struct McpRow {
     /// Whether the config disables the server.
     pub disabled: bool,
     /// The live status the session reported, when it reported one.
-    pub status: Option<String>,
+    pub status: Option<kage_client::wire::McpServerStatus>,
 }
 
 /// One engine option listed on the Agent and Sessions settings page.
@@ -673,9 +673,7 @@ impl AppState {
                                         .get("disabled")
                                         .and_then(serde_json::Value::as_bool)
                                         .unwrap_or(false),
-                                    status: live
-                                        .and_then(|live| live.get(name))
-                                        .map(mcp_status_label),
+                                    status: live.and_then(|live| live.get(name)).cloned(),
                                 })
                             })
                             .collect()
@@ -904,19 +902,6 @@ fn string_list(value: Option<&serde_json::Value>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// The word shown for one live MCP server status.
-fn mcp_status_label(status: &kage_client::wire::McpServerStatus) -> String {
-    use kage_client::wire::McpServerStatus;
-    match status {
-        McpServerStatus::Connected => "connected",
-        McpServerStatus::Starting => "starting",
-        McpServerStatus::Failed { .. } => "failed",
-        McpServerStatus::NeedsAuth => "needs auth",
-        McpServerStatus::Unknown => "status unknown",
-    }
-    .to_owned()
 }
 
 /// Shows the package dialog that is open in `store` as `shown`, and appends

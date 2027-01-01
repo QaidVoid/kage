@@ -134,8 +134,6 @@ struct ShellTool {
     description: Option<Text>
     ## Milliseconds a call may take unless it says otherwise.
     timeout_ms: Positive
-    ## Bytes kept of each of stdout and stderr.
-    max_output_bytes: Positive
 }
 
 ## How shell commands are run.
@@ -595,12 +593,7 @@ struct Components {
     }
     ## Runs a command.
     tool_shell: Shell as "tool:shell" = Shell {
-        tool = ShellTool {
-            enabled = true
-            description = none
-            timeout_ms = 120000
-            max_output_bytes = 100000
-        }
+        tool = ShellTool { enabled = true, description = none, timeout_ms = 120000 }
         process = ShellProcess {
             program = none
             scrub_env = ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"]

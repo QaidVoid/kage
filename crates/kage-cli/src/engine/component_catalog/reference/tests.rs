@@ -54,7 +54,6 @@ tools.grep.max_line_chars = 14
 tools.find.max_entries = 15
 tools.ls.max_entries = 16
 tools.shell.timeout_ms = 17
-tools.shell.max_output_bytes = 18
 tools.web_fetch.max_bytes = 19
 tools.web_fetch.max_bytes_limit = 20
 tools.web_fetch.timeout_ms = 21

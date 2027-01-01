@@ -207,7 +207,9 @@ pub fn char_start(text: &str, mut at: usize) -> usize {
 }
 
 /// The line that stands where `lines` lines of `bytes` bytes were left out.
-fn note(lines: usize, bytes: usize, saved: Option<&Path>) -> String {
+/// It gives the size alone when `lines` is 0.
+#[must_use]
+pub fn note(lines: usize, bytes: usize, saved: Option<&Path>) -> String {
     let size = human_bytes(bytes);
     let amount = match lines {
         0 => size,

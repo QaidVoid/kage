@@ -960,21 +960,35 @@ fn run_shell_capture_reports_failure_and_signal() {
     assert_eq!(code, None);
 }
 
+/// The user reads the end of a command first, and the model reads the same
+/// text, with the rest in the folder of the session.
 #[test]
 #[cfg(unix)]
-fn run_shell_capture_truncates_large_output() {
-    let dir = std::env::temp_dir();
-    let (_, out) = capture("yes | head -c 100000", &dir);
-    assert!(
-        out.chars().count() <= 8 * 1024 + 64,
-        "truncated, len {}",
-        out.chars().count()
-    );
-    assert!(
-        out.contains("output truncated"),
-        "{:?}",
-        &out[..out.len().min(200)]
-    );
+fn a_long_user_command_keeps_its_end_and_is_saved_whole() {
+    let h = harness(MockProvider::replaying(text_turn("ok")));
+    let dir = tempfile::tempdir().unwrap();
+    let (recorder, path) = recorder_in(dir.path(), SessionId::new());
+    let id = SessionId::new();
+    h.open(id, Some(recorder));
+    h.engine.send(Command::to(
+        id,
+        CommandKind::Shell {
+            command: "seq 1 9000".into(),
+        },
+    ));
+    let events = wait_for(&h.events, |e| {
+        matches!(e.event, Event::Host(HostEvent::ShellFinished { .. }))
+    });
+    let Event::Host(HostEvent::ShellFinished { output, .. }) = &events.last().unwrap().event else {
+        unreachable!()
+    };
+    assert!(kage_core::OutputLimits::default().fit(output));
+    assert!(output.starts_with("1\n2\n"), "{output}");
+    assert!(output.ends_with("\n8999\n9000\n"), "{output}");
+    let saved = kage_session::layout::output_dir(&path).join("shell.txt");
+    assert!(output.contains(saved.to_str().unwrap()), "{output}");
+    let whole = std::fs::read_to_string(saved).unwrap();
+    assert!(whole.lines().eq((1..=9_000).map(|n| n.to_string())));
 }
 
 #[test]

@@ -234,8 +234,6 @@ tool_config! {
         /// Timeout of a command whose call sets no `timeout_ms`, in
         /// milliseconds. Default 120000.
         timeout_ms: u64 = 120_000,
-        /// Bytes kept of each of stdout and stderr. Default 100000.
-        max_output_bytes: usize = 100_000,
     }
 }
 
@@ -404,11 +402,6 @@ impl ToolsConfig {
             ("find", "max_entries", self.find.max_entries as u64),
             ("ls", "max_entries", self.ls.max_entries as u64),
             ("shell", "timeout_ms", self.shell.timeout_ms),
-            (
-                "shell",
-                "max_output_bytes",
-                self.shell.max_output_bytes as u64,
-            ),
             ("web_fetch", "max_bytes", self.web_fetch.max_bytes),
             (
                 "web_fetch",
@@ -513,7 +506,6 @@ mod tests {
         assert_eq!(t.web_search.count, 5);
         assert_eq!(t.web_search.max_count, 20);
         assert_eq!(t.shell.timeout_ms, 300_000);
-        assert_eq!(t.shell.max_output_bytes, 100_000);
         assert_eq!(t.read.max_bytes, 500);
         assert!(!t.other.contains_key("rename"));
         assert!(!t.other.contains_key("shell"));
@@ -564,6 +556,9 @@ mod tests {
     fn rejects_unusable_values() {
         for (toml, needle) in [
             ("tools.read.max_bytes = 0\n", "tools.read max_bytes"),
+            ("tools.max_output_bytes = 0\n", "from 4000 to 2000000"),
+            ("tools.max_output_bytes = 2000001\n", "from 4000 to 2000000"),
+            ("tools.max_output_lines = 19\n", "must be at least 20"),
             (
                 "tools.shell.description = \"  \"\n",
                 "tools.shell description",
@@ -592,11 +587,13 @@ mod tests {
         figment::Jail::expect_with(|jail| {
             jail.set_env("KAGE_TOOLS__SHELL__TIMEOUT_MS", "5000");
             jail.set_env("KAGE_TOOLS__WEB_FETCH__ENABLED", "false");
+            jail.set_env("KAGE_TOOLS__MAX_OUTPUT_LINES", "300");
             let cfg: Config = Figment::new()
                 .merge(Serialized::defaults(Config::default()))
                 .merge(Env::prefixed("KAGE_").split("__"))
                 .extract()?;
             assert_eq!(cfg.tools.shell.timeout_ms, 5000);
+            assert_eq!(cfg.tools.output.lines, 300);
             assert!(cfg.tools.disabled().contains("web_fetch"));
             Ok(())
         });

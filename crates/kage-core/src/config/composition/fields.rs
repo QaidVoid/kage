@@ -347,7 +347,7 @@ fn tool(key: &str, value: &Value) -> bool {
                 ("read" | "edit" | "web_fetch", "max_bytes")
                 | ("grep", "max_matches" | "max_line_chars")
                 | ("find" | "ls", "max_entries")
-                | ("shell", "timeout_ms" | "max_output_bytes")
+                | ("shell", "timeout_ms")
                 | ("web_fetch", "max_bytes_limit" | "timeout_ms" | "max_redirects")
                 | ("web_search", "timeout_ms" | "count" | "max_count") => integer(value),
                 _ => false,

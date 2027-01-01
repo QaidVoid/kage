@@ -373,7 +373,6 @@ a Brave search is clamped to 20 whatever the config says.
 | `tools.find` | `max_entries` | 5000 | paths listed before the output is cut |
 | `tools.ls` | `max_entries` | 5000 | entries listed before the output is cut |
 | `tools.shell` | `timeout_ms` | 120000 | timeout when the call sets no `timeout_ms` |
-| | `max_output_bytes` | 100000 | bytes kept of each of stdout and stderr |
 | `tools.web_fetch` | `max_bytes` | 2000000 | body bytes when the call sets no `max_bytes` |
 | | `max_bytes_limit` | 5000000 | the most a call may ask for |
 | | `timeout_ms` | 30000 | whole-request timeout |
@@ -381,33 +380,6 @@ a Brave search is clamped to 20 whatever the config says.
 | `tools.web_search` | `count` | 8 | results when the call sets no `count` |
 | | `max_count` | 20 | the most results a call may ask for |
 | | `timeout_ms` | 20000 | whole-request timeout |
-
-### how much of a result the model reads
-
-Every request sends the whole conversation again, so a long result costs
-its size on each step that follows. Two settings limit what one call of
-any tool puts into the conversation, those of plugins, MCP servers and
-agents included:
-
-```stav
-tools.max_output_bytes = 50000       # from 4000 to 2000000
-tools.max_output_lines = 2000        # at least 20
-```
-
-A result that is over either of them keeps its start and its end, with
-one line between them that says how much was left out. Most tools keep
-the first two thirds and the last third. A shell command keeps the first
-quarter and the last three quarters, because errors come last.
-
-Nothing is lost in a recorded session. kage first writes the whole
-result to a file in the folder of the session,
-`<session-id>/output/<call-id>.txt`, which only you can read, and the
-line names that file. The model can then `read` the part it needs or
-`grep` in it. An agent in its own worktree can read the outputs of its
-own session too. kage keeps the newest 50 files of each session and
-deletes all of them with the session. Without a recording, as in
-`kage -p --no-session`, the rest of the result is gone and the line says
-so.
 
 The shell program and the environment scrub stay in `shell`.
 Every value in a typed table can also come from the environment, such
@@ -435,6 +407,37 @@ kage refuses to start on a value no tool could use: an empty
 `todo_list`, `agent` or `swarm` takes those features away from the
 model, so do that on purpose. `kage mcp serve --tools` refuses a tool
 you disabled, under its real name or a `tools.rename` one.
+
+### how much of a result the model reads
+
+Every request sends the whole conversation again, so a long result costs
+its size on each step that follows. Two settings limit what one call of
+any tool puts into the conversation, those of plugins, MCP servers and
+agents included:
+
+```stav
+tools.max_output_bytes = 50000       # from 4000 to 2000000
+tools.max_output_lines = 2000        # at least 20
+```
+
+A result that is over either of them keeps its start and its end, with
+one line between them that says how much was left out. Most tools keep
+the first two thirds and the last third. A shell command keeps the first
+quarter and the last three quarters, because errors come last. The
+output of a command you run with `!` is cut the same way.
+
+Nothing is lost in a recorded session. kage first writes the whole
+result to a file in the folder of the session,
+`<session-id>/output/<call-id>.txt`, which only you can read, and the
+line names that file. The model can then `read` the part it needs or
+`grep` in it. An agent in its own worktree can read the outputs of its
+own session too. kage keeps the newest 50 files of each session and
+deletes all of them with the session. Of a command that prints more than
+10 MB to stdout or to stderr, the file has the first and the last 5 MB of
+it.
+
+Without a recording, as in `kage -p --no-session`, the rest of the result
+is gone, and the line says so.
 
 ## layering
 

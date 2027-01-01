@@ -1,8 +1,9 @@
-//! `shell` tool: run a shell command with a timeout and truncated output.
+//! `shell` tool: run a shell command with a timeout.
 //!
 //! Commands run unsandboxed today; an OS-level isolation backend (for
 //! example bubblewrap) can land later without changing the call shape.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::path::Path;
@@ -12,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kage_core::{Keep, Risk, ToolOutput, ToolUpdate, reaper, sync::lock};
+use kage_core::image::human_bytes;
+use kage_core::{Keep, Risk, ToolOutput, ToolUpdate, reaper, sync::lock, tool_output};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -24,8 +26,9 @@ pub const DEFAULT_SHELL: &str = "bash";
 /// The shell the tool runs commands with when none is configured.
 #[cfg(not(unix))]
 pub const DEFAULT_SHELL: &str = "pwsh";
-/// The bytes [`run`] keeps of each stream.
-pub(crate) const MAX_STREAM_BYTES: usize = 100_000;
+/// The most bytes of a stream [`run`] keeps from its start, and again from
+/// its end.
+const KEPT_AT_EACH_END: usize = 5_000_000;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const TAIL_BYTES: usize = 4_096;
@@ -60,6 +63,44 @@ impl Tail {
     }
 }
 
+/// What a command wrote to one stream. Past [`KEPT_AT_EACH_END`] at the start
+/// it keeps only the most recent part, so its size is bounded however much
+/// the command prints.
+#[derive(Default)]
+struct Stream {
+    start: Vec<u8>,
+    end: VecDeque<u8>,
+    missing: usize,
+}
+
+impl Stream {
+    fn push(&mut self, chunk: &[u8]) {
+        let room = KEPT_AT_EACH_END - self.start.len();
+        let (start, end) = chunk.split_at(room.min(chunk.len()));
+        self.start.extend_from_slice(start);
+        self.end.extend(end);
+        let excess = self.end.len().saturating_sub(KEPT_AT_EACH_END);
+        self.end.drain(..excess);
+        self.missing += excess;
+    }
+
+    /// The stream as text, and whether a part of it is missing. A line stands
+    /// where that part was, and another at the end, which stays in view when
+    /// the middle of a long result is cut again.
+    fn into_text(mut self) -> (String, bool) {
+        if self.missing == 0 {
+            self.start.extend(self.end);
+            return (String::from_utf8_lossy(&self.start).into_owned(), false);
+        }
+        let start = String::from_utf8_lossy(&self.start);
+        let end = String::from_utf8_lossy(self.end.make_contiguous());
+        let note = tool_output::note(0, self.missing, None);
+        let size = human_bytes(self.missing);
+        let last = format!("[{size} in the middle of this output were too much to keep.]");
+        (format!("{start}\n{note}\n{end}\n{last}\n"), true)
+    }
+}
+
 /// Input shape for the `shell` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ShellInput {
@@ -82,8 +123,6 @@ pub struct ShellTool {
     env_scrub: Arc<[String]>,
     /// Timeout of a command whose call sets none.
     timeout_ms: u64,
-    /// Bytes kept of each of stdout and stderr.
-    max_output_bytes: usize,
 }
 
 impl Default for ShellTool {
@@ -96,13 +135,13 @@ impl Default for ShellTool {
 /// model writes commands in that shell's syntax. Models default to
 /// bash constructs no matter what the tool says, so shells that are
 /// not bash get an explicit contrast note with the common translations.
-fn describe_shell(shell: &str, timeout_ms: u64, max_output_bytes: usize) -> String {
+fn describe_shell(shell: &str, timeout_ms: u64) -> String {
     let flags = shell_args(shell).join(" ");
     let mut out = format!(
         "Run a shell command via `{shell} {flags}`. Returns combined stdout/stderr and the \
-         exit code. Default timeout is {}; output is truncated at {}.",
+         exit code. Default timeout is {}. Long output is cut in the middle, and the line \
+         at the cut says where all of it is, so there is no need for `head` or `tail`.",
         super::human_ms(timeout_ms),
-        super::human_bytes(max_output_bytes as u64)
     );
     out.push_str(
         " The command body runs unsandboxed: path confinement applies only to the working \
@@ -144,10 +183,9 @@ impl ShellTool {
     pub fn new(cfg: &kage_core::config::ShellToolConfig) -> Self {
         Self {
             shell: DEFAULT_SHELL.to_owned(),
-            description: describe_shell(DEFAULT_SHELL, cfg.timeout_ms, cfg.max_output_bytes),
+            description: describe_shell(DEFAULT_SHELL, cfg.timeout_ms),
             env_scrub: Arc::from([]),
             timeout_ms: cfg.timeout_ms,
-            max_output_bytes: cfg.max_output_bytes,
         }
     }
 
@@ -169,7 +207,7 @@ impl ShellTool {
     pub fn with_shell(mut self, shell: Option<&str>) -> Self {
         if let Some(shell) = shell {
             shell.clone_into(&mut self.shell);
-            self.description = describe_shell(&self.shell, self.timeout_ms, self.max_output_bytes);
+            self.description = describe_shell(&self.shell, self.timeout_ms);
         }
         self
     }
@@ -230,23 +268,22 @@ impl Tool for ShellTool {
             timeout,
             &self.env_scrub,
             &self.shell,
-            self.max_output_bytes,
             cx,
         )
     }
 }
 
-/// What a finished command left: both streams, each capped at 100KB, and
-/// how it exited.
+/// What a finished command left: both streams as text, and how it exited.
 #[derive(Debug)]
 pub struct CommandOutput {
-    /// Captured stdout.
-    pub stdout: Vec<u8>,
-    /// Whether stdout went past the cap.
+    /// What it wrote to stdout. Of more than 10 MB it holds the first and the
+    /// last 5 MB, with a line between them that says how much is missing.
+    pub stdout: String,
+    /// Whether a part of stdout is missing.
     pub stdout_truncated: bool,
-    /// Captured stderr.
-    pub stderr: Vec<u8>,
-    /// Whether stderr went past the cap.
+    /// What it wrote to stderr, as for stdout.
+    pub stderr: String,
+    /// Whether a part of stderr is missing.
     pub stderr_truncated: bool,
     /// Exit code, or `None` when a signal ended the command.
     pub exit_code: Option<i32>,
@@ -270,31 +307,6 @@ pub fn run(
     timeout: Duration,
     env_scrub: &[String],
     shell: &str,
-    cx: &ToolContext<'_>,
-) -> Result<CommandOutput, ToolError> {
-    run_capped(
-        command,
-        cwd,
-        timeout,
-        env_scrub,
-        shell,
-        MAX_STREAM_BYTES,
-        cx,
-    )
-}
-
-/// [`run`] keeping at most `max_bytes` of each stream.
-///
-/// # Errors
-///
-/// As [`run`].
-pub(crate) fn run_capped(
-    command: &str,
-    cwd: &Path,
-    timeout: Duration,
-    env_scrub: &[String],
-    shell: &str,
-    max_bytes: usize,
     cx: &ToolContext<'_>,
 ) -> Result<CommandOutput, ToolError> {
     if !cwd.exists() {
@@ -335,11 +347,11 @@ pub(crate) fn run_capped(
     let stderr_finished = Arc::clone(&finished);
     let stdout_handle = thread::spawn(move || {
         let mut reader = PipeReader::new(stdout, stdout_stop, stdout_finished);
-        read_capped(&mut reader, &stdout_tail, max_bytes)
+        collect(&mut reader, &stdout_tail)
     });
     let stderr_handle = thread::spawn(move || {
         let mut reader = PipeReader::new(stderr, stderr_stop, stderr_finished);
-        read_capped(&mut reader, &stderr_tail, max_bytes)
+        collect(&mut reader, &stderr_tail)
     });
 
     let watch = cx.cancel_flag().watch();
@@ -371,8 +383,8 @@ pub(crate) fn run_capped(
     finished.store(true, Ordering::SeqCst);
     match end {
         End::Exited(status) => {
-            let (stdout, stdout_truncated) = join_stream(stdout_handle, "stdout")?;
-            let (stderr, stderr_truncated) = join_stream(stderr_handle, "stderr")?;
+            let (stdout, stdout_truncated) = join_stream(stdout_handle, "stdout")?.into_text();
+            let (stderr, stderr_truncated) = join_stream(stderr_handle, "stderr")?.into_text();
             Ok(CommandOutput {
                 stdout,
                 stdout_truncated,
@@ -406,9 +418,9 @@ enum End {
 }
 
 fn join_stream(
-    handle: thread::JoinHandle<io::Result<(Vec<u8>, bool)>>,
+    handle: thread::JoinHandle<io::Result<Stream>>,
     stream: &str,
-) -> Result<(Vec<u8>, bool), ToolError> {
+) -> Result<Stream, ToolError> {
     match handle.join() {
         Ok(Ok(output)) => Ok(output),
         Ok(Err(err)) => Err(ToolError::Other(format!("read {stream}: {err}"))),
@@ -422,7 +434,6 @@ fn run_command(
     timeout: Duration,
     env_scrub: &[String],
     shell: &str,
-    max_bytes: usize,
     cx: &ToolContext<'_>,
 ) -> Result<ToolOutput, ToolError> {
     let CommandOutput {
@@ -431,28 +442,19 @@ fn run_command(
         stderr,
         stderr_truncated,
         exit_code,
-    } = run_capped(command, cwd, timeout, env_scrub, shell, max_bytes, cx)?;
-    let cap = super::human_bytes(max_bytes as u64);
-    let stdout_text = String::from_utf8_lossy(&stdout).into_owned();
-    let stderr_text = String::from_utf8_lossy(&stderr).into_owned();
+    } = run(command, cwd, timeout, env_scrub, shell, cx)?;
 
     let mut text = String::new();
-    if !stdout_text.is_empty() {
+    if !stdout.is_empty() {
         text.push_str("stdout:\n");
-        text.push_str(&stdout_text);
-        if stdout_truncated {
-            let _ = write!(text, "\n[... stdout truncated at {cap} ...]");
-        }
-        if !stderr_text.is_empty() {
+        text.push_str(&stdout);
+        if !stderr.is_empty() {
             text.push('\n');
         }
     }
-    if !stderr_text.is_empty() {
+    if !stderr.is_empty() {
         text.push_str("stderr:\n");
-        text.push_str(&stderr_text);
-        if stderr_truncated {
-            let _ = write!(text, "\n[... stderr truncated at {cap} ...]");
-        }
+        text.push_str(&stderr);
     }
     if text.is_empty() {
         text.push_str("(no output)");
@@ -566,32 +568,21 @@ fn attach_job(child: &std::process::Child) -> Result<win32job::Job, win32job::Jo
 
 const DRAIN_GRACE: Duration = Duration::from_millis(100);
 
-/// Read `reader` to EOF, keeping at most `max_bytes` and feeding every
-/// chunk to `tail`. Reading continues past the cap so the command never
-/// blocks on a full pipe.
-fn read_capped<R: Read>(
-    reader: &mut R,
-    tail: &Mutex<Tail>,
-    max_bytes: usize,
-) -> io::Result<(Vec<u8>, bool)> {
-    let mut buf = Vec::with_capacity(4_096);
+/// Read `reader` to EOF and feed every chunk to `tail`. Reading never stops
+/// before that, so the command never blocks on a full pipe.
+fn collect<R: Read>(reader: &mut R, tail: &Mutex<Tail>) -> io::Result<Stream> {
+    let mut stream = Stream::default();
     let mut chunk = [0u8; 8_192];
-    let mut truncated = false;
     loop {
         let n = match reader.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => return Ok(stream),
             Ok(n) => n,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(err),
         };
         lock(tail).push(&chunk[..n]);
-        let room = max_bytes - buf.len();
-        if n > room {
-            truncated = true;
-        }
-        buf.extend_from_slice(&chunk[..n.min(room)]);
+        stream.push(&chunk[..n]);
     }
-    Ok((buf, truncated))
 }
 
 #[cfg(unix)]
@@ -832,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn read_capped_propagates_a_pipe_error() {
+    fn a_pipe_error_is_reported() {
         struct Failing;
         impl Read for Failing {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
@@ -840,12 +831,12 @@ mod tests {
             }
         }
         let tail = Mutex::new(Tail::default());
-        let err = read_capped(&mut Failing, &tail, 16).unwrap_err();
+        let err = collect(&mut Failing, &tail).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
-    fn read_capped_retries_an_interrupted_read() {
+    fn an_interrupted_read_is_tried_again() {
         struct InterruptedOnce(u8);
         impl Read for InterruptedOnce {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -861,9 +852,23 @@ mod tests {
             }
         }
         let tail = Mutex::new(Tail::default());
-        let (data, truncated) = read_capped(&mut InterruptedOnce(0), &tail, 16).unwrap();
-        assert_eq!(data, b"abc");
-        assert!(!truncated);
+        let stream = collect(&mut InterruptedOnce(0), &tail).unwrap();
+        assert_eq!(stream.into_text(), ("abc".to_owned(), false));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_flood_keeps_its_first_and_last_lines_and_says_how_much_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = "echo first; yes | head -c 12000000; echo last";
+        let out = run(dir.path(), serde_json::json!({"command": command})).unwrap();
+        assert!(out.text.starts_with("stdout:\nfirst\ny\n"));
+        assert!(out.text.contains("\n[... 1.9 MB left out here. "));
+        assert!(out.text.ends_with(
+            "\ny\nlast\n\n[1.9 MB in the middle of this output were too much to keep.]\n\nexit: 0"
+        ));
+        assert!(out.text.len() < 10_001_000, "{}", out.text.len());
+        assert_eq!(out.structured.unwrap()["stdout_truncated"], true);
     }
 
     #[test]
@@ -1212,7 +1217,7 @@ mod tests {
         );
         assert_eq!(
             ShellTool::default().description(),
-            describe_shell(DEFAULT_SHELL, 120_000, MAX_STREAM_BYTES)
+            describe_shell(DEFAULT_SHELL, 120_000)
         );
     }
 

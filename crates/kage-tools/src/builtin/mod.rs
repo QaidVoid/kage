@@ -314,7 +314,7 @@ mod tests {
         assert!(
             spec(&r, "shell")
                 .description
-                .contains("Default timeout is 120 seconds; output is truncated at 100KB.")
+                .contains("Default timeout is 120 seconds.")
         );
     }
 

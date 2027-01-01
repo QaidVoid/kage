@@ -129,7 +129,6 @@ struct ShellTool {
     enabled: Option<Bool>
     description: Option<Str>
     timeout_ms: Option<Int>
-    max_output_bytes: Option<Int>
 }
 struct Fetch {
     enabled: Option<Bool>

@@ -7,7 +7,7 @@ use std::time::Duration;
 use kage_core::message::ShellRun;
 use kage_core::protocol::HostEvent;
 use kage_core::sync::lock;
-use kage_core::{Content, Message, Prompt, Role, SessionId, ToolUpdate};
+use kage_core::{Content, Keep, Message, Prompt, Role, SessionId, ToolUpdate};
 use kage_tools::{ProgressSink, ToolContext, ToolError};
 
 use super::bus::Bus;
@@ -74,6 +74,8 @@ impl super::Dispatcher {
         let workdir = session.workdir.clone();
         let shell = session.shell.clone();
         let env = session.env.clone();
+        let limits = session.loop_cfg.output;
+        let output_dir = session.output_dir();
         let progress = Arc::new(ShellProgress {
             bus: Arc::clone(&self.bus),
             session: id,
@@ -88,7 +90,8 @@ impl super::Dispatcher {
             });
             let cx = ToolContext::new(&workdir, &cancel)
                 .with_progress(progress.clone())
-                .with_env(env);
+                .with_env(env)
+                .with_output(limits, output_dir.as_deref());
             let (exit_code, output) = run_shell(&progress.command, shell.as_deref(), &cx)
                 .unwrap_or_else(|_| {
                     let tail = lock(&progress.tail);
@@ -177,8 +180,8 @@ impl super::Dispatcher {
 
 /// Run a user shell command with the shell tool's runner in `cx`'s
 /// workdir, streaming its tail to `cx`'s progress sink, and capture stdout
-/// and stderr together, truncated so a chatty command cannot flood the
-/// context. The command runs in `shell`, falling back to the platform
+/// and stderr together, cut like the result of the tool, since the model
+/// reads it. The command runs in `shell`, falling back to the platform
 /// default when the session has no `shell.program`. Returns the exit
 /// code (`None` when a signal ended the command or it failed to spawn)
 /// and the output.
@@ -192,7 +195,6 @@ pub(crate) fn run_shell(
     shell: Option<&str>,
     cx: &ToolContext<'_>,
 ) -> Result<(Option<i32>, String), ToolError> {
-    const OUTPUT_CAP: usize = 8 * 1024;
     // The `!` shell is user-typed, so the env-scrub policy for
     // model-authored commands does not apply.
     let output = match kage_tools::builtin::shell::run(
@@ -207,18 +209,16 @@ pub(crate) fn run_shell(
         Err(ToolError::Cancelled) => return Err(ToolError::Cancelled),
         Err(err) => return Ok((None, format!("failed to run: {err}"))),
     };
-    let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.trim().is_empty() {
+    let mut combined = output.stdout;
+    if !output.stderr.trim().is_empty() {
         if !combined.is_empty() && !combined.ends_with('\n') {
             combined.push('\n');
         }
-        combined.push_str(&stderr);
+        combined.push_str(&output.stderr);
     }
-    let mut combined = kage_core::secrets::redact(combined);
-    if combined.chars().count() > OUTPUT_CAP {
-        let cut: String = combined.chars().take(OUTPUT_CAP).collect();
-        combined = format!("{cut}\n... (output truncated)");
-    }
+    let combined = kage_core::secrets::redact(combined);
+    let combined = cx
+        .output_limits()
+        .apply(combined, Keep::End, cx.output_dir(), "shell");
     Ok((output.exit_code, combined))
 }

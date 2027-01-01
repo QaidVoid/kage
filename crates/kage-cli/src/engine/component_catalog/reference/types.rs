@@ -331,16 +331,7 @@ pub(super) static TYPES: &[TypeDecl] = &[
     TypeDecl {
         name: "ShellTool",
         doc: "The limits of the `shell` tool.",
-        shape: Shape::Struct(&[
-            ENABLED,
-            DESCRIPTION,
-            TIMEOUT_MS,
-            field(
-                "max_output_bytes",
-                "Positive",
-                "Bytes kept of each of stdout and stderr.",
-            ),
-        ]),
+        shape: Shape::Struct(&[ENABLED, DESCRIPTION, TIMEOUT_MS]),
     },
     TypeDecl {
         name: "ShellProcess",

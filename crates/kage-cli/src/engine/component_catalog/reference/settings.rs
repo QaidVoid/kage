@@ -286,7 +286,6 @@ fn shell_tool(config: &ShellToolConfig) -> Result<Record, String> {
         enabled,
         description,
         timeout_ms,
-        max_output_bytes,
     } = config;
     Ok(record(
         "ShellTool",
@@ -294,7 +293,6 @@ fn shell_tool(config: &ShellToolConfig) -> Result<Record, String> {
             ("enabled", Literal::Bool(*enabled)),
             ("description", optional(description.as_deref())),
             ("timeout_ms", int(*timeout_ms)?),
-            ("max_output_bytes", int(*max_output_bytes)?),
         ],
     ))
 }

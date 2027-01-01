@@ -64,12 +64,7 @@ tool:read = ReadTool { enabled = true, description = none, max_bytes = 2000000 }
 tool:write = ToolToggle { enabled = true, description = none }
 tool:edit = EditTool { enabled = true, description = none, max_bytes = 2000000 }
 tool:shell = Shell {
-    tool = ShellTool {
-        enabled = true
-        description = none
-        timeout_ms = 120000
-        max_output_bytes = 100000
-    }
+    tool = ShellTool { enabled = true, description = none, timeout_ms = 120000 }
     process = ShellProcess {
         program = none
         scrub_env = ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"]
@@ -924,7 +919,6 @@ The limits of the `shell` tool.
 | `enabled` | `Bool` | Whether the model is offered the tool at all. |
 | `description` | `Option<Text>` | Replaces the description the model reads. |
 | `timeout_ms` | `Positive` | Milliseconds a call may take unless it says otherwise. |
-| `max_output_bytes` | `Positive` | Bytes kept of each of stdout and stderr. |
 
 ### `ShellProcess`
 

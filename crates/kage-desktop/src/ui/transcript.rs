@@ -1508,17 +1508,42 @@ pub fn tool_title_parts(call: &ToolCallItem) -> (String, String) {
         }
         "web_search" => return ("Searched the web".to_owned(), String::new()),
         "todo_list" => return ("Updated todos".to_owned(), String::new()),
-        "ask_user_question" => return ("Asked a question".to_owned(), String::new()),
+        "ask_user_question" => return asked_parts(call),
         "" => return ("Tool call".to_owned(), String::new()),
         other => return (capitalize(other), target),
     };
     (verb.to_owned(), target)
 }
 
+/// How many questions the agent asked at once, and the first one.
+fn asked_parts(call: &ToolCallItem) -> (String, String) {
+    let questions = call
+        .input
+        .as_ref()
+        .and_then(|input| input.get("questions"))
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let first = questions
+        .first()
+        .and_then(|asked| asked.get("question"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let verb = match questions.len() {
+        0 | 1 => "Asked a question".to_owned(),
+        many => format!("Asked {many} questions"),
+    };
+    (verb, truncate(first, 80))
+}
+
 /// The one-line subtitle under a tool card's title, when the call has one.
+/// The first line of a listing or of the user's answers says nothing about
+/// the call, so those go without.
 #[must_use]
 pub fn tool_card_subtitle(call: &ToolCallItem) -> String {
-    if matches!(call.title.as_str(), "read" | "edit" | "write" | "todo_list") {
+    if matches!(
+        call.title.as_str(),
+        "read" | "edit" | "write" | "todo_list" | "ls" | "ask_user_question"
+    ) {
         return String::new();
     }
     if let Some(input) = call.input.as_ref() {
@@ -2223,6 +2248,9 @@ fn tool_target(call: &ToolCallItem) -> String {
         .map(|location| location.path.as_str())
     {
         return basename(path);
+    }
+    if call.title == "ls" {
+        return ".".to_owned();
     }
     String::new()
 }

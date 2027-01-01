@@ -14,8 +14,8 @@ use kage_desktop::ui::composer::{
     COMPOSER_HINT, COMPOSER_PLACEHOLDER, cost_gauge_label, model_name_label, progress_chip_text,
 };
 use kage_desktop::ui::transcript::{
-    Meta, USER_BUBBLE_BACKGROUND, meta_chips, thinking_label, tool_card_title, user_bubble_align,
-    user_bubble_text,
+    Meta, USER_BUBBLE_BACKGROUND, meta_chips, thinking_label, tool_card_subtitle, tool_card_title,
+    user_bubble_align, user_bubble_text,
 };
 use serde_json::json;
 use smudge::prelude::Align;
@@ -110,6 +110,19 @@ fn tool_card_titles_name_the_verb_and_target() {
         };
         assert_eq!(tool_card_title(&shell), title, "it has not run");
     }
+
+    let listed = vec![text_chunk("d docs\nf Cargo.toml")];
+    let ls = call("ls", Some(json!({})), listed, None);
+    assert_eq!(tool_card_title(&ls), "Listed .");
+    assert_eq!(tool_card_subtitle(&ls), "");
+
+    let questions = json!({ "questions": [{ "question": "Which port?" }, { "question": "TLS?" }] });
+    let answers = vec![text_chunk(
+        "The user answered:\n- Which port?: 80\n- TLS?: no",
+    )];
+    let asked = call("ask_user_question", Some(questions), answers, None);
+    assert_eq!(tool_card_title(&asked), "Asked 2 questions Which port?");
+    assert_eq!(tool_card_subtitle(&asked), "");
 
     let custom = call("custom", None, Vec::new(), None);
     assert_eq!(tool_card_title(&custom), "Custom");

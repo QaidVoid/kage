@@ -478,7 +478,15 @@ fn fields_of_a_turn_are_saved_under_the_turn_they_are_for() {
 fn go(input: Str) -> List<CommandEffect> = [turn_field(input, input)]",
         "hook said { run = m.said }\ncommand go { run = m.go }",
     );
+    let until = |done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + WAIT;
+        while !done() {
+            assert!(Instant::now() < deadline, "a field was not saved");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
     let (id, path) = recorded(&h, dir.path(), &runtime);
+    until(&|| text_of(&path).contains("heard"));
     run(&runtime, "go after", id).unwrap();
     let written = text_of(&path);
     run(&runtime, "go after", id).unwrap();
@@ -519,11 +527,7 @@ fn go(input: Str) -> List<CommandEffect> = [turn_field(input, input)]",
         names.sort();
         names
     };
-    let deadline = Instant::now() + WAIT;
-    while of(ends[1]).len() < 2 {
-        assert!(Instant::now() < deadline, "{:?}", of(ends[1]));
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until(&|| of(ends[1]).len() == 2);
     assert_eq!(of(ends[0]), ["after", "hook", "late"]);
     assert_eq!(of(ends[1]), ["during", "hook"]);
 }

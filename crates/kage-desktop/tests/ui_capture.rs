@@ -1196,10 +1196,7 @@ fn capture_a_plan_review() {
 #[ignore = "writes captures for a person to look at"]
 fn capture_small_windows() {
     let (mut app, state) = shell();
-    let words = format!(
-        "Look at {} please",
-        "/home/someone/a/very/long/path".repeat(4)
-    );
+    let words = format!("Look at {} please", "averylongword".repeat(12));
     state.store.borrow_mut().prompt(&words);
     let entries: Vec<_> = ["completed", "in_progress", "pending"]
         .iter()
@@ -1229,11 +1226,16 @@ fn capture_small_windows() {
         snap_sized(&mut app, &format!("62-narrow-panes-{tab}"), 1280.0, 800.0);
     }
     state.workbench_open.set(false);
-    state.store.borrow_mut().show_welcome();
-    state.refresh();
+    state.store.borrow_mut().archive("drive");
+    state.palette_query.set("turn 0".to_owned());
+    state.palette_open.set(true);
+    settle(&mut app);
+    snap_sized(&mut app, "63-palette-archived", 1280.0, 800.0);
+    state.palette_open.set(false);
+    resize(&mut app, 1280.0, 480.0);
     state.picker_open.set(Some(PICKER_MODE));
     settle(&mut app);
-    snap_sized(&mut app, "63-welcome-modes", 1280.0, 800.0);
+    snap_sized(&mut app, "63-low-modes", 1280.0, 480.0);
 }
 
 #[test]

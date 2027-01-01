@@ -76,6 +76,8 @@ pub const TOPBAR_HEIGHT: f32 = 48.0;
 
 /// The crumb text size, the egui shell's 13px small face.
 pub const CRUMB_TEXT: f32 = 13.0;
+/// The widest the project name gets before the session title.
+const CRUMB_PROJECT_MAX: f32 = 160.0;
 
 /// The session menu row's label size, the egui shell's 13px small face.
 pub const MENU_TEXT: f32 = 13.0;
@@ -274,86 +276,93 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                 },
             )
         })
-        .child(show(
-            move || !crumb_show.get() && crumb_shown.get().is_some(),
-            move || {
-                let store = Rc::clone(&crumb_store);
-                let title_store = Rc::clone(&crumb_store);
-                let titles = crumb_titles.clone();
-                let project = crumb_project.clone();
-                let active = crumb_active.clone();
-                let press_open = crumb_open.clone();
-                let press_text = rename_text_for_press.clone();
-                let press_store = Rc::clone(&store);
-                // A second press inside the window opens the rename field,
-                // standing in for egui's double click.
-                let last_press = RwSignal::new(None::<web_time::Instant>);
-                panel()
-                    .padding_xy(Size {
-                        width: 4.0,
-                        height: 2.0,
-                    })
-                    .corner_radius(RadiusToken::SMALL)
-                    .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                    .activate_on_keys()
-                    .role(Role::Button)
-                    .accessible_label("Session title, press twice to rename")
-                    .child(
-                        row()
-                            .gap(Size {
-                                width: 6.0,
-                                height: 0.0,
-                            })
-                            .align_items(Align::Center)
-                            .child(
-                                label(move || {
-                                    let data = store.borrow();
-                                    let cwd = active
-                                        .get()
-                                        .as_deref()
-                                        .and_then(|id| data.state().session(id))
-                                        .and_then(|session| session.cwd.clone());
-                                    let fallback = project.get();
-                                    project_from_cwd(cwd.as_deref(), &fallback)
+        .child(
+            show(
+                move || !crumb_show.get() && crumb_shown.get().is_some(),
+                move || {
+                    let store = Rc::clone(&crumb_store);
+                    let title_store = Rc::clone(&crumb_store);
+                    let titles = crumb_titles.clone();
+                    let project = crumb_project.clone();
+                    let active = crumb_active.clone();
+                    let press_open = crumb_open.clone();
+                    let press_text = rename_text_for_press.clone();
+                    let press_store = Rc::clone(&store);
+                    // A second press inside the window opens the rename field,
+                    // standing in for egui's double click.
+                    let last_press = RwSignal::new(None::<web_time::Instant>);
+                    panel()
+                        .min_width(px(0.0))
+                        .padding_xy(Size {
+                            width: 4.0,
+                            height: 2.0,
+                        })
+                        .corner_radius(RadiusToken::SMALL)
+                        .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+                        .activate_on_keys()
+                        .role(Role::Button)
+                        .accessible_label("Session title, press twice to rename")
+                        .child(
+                            row()
+                                .gap(Size {
+                                    width: 6.0,
+                                    height: 0.0,
                                 })
-                                .font_size(CRUMB_TEXT)
-                                .text_color(KAGE_MUTED)
-                                .max_lines(Some(1)),
-                            )
-                            .child(label("/").font_size(CRUMB_TEXT).text_color(KAGE_GHOST))
-                            .child(
-                                label(move || {
-                                    let _ = titles.get();
-                                    let data = title_store.borrow();
-                                    match data.active_id() {
-                                        Some(id) => data.display_title(id),
-                                        None => String::new(),
-                                    }
-                                })
-                                .font_size(CRUMB_TEXT)
-                                .text_color(KAGE_INK_STRONG)
-                                .max_lines(Some(1)),
-                            ),
-                    )
-                    .cursor(Cursor::Pointer)
-                    .on_press(move || {
-                        let id = press_store.borrow().active_id().map(str::to_owned);
-                        let Some(id) = id else {
-                            return;
-                        };
-                        let now = web_time::Instant::now();
-                        let twice = last_press
-                            .get()
-                            .is_some_and(|at| now.duration_since(at) < DOUBLE_PRESS);
-                        last_press.set(Some(now));
-                        if twice {
-                            press_text.set(press_store.borrow().display_title(&id));
-                            press_open.set(true);
-                        }
-                    })
-                    .into_any()
-            },
-        ))
+                                .align_items(Align::Center)
+                                .child(
+                                    label(move || {
+                                        let data = store.borrow();
+                                        let cwd = active
+                                            .get()
+                                            .as_deref()
+                                            .and_then(|id| data.state().session(id))
+                                            .and_then(|session| session.cwd.clone());
+                                        let fallback = project.get();
+                                        project_from_cwd(cwd.as_deref(), &fallback)
+                                    })
+                                    .font_size(CRUMB_TEXT)
+                                    .text_color(KAGE_MUTED)
+                                    .max_lines(Some(1))
+                                    .max_width(px(CRUMB_PROJECT_MAX))
+                                    .shrink(0.0),
+                                )
+                                .child(label("/").font_size(CRUMB_TEXT).text_color(KAGE_GHOST))
+                                .child(
+                                    label(move || {
+                                        let _ = titles.get();
+                                        let data = title_store.borrow();
+                                        match data.active_id() {
+                                            Some(id) => data.display_title(id),
+                                            None => String::new(),
+                                        }
+                                    })
+                                    .font_size(CRUMB_TEXT)
+                                    .text_color(KAGE_INK_STRONG)
+                                    .max_lines(Some(1))
+                                    .min_width(px(0.0)),
+                                ),
+                        )
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || {
+                            let id = press_store.borrow().active_id().map(str::to_owned);
+                            let Some(id) = id else {
+                                return;
+                            };
+                            let now = web_time::Instant::now();
+                            let twice = last_press
+                                .get()
+                                .is_some_and(|at| now.duration_since(at) < DOUBLE_PRESS);
+                            last_press.set(Some(now));
+                            if twice {
+                                press_text.set(press_store.borrow().display_title(&id));
+                                press_open.set(true);
+                            }
+                        })
+                        .into_any()
+                },
+            )
+            .min_width(px(0.0)),
+        )
         .child(show(
             move || field_open.get(),
             move || {
@@ -488,17 +497,24 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                             height: 0.0,
                         })
                         .align_items(Align::Center)
+                        .shrink(0.0)
                         .background(KAGE_FILL)
                         .corner_radius(PILL_HEIGHT / 2.0)
                         .child(brand::working_mark(14.0))
-                        .child(label(text).font_size(PILL_TEXT).text_color(KAGE_MUTED))
+                        .child(
+                            label(text)
+                                .font_size(PILL_TEXT)
+                                .max_lines(Some(1))
+                                .text_color(KAGE_MUTED),
+                        )
                 },
             )
+            .shrink(0.0)
         })
         .child({
             let active = state.active_session.clone();
             let state = Rc::clone(state);
-            show(move || active.get().is_some(), move || session_menu(&state))
+            show(move || active.get().is_some(), move || session_menu(&state)).shrink(0.0)
         })
         .child({
             let open = workbench_open.clone();

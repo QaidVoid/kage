@@ -1253,6 +1253,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             panel()
                 .width(px(SEND_D))
                 .height(px(SEND_D))
+                .shrink(0.0)
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
                 .background(send_bg)

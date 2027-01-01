@@ -631,6 +631,12 @@ fn session_row(
         .shrink(0.0)
         .gap(Size::new(2.0, 0.0));
     if place.kids > 0 {
+        kids = kids.padding_edges(Edges {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 4.0,
+        });
         kids = kids.child(icon("git-branch", 11.0, || KAGE_FAINT)).child(
             label(place.kids.to_string())
                 .font_family(FontFamily::Monospace)
@@ -973,9 +979,15 @@ fn action_row(
                 })
                 .height(pct(100.0))
                 .child(icon(name, 16.0, || KAGE_INK))
-                .child(label(text).font_size(14.0).text_color(KAGE_INK))
-                .child(spacer().grow(1.0))
-                .child(key),
+                .child(
+                    label(text)
+                        .font_size(14.0)
+                        .text_color(KAGE_INK)
+                        .max_lines(Some(1))
+                        .min_width(px(0.0))
+                        .grow(1.0),
+                )
+                .child(row().shrink(0.0).child(key)),
         )
         .cursor(Cursor::Pointer)
         .on_press(on_press)

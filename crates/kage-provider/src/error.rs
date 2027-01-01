@@ -14,12 +14,18 @@ const BODY_MAX_CHARS: usize = 300;
 
 /// What a server says in the `body` of a refusal: its own message where the
 /// body is JSON, the title of a web page, as a proxy in between answers
-/// with, or else the start of the body.
+/// with, or else the start of the body. A gateway such as `OpenRouter`
+/// passes on the answer of the server behind it, which then follows the
+/// gateway's message.
 #[must_use]
 pub fn server_says(body: &str) -> String {
     let json = serde_json::from_str::<serde_json::Value>(body).ok();
     if let Some(message) = json.as_ref().and_then(message_in).and_then(nonempty) {
-        return message.trim().to_owned();
+        let message = message.trim();
+        return match json.as_ref().and_then(passed_on).as_deref() {
+            None | Some("") => message.to_owned(),
+            Some(behind) => format!("{message}: {behind}"),
+        };
     }
     if let Some(title) = page_title(body).and_then(nonempty) {
         return title.trim().to_owned();
@@ -45,6 +51,15 @@ pub(crate) fn message_in(json: &serde_json::Value) -> Option<&str> {
     ]
     .iter()
     .find_map(|path| json.pointer(path)?.as_str())
+}
+
+/// What the server behind a gateway says, in `error.metadata.raw`.
+fn passed_on(json: &serde_json::Value) -> Option<String> {
+    let raw = json.pointer("/error/metadata/raw")?;
+    Some(match raw.as_str() {
+        Some(text) => server_says(text),
+        None => server_says(&raw.to_string()),
+    })
 }
 
 fn page_title(body: &str) -> Option<&str> {
@@ -233,11 +248,7 @@ const OVERFLOW_MARKERS: [&str; 7] = [
 ];
 
 /// Whether an error text reads as a context-window size rejection.
-/// Free function so callers holding an already-stringified error (the
-/// loop wraps provider failures as `LoopError::Provider { message }`)
-/// can classify without unwrapping.
-#[must_use]
-pub fn is_context_overflow_text(text: &str) -> bool {
+fn is_context_overflow_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     OVERFLOW_MARKERS.iter().any(|marker| lower.contains(marker))
 }
@@ -245,7 +256,6 @@ pub fn is_context_overflow_text(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error;
 
     #[test]
     fn auth_message_includes_detail() {
@@ -280,6 +290,12 @@ mod tests {
         assert_eq!(
             shown(r#"{"error": "no such model"}"#),
             "HTTP 502: no such model"
+        );
+        let gateway = r#"{"error": {"message": "Provider returned error",
+            "metadata": {"raw": "{\"error\": {\"message\": \"prompt is too long\"}}"}}}"#;
+        assert_eq!(
+            shown(gateway),
+            "HTTP 502: Provider returned error: prompt is too long"
         );
         assert_eq!(
             shown("<!DOCTYPE html>\n<html><head><TITLE>Bad Gateway</TITLE></head></html>"),
@@ -398,7 +414,7 @@ mod tests {
             );
         }
         assert!(!ProviderError::Transport("context length".into()).is_context_overflow());
-        assert!(!error::is_context_overflow_text("all quiet"));
+        assert!(!is_context_overflow_text("all quiet"));
     }
 
     #[test]

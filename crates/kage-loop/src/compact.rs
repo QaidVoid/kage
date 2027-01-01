@@ -39,7 +39,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use kage_core::{CancelFlag, Content, LoopError, LoopEvent, Message, MessageId, Role, TokenUsage};
-use kage_provider::{Provider, ProviderEvent, StreamRequest};
+use kage_provider::{Provider, ProviderError, ProviderEvent, StreamRequest};
 
 use crate::{AgentContext, CompactionPrep, Hooks, LoopConfig, TokenBudget};
 
@@ -667,17 +667,12 @@ fn summarize_with_retry(
         let current = shrunk.as_deref().unwrap_or(prompt);
         match summarize(provider, model, current, instruction, cx, cancel, spent) {
             Ok(text) => return Ok(text),
-            Err(err) => {
-                if attempt + 1 == SUMMARIZE_ATTEMPTS {
-                    return Err(err);
-                }
-                let overflow = matches!(&err, LoopError::Provider { message }
-                    if kage_provider::error::is_context_overflow_text(message));
-                if !overflow {
-                    return Err(err);
+            Err(failure) => {
+                if !failure.overflow || attempt + 1 == SUMMARIZE_ATTEMPTS {
+                    return Err(failure.kind);
                 }
                 let Some(next) = shrink_transcript_prompt(current, instruction) else {
-                    return Err(err);
+                    return Err(failure.kind);
                 };
                 shrunk = Some(next);
             }
@@ -764,6 +759,33 @@ fn summary_output_ceiling(
 /// client launches the model subprocess with them. What the call cost goes
 /// to `spent` once the provider reports it, also when the call was
 /// cancelled by then.
+/// Why a summarizer call gave no summary.
+struct SummaryFailure {
+    kind: LoopError,
+    /// Whether the request was too long for the model.
+    overflow: bool,
+}
+
+impl From<LoopError> for SummaryFailure {
+    fn from(kind: LoopError) -> Self {
+        Self {
+            kind,
+            overflow: false,
+        }
+    }
+}
+
+impl From<ProviderError> for SummaryFailure {
+    fn from(error: ProviderError) -> Self {
+        Self {
+            overflow: error.is_context_overflow(),
+            kind: LoopError::Provider {
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
 fn summarize(
     provider: &dyn Provider,
     model: &str,
@@ -772,7 +794,7 @@ fn summarize(
     cx: &AgentContext,
     cancel: &CancelFlag,
     spent: &mut Option<TokenUsage>,
-) -> Result<String, LoopError> {
+) -> Result<String, SummaryFailure> {
     let payload = vec![Arc::new(Message::new(
         Role::User,
         vec![Content::Text {
@@ -785,11 +807,7 @@ fn summarize(
     req.max_output_tokens = summary_output_ceiling(cx, model, prompt, instruction);
     req.workdir = Some(cx.workdir.clone());
     req.env = cx.env.clone();
-    let stream = provider
-        .stream(req, cancel)
-        .map_err(|e| LoopError::Provider {
-            message: e.to_string(),
-        })?;
+    let stream = provider.stream(req, cancel)?;
 
     let mut text = String::new();
     for event in stream {
@@ -797,12 +815,9 @@ fn summarize(
             *spent = Some(*usage);
         }
         if cancel.is_cancelled() {
-            return Err(LoopError::Cancelled);
+            return Err(LoopError::Cancelled.into());
         }
-        let event = event.map_err(|e| LoopError::Provider {
-            message: e.to_string(),
-        })?;
-        match event {
+        match event? {
             ProviderEvent::TextDelta { delta } => text.push_str(&delta),
             ProviderEvent::MessageEnd { stop_reason, .. } => {
                 if stop_reason == kage_core::StopReason::MaxTokens && !text.trim().is_empty() {
@@ -815,7 +830,8 @@ fn summarize(
     }
     Err(LoopError::Provider {
         message: "summary stream ended without MessageEnd".into(),
-    })
+    }
+    .into())
 }
 
 /// Appended to a summary the output limit cut off, so the next context
@@ -2052,6 +2068,24 @@ mod tests {
             second.contains("[the oldest part of the transcript was dropped to fit the request]")
         );
         assert!(second.contains("</conversation>"), "the frame must survive");
+    }
+
+    /// A gateway can name the size only in the answer it passes on, which
+    /// its error text shortens.
+    #[test]
+    fn summarizer_overflow_is_found_in_the_whole_answer() {
+        let long = "x".repeat(1_000);
+        let rejection = kage_provider::ProviderError::Http {
+            status: 400,
+            body: format!(r#"{{"message": "bad request", "why": "{long} prompt is too long"}}"#),
+        };
+        let provider = MockProvider::sequence(vec![vec![Err(rejection)], summary_script()]);
+        let cancel = CancelFlag::new();
+        let mut cx = loaded_context(150_000, 40);
+        cx.context_window = 200_000;
+        let ran = force_compact(&mut cx, &provider, &cancel, &mut NoopHooks, &mut |_| {});
+        assert!(ran.unwrap());
+        assert_eq!(provider.requests().len(), 2);
     }
 
     /// A hook may rewrite only the summarizer instruction. The prompt

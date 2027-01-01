@@ -13,15 +13,57 @@ use kage_client::wire::{SubagentState, ToolCallStatus, TurnReason};
 use kage_client::{Session, TranscriptItem};
 use web_time::Instant;
 
+/// When something began: the moment this app saw it, and how long it had
+/// gone by then. Both are kept, because it may have begun before the clock
+/// did, which starts with the page in a browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Start {
+    seen: Instant,
+    gone: Duration,
+}
+
+impl Start {
+    /// Something that had gone for `gone` at `now`.
+    fn ago(now: Instant, gone: Duration) -> Self {
+        Self { seen: now, gone }
+    }
+
+    /// Something that begins at `now`.
+    fn at(now: Instant) -> Self {
+        Self::ago(now, Duration::ZERO)
+    }
+
+    /// How long it has gone at `now`.
+    fn until(self, now: Instant) -> Duration {
+        self.gone + now.saturating_duration_since(self.seen)
+    }
+}
+
+/// Starts `held` at `now` unless it runs already. What the host says about
+/// how long it has gone, in `told`, comes after the news that it runs and
+/// replaces the guess.
+fn start(held: Option<Start>, now: Instant, told: Option<u64>) -> Start {
+    match (held, told.map(Duration::from_millis)) {
+        (Some(held), None) => held,
+        (Some(held), Some(gone)) if held.gone == gone => held,
+        (_, gone) => Start::ago(now, gone.unwrap_or_default()),
+    }
+}
+
 /// One measured span: when it began and, once it ended, how long it
 /// took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
-    start: Instant,
+    start: Start,
     took: Option<Duration>,
 }
 
 impl Span {
+    /// A span that begins with `start`.
+    fn open(start: Start) -> Self {
+        Self { start, took: None }
+    }
+
     /// How long the span took, once it ended.
     #[must_use]
     pub fn took(&self) -> Option<Duration> {
@@ -43,7 +85,7 @@ pub struct RunEnd {
 #[derive(Debug, Default)]
 pub struct SessionTimes {
     /// When the run in flight began, while one runs.
-    run_started: Option<Instant>,
+    run_started: Option<Start>,
     /// Per thinking item index.
     thinking: HashMap<usize, Span>,
     /// Per tool call item index.
@@ -60,7 +102,8 @@ impl SessionTimes {
     /// How long the run in flight has gone, while one runs.
     #[must_use]
     pub fn running_for(&self) -> Option<Duration> {
-        self.run_started.map(|started| started.elapsed())
+        self.run_started
+            .map(|started| started.until(Instant::now()))
     }
 
     /// How long the thinking item at `ix` streamed, once it stopped.
@@ -79,7 +122,8 @@ impl SessionTimes {
     #[must_use]
     pub fn agent(&self, id: &str) -> Option<Duration> {
         let span = self.agents.get(id)?;
-        Some(span.took.unwrap_or_else(|| span.start.elapsed()))
+        let now = Instant::now();
+        Some(span.took.unwrap_or_else(|| span.start.until(now)))
     }
 
     /// The end of the run the turn-end item at `ix` closed.
@@ -124,9 +168,9 @@ impl SessionTimes {
             self.run_ends.clear();
             self.tools.clear();
         }
-        let joined = self.run_started.is_none();
-        if (session.in_flight() || session.compacting) && joined {
-            self.run_started = Some(ago(now, session.run_gone_ms));
+        let joined = self.run_started.is_none() || session.run_gone_ms.is_some();
+        if session.in_flight() || session.compacting {
+            self.run_started = Some(start(self.run_started, now, session.run_gone_ms));
         }
         let last = items.len().checked_sub(1);
         for (ix, item) in items.iter().enumerate() {
@@ -138,10 +182,8 @@ impl SessionTimes {
                 }
                 TranscriptItem::Thinking { .. } => {
                     if Some(ix) == last && session.in_flight() {
-                        self.thinking.entry(ix).or_insert(Span {
-                            start: now,
-                            took: None,
-                        });
+                        let span = Span::open(Start::at(now));
+                        self.thinking.entry(ix).or_insert(span);
                     } else {
                         close(self.thinking.get_mut(&ix), now);
                     }
@@ -150,10 +192,9 @@ impl SessionTimes {
                     ToolCallStatus::Pending => {}
                     ToolCallStatus::InProgress => {
                         if session.in_flight() {
-                            self.tools.entry(ix).or_insert_with(|| Span {
-                                start: ago(now, call.took_ms),
-                                took: None,
-                            });
+                            let held = self.tools.get(&ix).map(|span| span.start);
+                            let span = Span::open(start(held, now, call.took_ms));
+                            self.tools.insert(ix, span);
                         }
                     }
                     _ => match call.took_ms {
@@ -164,7 +205,7 @@ impl SessionTimes {
                     },
                 },
                 TranscriptItem::User { steered: false, .. } if ix >= self.seen && !joined => {
-                    self.run_started = Some(now);
+                    self.run_started = Some(Start::at(now));
                 }
                 TranscriptItem::TurnEnd {
                     at: Some(at),
@@ -182,7 +223,7 @@ impl SessionTimes {
                             ix,
                             RunEnd {
                                 at: unix,
-                                took: now.duration_since(started),
+                                took: started.until(now),
                             },
                         );
                     }
@@ -197,10 +238,8 @@ impl SessionTimes {
             );
             if live {
                 if session.in_flight() {
-                    self.agents.entry(id.clone()).or_insert(Span {
-                        start: now,
-                        took: None,
-                    });
+                    let span = Span::open(Start::at(now));
+                    self.agents.entry(id.clone()).or_insert(span);
                 }
             } else {
                 close(self.agents.get_mut(id), now);
@@ -226,17 +265,10 @@ fn remap<T>(values: &mut HashMap<usize, T>, removed: &[usize]) {
         .collect();
 }
 
-/// The moment `gone` milliseconds before `now`, or `now` itself when the
-/// clock does not reach back that far.
-fn ago(now: Instant, gone: Option<u64>) -> Instant {
-    let gone = Duration::from_millis(gone.unwrap_or_default());
-    now.checked_sub(gone).unwrap_or(now)
-}
-
 /// A span that took `ms` milliseconds, as recorded, seen at `now`.
 fn recorded(now: Instant, ms: u64) -> Span {
     Span {
-        start: now,
+        start: Start::at(now),
         took: Some(Duration::from_millis(ms)),
     }
 }
@@ -246,7 +278,7 @@ fn close(span: Option<&mut Span>, now: Instant) {
     if let Some(span) = span
         && span.took.is_none()
     {
-        span.took = Some(now.duration_since(span.start));
+        span.took = Some(span.start.until(now));
     }
 }
 
@@ -314,7 +346,7 @@ mod tests {
     use kage_client::{Session, ToolCallItem, TranscriptItem};
     use web_time::Instant;
 
-    use super::{SessionTimes, Timings};
+    use super::{SessionTimes, Start, Timings};
 
     fn call(id: &str, status: ToolCallStatus) -> TranscriptItem {
         TranscriptItem::ToolCall(ToolCallItem {
@@ -417,21 +449,28 @@ mod tests {
 
     #[test]
     fn a_run_joined_midway_is_timed_from_its_own_start() {
-        let start = Instant::now() + Duration::from_secs(60);
+        let before_the_clock = Duration::from_secs(10 * 365 * 24 * 3600);
+        let gone = u64::try_from(before_the_clock.as_millis()).ok();
+        let start = Instant::now();
         let mut session = Session::new("s1");
-        let mut running = call("c1", ToolCallStatus::InProgress);
-        if let TranscriptItem::ToolCall(call) = &mut running {
-            call.took_ms = Some(20_000);
-        }
+        session.running = true;
+        let mut times = SessionTimes::default();
+        times.observe(&session, start, 100);
+
+        session.in_run = true;
+        session.run_gone_ms = gone;
+        times.observe(&session, start, 100);
         let prompt = TranscriptItem::User {
             content: Vec::new(),
             steered: false,
         };
-        session.items = vec![prompt, running];
-        session.in_run = true;
-        session.run_gone_ms = Some(30_000);
-        let mut times = SessionTimes::default();
+        session.items = vec![prompt, call("c1", ToolCallStatus::InProgress)];
         times.observe(&session, start, 100);
+        if let TranscriptItem::ToolCall(call) = &mut session.items[1] {
+            call.took_ms = gone;
+        }
+        times.observe(&session, start, 100);
+
         session.items[1] = call("c1", ToolCallStatus::Completed);
         session.items.push(TranscriptItem::TurnEnd {
             reason: Some(TurnReason::NoToolCalls),
@@ -441,9 +480,9 @@ mod tests {
             turn: None,
         });
         times.observe(&session, start + Duration::from_secs(5), 105);
-        assert_eq!(times.tool(1), Some(Duration::from_secs(25)));
-        let end = times.run_end(2).map(|end| end.took);
-        assert_eq!(end, Some(Duration::from_secs(35)));
+        let took = Some(before_the_clock + Duration::from_secs(5));
+        assert_eq!(times.tool(1), took);
+        assert_eq!(times.run_end(2).map(|end| end.took), took);
     }
 
     #[test]
@@ -564,7 +603,7 @@ mod tests {
         assert_eq!(times.thinking(3), None);
         assert_eq!(
             times.run_started,
-            Some(at(100)),
+            Some(Start::at(at(100))),
             "retry preserves the run clock"
         );
         assert_eq!(times.seen, session.items.len());
@@ -600,7 +639,7 @@ mod tests {
         times.observe(&session, at(40), 100);
         assert_eq!(times.tool(0), Some(Duration::from_millis(10)));
         assert!(!times.tools.contains_key(&1));
-        assert_eq!(times.tools[&2].start, at(30));
+        assert_eq!(times.tools[&2].start, Start::at(at(30)));
         assert!(!times.tools.contains_key(&3));
         session.items.push(call("same", ToolCallStatus::InProgress));
         times.observe(&session, at(50), 100);
@@ -610,7 +649,7 @@ mod tests {
         assert_eq!(times.tool(0), Some(Duration::from_millis(10)));
         assert_eq!(times.tool(2), Some(Duration::from_millis(50)));
         assert_eq!(times.tool(4), Some(Duration::from_millis(30)));
-        assert_eq!(times.run_started, Some(at(0)));
+        assert_eq!(times.run_started, Some(Start::at(at(0))));
     }
 
     #[test]

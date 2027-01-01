@@ -2649,7 +2649,8 @@ fn apply_forked_snapshot(bus: &Bus, id: SessionId, path: &Path, cx: &mut AgentCo
 }
 
 /// What each prompt says once kage stopped saving its session.
-const UNSAVED: &str = "This session is no longer saved, because writing to its file failed. \
+/// What a user is told of a session kage stopped saving.
+pub(crate) const UNSAVED: &str = "This session is no longer saved, because writing to its file failed. \
      Start a new session to save again.";
 
 /// Tell the user when writing to the session file failed. The first

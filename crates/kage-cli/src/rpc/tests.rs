@@ -1285,6 +1285,36 @@ fn test_bridge(h: &Harness) -> Bridge {
 }
 
 #[test]
+fn a_client_that_attaches_later_hears_that_the_session_is_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve(Vec::new(), dir.path(), dir.path());
+    let cwd = dir.path().display().to_string();
+    let params = serde_json::json!({
+        "sessionId": two_turns(dir.path()), "cwd": cwd, "mcpServers": [],
+    });
+    h.client.request("session/load", params.clone()).unwrap();
+    let session = params["sessionId"].as_str().unwrap();
+    let id = crate::engine::session_id_of(Path::new(&format!("{session}.jsonl"))).unwrap();
+    lock(&h.host.live).observe(&kage_core::protocol::Envelope {
+        session: id,
+        seq: 0,
+        event: kage_core::protocol::HostEvent::SavingStopped.into(),
+    });
+    let later = h.connect();
+    later
+        .client
+        .request("session/load", params.clone())
+        .unwrap();
+    let told = updates_until(&later.inbox, session, "_kage/notice");
+    assert!(
+        told.last().unwrap()["update"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("no longer saved")),
+        "{told:?}"
+    );
+}
+
+#[test]
 fn a_session_kage_could_not_save_refuses_a_fork_and_an_export() {
     let dir = tempfile::tempdir().unwrap();
     let source = two_turns(dir.path());

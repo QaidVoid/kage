@@ -1075,6 +1075,11 @@ impl CliAcpAgent {
             self.keep_timeline(timeline);
             self.announce_restored(path, id, &replay, ctx);
         }
+        if let Some(ctx) = ctx
+            && lock(&self.host.live).is_unsaved(id)
+        {
+            let _ = ctx.update(super::sessions::unsaved_notice());
+        }
         self.announce_run(id, ctx);
         let flight = if snap
             .flight_message

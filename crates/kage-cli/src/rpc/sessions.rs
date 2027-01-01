@@ -1100,6 +1100,17 @@ fn held_usage(
     super::bridge::usage_update(&usage)
 }
 
+/// The notice that kage stopped saving the session, for a client that was
+/// not there when it happened.
+pub(super) fn unsaved_notice() -> SessionUpdate {
+    SessionUpdate::Notice(NoticeUpdate {
+        tone: NoticeTone::Warn,
+        text: crate::engine::UNSAVED.to_owned(),
+        transient: false,
+        kind: None,
+    })
+}
+
 /// The notice that the process recording a read-only session let it go.
 fn released_notice() -> SessionUpdate {
     SessionUpdate::Notice(NoticeUpdate {

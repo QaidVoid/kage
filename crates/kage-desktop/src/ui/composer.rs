@@ -37,6 +37,7 @@ use super::pickers::{
     toggle_picker,
 };
 use crate::store::Store;
+use crate::transport::State;
 
 /// The text the composer shows while it is empty.
 pub const COMPOSER_PLACEHOLDER: &str = "Ask kage anything, @ to mention, / for commands";
@@ -1521,9 +1522,13 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let hint_rows = rows.clone();
     let hint_armed = state.esc_armed.clone();
     let hint_flash = state.flash.clone();
+    let hint_connect = state.connect.clone();
     let hint_parts = move || {
         if hint_flash.get().is_some() {
             return Vec::new();
+        }
+        if let Some(lost) = lost_link(&hint_connect.get()) {
+            return vec![HintPart::Alert(lost)];
         }
         let _ = hint_rows.get();
         let data = hint_store.borrow();
@@ -1658,6 +1663,17 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         )),
                 ),
         )
+}
+
+/// What the line under the prompt says while nothing typed can reach kage.
+fn lost_link(link: &State) -> Option<&'static str> {
+    match link {
+        State::Connected | State::Connecting => None,
+        State::Reconnecting { .. } => Some("kage is not connected. Trying again\u{2026}"),
+        State::Refused(_) | State::Closed => {
+            Some("kage is not connected. Look at Connection in Settings.")
+        }
+    }
 }
 
 /// The text of the progress chip, or none while the session keeps no todo

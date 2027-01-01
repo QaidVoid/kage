@@ -2107,7 +2107,7 @@ pub(super) fn agent_usage(node: &AgentNode) -> Option<SubagentUsage> {
         cache_write: usage.total.cache_write,
         cost: usage.cost,
         cost_status: wire_cost_status(usage.cost_status),
-        run_ms: took.map(|took| u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+        run_ms: took.map(super::millis),
     })
 }
 

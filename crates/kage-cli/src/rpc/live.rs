@@ -221,7 +221,6 @@ impl Flight {
                 id: id.clone(),
                 name: name.to_owned(),
                 input: input.clone(),
-                running: false,
             }),
         }
     }
@@ -240,7 +239,6 @@ struct LiveTool {
     id: ToolCallId,
     name: String,
     input: serde_json::Value,
-    running: bool,
 }
 
 /// Live engine state, folded by one subscriber per host.
@@ -268,8 +266,13 @@ pub(super) struct Live {
     /// One admission lifetime per announcement, expired at its true terminal end.
     steering_lifetimes: HashMap<SessionId, Arc<AtomicBool>>,
     working: HashSet<SessionId>,
-    /// Sessions with a run in flight, client and agent alike.
-    runs: HashSet<SessionId>,
+    /// Sessions with a run in flight, client and agent alike, with the
+    /// moment it began.
+    runs: HashMap<SessionId, Instant>,
+    /// The tool calls each session is executing, with the moment each
+    /// began. The message that made a call is in the file by then, so its
+    /// [`Flight`] is over.
+    calls: HashMap<SessionId, HashMap<ToolCallId, Instant>>,
     /// The user shell commands running in each session, with the tail
     /// of their output so far, for a client that attaches mid-command.
     shells: HashMap<SessionId, Vec<(String, String)>>,
@@ -370,7 +373,8 @@ impl Live {
             sent: HashMap::new(),
             steering_lifetimes: HashMap::new(),
             working: HashSet::new(),
-            runs: HashSet::new(),
+            runs: HashMap::new(),
+            calls: HashMap::new(),
             shells: HashMap::new(),
             unsaved: HashSet::new(),
             attached: HashMap::new(),
@@ -427,12 +431,12 @@ impl Live {
                 }
             }
             LoopEvent::ToolExecutionStart { id } => {
-                if let Some(tool) = self
-                    .flight
-                    .get_mut(&session)
-                    .and_then(|flight| flight.tools.iter_mut().find(|tool| &tool.id == id))
-                {
-                    tool.running = true;
+                let calls = self.calls.entry(session).or_default();
+                calls.insert(id.clone(), Instant::now());
+            }
+            LoopEvent::ToolCallEnd { id, .. } => {
+                if let Some(calls) = self.calls.get_mut(&session) {
+                    calls.remove(id);
                 }
             }
             LoopEvent::MessageEnd { id, .. } => {
@@ -566,7 +570,7 @@ impl Live {
             }
             HostEvent::RunStarted => {
                 self.paused.remove(&session);
-                self.runs.insert(session);
+                self.runs.insert(session, Instant::now());
             }
             HostEvent::RunEnded { outcome, .. } => self.run_ended(session, outcome, is_agent),
             HostEvent::AgentSpawned { .. } => {
@@ -636,6 +640,7 @@ impl Live {
             self.paused.remove(&session);
         }
         self.flight.remove(&session);
+        self.calls.remove(&session);
         if !(is_agent && requeued && self.paused.contains_key(&session)) {
             self.owners.remove(&session);
             if let Some(expired) = self.steering_lifetimes.remove(&session) {
@@ -796,11 +801,6 @@ impl Live {
                     name: tool.name.clone(),
                     input_partial: tool.input.clone(),
                 });
-                if tool.running {
-                    events.push(LoopEvent::ToolExecutionStart {
-                        id: tool.id.clone(),
-                    });
-                }
             }
         }
         if let Some(end) = flight.and_then(|flight| flight.end.as_ref()) {
@@ -1041,7 +1041,20 @@ impl Live {
 
     /// Whether `session` has a run in flight, whoever started it.
     pub(super) fn run_in_flight(&self, session: SessionId) -> bool {
-        self.runs.contains(&session)
+        self.runs.contains_key(&session)
+    }
+
+    /// How long the run in flight of `session` has gone.
+    fn run_gone(&self, session: SessionId) -> Option<Duration> {
+        self.runs.get(&session).map(Instant::elapsed)
+    }
+
+    /// The tool calls `session` is executing, with how long each ran.
+    fn running_calls(&self, session: SessionId) -> Vec<(ToolCallId, Duration)> {
+        let calls = self.calls.get(&session).into_iter().flatten();
+        calls
+            .map(|(id, began)| (id.clone(), began.elapsed()))
+            .collect()
     }
 
     /// Whether some connection holds the session `session` hangs under:
@@ -1224,11 +1237,12 @@ impl CliAcpAgent {
     }
 
     /// Tells an attaching client that session `id` has a run in flight,
-    /// whichever client started it, so it knows the session is busy
-    /// between the run's turns too.
+    /// whichever client started it, and how long it has gone, so it knows
+    /// the session is busy between the run's turns too.
     fn announce_run(&self, id: SessionId, ctx: Option<&PromptContext>) {
+        let gone = lock(&self.host.live).run_gone(id);
         if let Some(ctx) = ctx
-            && lock(&self.host.live).run_in_flight(id)
+            && let Some(gone) = gone
         {
             let _ = ctx.update(SessionUpdate::Run(RunUpdate {
                 phase: RunPhase::Start,
@@ -1236,12 +1250,13 @@ impl CliAcpAgent {
                 error: None,
                 turn: None,
                 at: None,
-                took_ms: None,
+                took_ms: Some(super::millis(gone)),
             }));
         }
     }
 
-    /// Replays a live stream and retains its tool and attempt ownership.
+    /// Replays a live stream and the tool calls that run, and retains its
+    /// tool and attempt ownership.
     fn replay_flight(
         &self,
         session: SessionId,
@@ -1293,6 +1308,14 @@ impl CliAcpAgent {
                 }
             };
             if let Some(update) = update {
+                let _ = send_update(ctx.peer(), client, update);
+            }
+        }
+        let calls = lock(&self.host.live).running_calls(session);
+        for (id, ran) in calls {
+            let started = to_update(&mut seed.seen, &LoopEvent::ToolExecutionStart { id });
+            if let Some(update) = started {
+                let update = super::sessions::timed(update, Some(super::millis(ran)));
                 let _ = send_update(ctx.peer(), client, update);
             }
         }

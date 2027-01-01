@@ -123,8 +123,9 @@ impl SessionTimes {
             self.run_ends.clear();
             self.tools.clear();
         }
-        if (session.in_flight() || session.compacting) && self.run_started.is_none() {
-            self.run_started = Some(now);
+        let joined = self.run_started.is_none();
+        if (session.in_flight() || session.compacting) && joined {
+            self.run_started = Some(ago(now, session.run_gone_ms));
         }
         let last = items.len().checked_sub(1);
         for (ix, item) in items.iter().enumerate() {
@@ -147,8 +148,8 @@ impl SessionTimes {
                 TranscriptItem::ToolCall(call) => match call.status {
                     ToolCallStatus::Pending | ToolCallStatus::InProgress => {
                         if session.in_flight() {
-                            self.tools.entry(ix).or_insert(Span {
-                                start: now,
+                            self.tools.entry(ix).or_insert_with(|| Span {
+                                start: ago(now, call.took_ms),
                                 took: None,
                             });
                         }
@@ -160,9 +161,7 @@ impl SessionTimes {
                         None => close(self.tools.get_mut(&ix), now),
                     },
                 },
-                TranscriptItem::User { steered: false, .. }
-                    if ix >= self.seen && self.run_started.is_some() =>
-                {
+                TranscriptItem::User { steered: false, .. } if ix >= self.seen && !joined => {
                     self.run_started = Some(now);
                 }
                 TranscriptItem::TurnEnd {
@@ -170,10 +169,8 @@ impl SessionTimes {
                     took_ms: Some(ms),
                     ..
                 } => {
-                    self.run_ends.entry(ix).or_insert(RunEnd {
-                        at: *at,
-                        took: Duration::from_millis(*ms),
-                    });
+                    let took = Duration::from_millis(*ms);
+                    self.run_ends.insert(ix, RunEnd { at: *at, took });
                 }
                 TranscriptItem::TurnEnd { reason, .. } if ix >= self.seen => {
                     if *reason != Some(TurnReason::ToolCalls)
@@ -225,6 +222,13 @@ fn remap<T>(values: &mut HashMap<usize, T>, removed: &[usize]) {
                 .map(|before| (ix - before, value))
         })
         .collect();
+}
+
+/// The moment `gone` milliseconds before `now`, or `now` itself when the
+/// clock does not reach back that far.
+fn ago(now: Instant, gone: Option<u64>) -> Instant {
+    let gone = Duration::from_millis(gone.unwrap_or_default());
+    now.checked_sub(gone).unwrap_or(now)
 }
 
 /// A span that took `ms` milliseconds, as recorded, seen at `now`.
@@ -401,6 +405,37 @@ mod tests {
         let took = |ix| times.run_end(ix).map(|end| end.took);
         assert_eq!(took(1), Some(Duration::from_secs(25)));
         assert_eq!(took(3), Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_run_joined_midway_is_timed_from_its_own_start() {
+        let start = Instant::now() + Duration::from_secs(60);
+        let mut session = Session::new("s1");
+        let mut running = call("c1", ToolCallStatus::InProgress);
+        if let TranscriptItem::ToolCall(call) = &mut running {
+            call.took_ms = Some(20_000);
+        }
+        let prompt = TranscriptItem::User {
+            content: Vec::new(),
+            steered: false,
+        };
+        session.items = vec![prompt, running];
+        session.in_run = true;
+        session.run_gone_ms = Some(30_000);
+        let mut times = SessionTimes::default();
+        times.observe(&session, start, 100);
+        session.items[1] = call("c1", ToolCallStatus::Completed);
+        session.items.push(TranscriptItem::TurnEnd {
+            reason: Some(TurnReason::NoToolCalls),
+            at: None,
+            took_ms: None,
+            fields: Vec::new(),
+            turn: None,
+        });
+        times.observe(&session, start + Duration::from_secs(5), 105);
+        assert_eq!(times.tool(1), Some(Duration::from_secs(25)));
+        let end = times.run_end(2).map(|end| end.took);
+        assert_eq!(end, Some(Duration::from_secs(35)));
     }
 
     #[test]

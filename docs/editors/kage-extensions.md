@@ -102,7 +102,7 @@ that method handles both images and audio.
 | `sessionUpdate` | Fields | Meaning |
 | --- | --- | --- |
 | `_kage/turn` | `phase` (`start`, `end`), `reason?` (`tool_calls`, `no_tool_calls`), `at?`, `tookMs?`, `turn?` | One provider round trip of the running prompt. A loaded session's history closes each run that ended with an `end` carrying when it ended (`at`, Unix seconds), how long it took and its name for `_kage/turn_field` (`turn`). |
-| `_kage/run` | `phase` (`start`, `end`), `stopReason?`, `error?`, `turn?`, `at?`, `tookMs?` | One live run of the session, from its first turn to its last. A run starts for a `session/prompt`, and also on its own when a background agent's result wakes the session. An `end` carries what `session/prompt` answers for that run: `stopReason` when it did not fail, otherwise the `error` message. The `end` of a prompted run comes before the prompt's answer. A run that cannot start, such as one naming an unknown model, sends an `end` without a `start`. The `end` of a run that added to the conversation says when it ended (`at`, Unix seconds), how long it took and its name for `_kage/turn_field` (`turn`). |
+| `_kage/run` | `phase` (`start`, `end`), `stopReason?`, `error?`, `turn?`, `at?`, `tookMs?` | One live run of the session, from its first turn to its last. A run starts for a `session/prompt`, and also on its own when a background agent's result wakes the session. An `end` carries what `session/prompt` answers for that run: `stopReason` when it did not fail, otherwise the `error` message. The `start` a client hears when it attaches during a run says how long that run has gone (`tookMs`). The `end` of a prompted run comes before the prompt's answer. A run that cannot start, such as one naming an unknown model, sends an `end` without a `start`. The `end` of a run that added to the conversation says when it ended (`at`, Unix seconds), how long it took and its name for `_kage/turn_field` (`turn`). |
 | `_kage/turn_field` | `turn`, `package`, `name`, `text` | A plugin tells something about a run that ended, such as its speed, to show where the run ends. The same `package` and `name` replace the earlier text, and an empty `text` removes it. It follows the end that names the `turn`, at any time, and comes again when the session is loaded. |
 | `_kage/message` | `messageId`, `phase` (`start`, `end`) | One provider attempt. Output after `start` is provisional; a matching `end` commits it. Sent only with `attemptOutput`. |
 | `_kage/provider_retry` | `messageId?`, `attempt`, `maxAttempts`, `waitSecs`, `waitMs`, `requestedSecs?`, `error` | Discard the named attempt's provisional output, then show a retry notice. `attempt` is the one-based retry count, `waitMs` the actual backoff, and `requestedSecs` the provider's requested delay when supplied. Without `messageId`, no output is discarded. Sent only with `attemptOutput`, instead of a plain retry notice. |
@@ -125,7 +125,9 @@ reuse tool-call IDs, so forget the discarded calls' tracking too.
 
 A loaded session's history also carries the durations the engine
 recorded: `_meta.kage.durationMs` on each `agent_thought_chunk` and on
-the `tool_call_update` that ends each tool call.
+the `tool_call_update` that ends each tool call. A call that runs while a
+client attaches gets an `in_progress` update that says how long it has
+run so far.
 
 The `session/request_permission` request of an `edit` call, and of a
 `write` that replaces a file, carries the change to the file as a unified

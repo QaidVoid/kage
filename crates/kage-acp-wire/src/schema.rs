@@ -3113,13 +3113,14 @@ pub struct RunUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The name of the turn that a [`TurnFieldUpdate`] uses. Present, like
-    /// `at` and `took_ms`, on the `end` of a run that made one.
+    /// `at`, on the `end` of a run that made one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<String>,
     /// When the turn ended, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
-    /// How long the turn took, in milliseconds.
+    /// How long the turn took, in milliseconds. On the `start` a client
+    /// hears when it attaches during a run, how long that run has gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
 }

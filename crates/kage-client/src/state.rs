@@ -259,6 +259,9 @@ pub struct Session {
     /// Whether a `_kage/run` started and has not ended yet, whichever
     /// client prompted it. A run spans every turn it takes.
     pub in_run: bool,
+    /// How long the run in flight had gone when this client joined it, in
+    /// milliseconds.
+    pub run_gone_ms: Option<u64>,
     /// What the run in flight received from the model so far, which
     /// [`Self::received`] counts in tokens.
     pub incoming: Option<Received>,
@@ -371,6 +374,7 @@ impl Session {
     pub(crate) fn mark_run(&mut self, run: RunUpdate) {
         let started = run.phase == RunPhase::Start;
         self.in_run = started;
+        self.run_gone_ms = run.took_ms.filter(|_| started);
         self.unanswered = None;
         if !started {
             self.end_calls();
@@ -379,13 +383,16 @@ impl Session {
             let since_prompt = self.items.iter_mut().rev();
             let end = since_prompt
                 .take_while(|item| !matches!(item, TranscriptItem::User { .. }))
-                .find_map(|item| match item {
-                    TranscriptItem::TurnEnd { turn, .. } => Some(turn),
-                    _ => None,
-                });
+                .find(|item| matches!(item, TranscriptItem::TurnEnd { .. }));
             match end {
-                Some(turn) => *turn = run.turn,
-                None => {
+                Some(TranscriptItem::TurnEnd {
+                    at, took_ms, turn, ..
+                }) => {
+                    *at = run.at;
+                    *took_ms = run.took_ms;
+                    *turn = run.turn;
+                }
+                _ => {
                     self.unanswered = Some(TranscriptItem::TurnEnd {
                         reason: None,
                         at: run.at,
@@ -1100,7 +1107,8 @@ pub struct ToolCallItem {
     pub content: Vec<ToolCallContent>,
     /// Structured output, when the call finished with one.
     pub raw_output: Option<Value>,
-    /// How long it ran, as recorded, on a replayed call.
+    /// How long it ran, as recorded, on a replayed call. On a call in
+    /// progress, how long it had run when this client joined.
     pub took_ms: Option<u64>,
 }
 
@@ -1154,8 +1162,9 @@ impl ToolCallItem {
         if let Some(kind) = update.kind {
             self.kind = kind;
         }
-        if let Some(status) = update.status {
+        if let Some(status) = update.status.filter(|status| *status != self.status) {
             self.status = status;
+            self.took_ms = None;
         }
         if update.raw_input.is_some() {
             self.input.clone_from(&update.raw_input);

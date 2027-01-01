@@ -7215,12 +7215,50 @@ fn a_kage_client_attaching_mid_run_hears_the_run_began() {
     assert!(
         updates
             .iter()
-            .any(|p| p["update"]
-                == serde_json::json!({"sessionUpdate": "_kage/run", "phase": "start"})),
+            .map(|params| &params["update"])
+            .any(|it| it["sessionUpdate"] == "_kage/run" && it["phase"] == "start"),
         "{updates:#?}"
     );
     h.release.send(()).unwrap();
     prompt_end.recv_timeout(WAIT).unwrap().unwrap();
+}
+
+#[test]
+fn a_client_that_joins_a_run_hears_how_long_it_and_its_command_have_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let session = record(dir.path(), &cwd, "mock/m", 0, &[]);
+    let input = serde_json::json!({"command": "while [ ! -e stop ]; do sleep 0.02; done"});
+    let h = serve(
+        vec![tool_turn("call_1", "shell", input), text_turn("done")],
+        dir.path(),
+        dir.path(),
+    );
+    let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+    h.client.request("session/resume", params.clone()).unwrap();
+    let end = prompt_async(&h.client, &session, "go");
+    while updates_until(&h.inbox, &session, "tool_call_update")
+        .last()
+        .is_some_and(|params| params["update"]["status"] != "in_progress")
+    {}
+    std::thread::sleep(Duration::from_millis(50));
+
+    let late = h.connect();
+    late.client.request("session/load", params).unwrap();
+    let updates = drain(&late.inbox);
+    let updates: Vec<_> = updates.iter().map(|params| &params["update"]).collect();
+    let run = updates.iter().find(|it| it["sessionUpdate"] == "_kage/run");
+    assert!(
+        run.unwrap()["tookMs"].as_u64().unwrap() >= 50,
+        "{updates:?}"
+    );
+    let call = updates.iter().find(|it| it["status"] == "in_progress");
+    let call = call.expect("the command runs");
+    assert_eq!(call["toolCallId"], "call_1");
+    assert!(call["_meta"]["kage"]["durationMs"].as_u64().unwrap() >= 50);
+
+    std::fs::write(dir.path().join("stop"), "").unwrap();
+    end.recv_timeout(WAIT).unwrap().unwrap();
 }
 
 #[test]

@@ -71,6 +71,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use kage_acp::acp::{
     AgentCapabilities, AgentMeta, AuthSetRequest, CloseSessionRequest, CloseSessionResponse,
@@ -530,6 +531,11 @@ impl PromptEnd {
             took_ms: self.turn.map(|turn| turn.took_ms),
         }
     }
+}
+
+/// `time` in whole milliseconds, as the protocol carries it.
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Host bookkeeping for one external open. Announcing resolves it after the

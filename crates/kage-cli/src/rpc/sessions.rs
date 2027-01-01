@@ -1431,7 +1431,7 @@ fn run_end(start: &Message, last: MessageId, at: DateTime<Utc>) -> Option<Sessio
         phase: TurnPhase::End,
         reason: Some(TurnReason::NoToolCalls),
         at: Some(at.timestamp()),
-        took_ms: Some(u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+        took_ms: Some(super::millis(took)),
         turn: Some(last.to_string()),
     }))
 }
@@ -1465,7 +1465,7 @@ fn recorded_ms(
             let took = (message.ts - called.remove(&call_id.to_string())?)
                 .to_std()
                 .ok()?;
-            Some(u64::try_from(took.as_millis()).unwrap_or(u64::MAX))
+            Some(super::millis(took))
         }
         _ => None,
     }
@@ -1473,7 +1473,7 @@ fn recorded_ms(
 
 /// `update` with the recorded duration `ms` on its thought chunk or
 /// tool call update.
-fn timed(mut update: SessionUpdate, ms: Option<u64>) -> SessionUpdate {
+pub(super) fn timed(mut update: SessionUpdate, ms: Option<u64>) -> SessionUpdate {
     if ms.is_none() {
         return update;
     }

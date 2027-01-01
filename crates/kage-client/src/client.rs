@@ -532,8 +532,17 @@ impl Client {
 
     /// Takes the session `id`, which is not recorded any more, out of
     /// [`State::directory`].
-    pub fn unlist_session(&mut self, id: &str) {
+    fn unlist_session(&mut self, id: &str) {
         self.state.directory.retain(|it| it.session_id != id);
+    }
+
+    /// Forgets the session `id`, which is not recorded any more, and returns
+    /// what was held for it, such as a draft and prompts that were not sent.
+    pub fn forget_session(&mut self, id: &str) -> Option<Session> {
+        self.unlist_session(id);
+        self.attempts.remove(id);
+        self.latest_open.remove(id);
+        self.state.sessions.remove(id)
     }
 
     /// Asks for one page of a listing that already requested `seen`.

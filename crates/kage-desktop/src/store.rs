@@ -1108,11 +1108,14 @@ impl Store {
         );
     }
 
-    /// Puts `prompt` into the composer of `session`, above what it holds.
+    /// Puts `prompt` into the composer of `session`, above what it holds, or
+    /// on the start screen when that session is gone.
     fn put_above(&mut self, session: &str, prompt: Draft) {
         if self.active.as_deref() == Some(session) {
             let kept = self.returned_prompt.take().unwrap_or_default();
             self.returned_prompt = Some(prompt.above(kept));
+        } else if self.state().session(session).is_none() {
+            self.give_back(Some(prompt));
         } else {
             let kept = self.state().session(session).and_then(|s| s.draft.clone());
             let draft = prompt.above(kept.unwrap_or_default());
@@ -1763,8 +1766,9 @@ impl Store {
     /// once, and a second failure says the transcript could not be
     /// restored, with the engine's reason, instead of leaving an empty
     /// transcript silently. A session that is not recorded any more leaves
-    /// the list and the screen. `failure` is the engine's message when the
-    /// load failed.
+    /// the list and the screen, and what was written there and not sent
+    /// moves to the start screen. `failure` is the engine's message when
+    /// the load failed.
     ///
     /// Returns the session a successful load brought back.
     fn settle_load(&mut self, id: u64, failure: Option<&str>) -> Option<String> {
@@ -1774,10 +1778,12 @@ impl Store {
         };
         if reason.starts_with("unknown session") {
             let title = self.display_title(&session);
-            self.client.unlist_session(&session);
+            let gone = self.client.forget_session(&session);
+            self.edits.remove(&session);
             if self.active.as_deref() == Some(session.as_str()) {
                 self.show_welcome();
             }
+            self.move_unsent(&session, gone);
             self.note(
                 NoticeTone::Warn,
                 format!("\"{title}\" does not exist any more. It was probably deleted."),
@@ -1804,6 +1810,32 @@ impl Store {
             .unwrap_or_else(|| self.cwd.clone());
         self.load(&session, &cwd, true);
         None
+    }
+
+    /// Moves the prompts of `id` that were not sent, and the one being
+    /// written, to the start screen. `gone` is what was held for the
+    /// session.
+    fn move_unsent(&mut self, id: &str, gone: Option<Session>) {
+        let Some(gone) = gone else {
+            return;
+        };
+        let mut unsent: Vec<_> = gone
+            .queue
+            .iter()
+            .map(|held| Draft::from_blocks(&held.prompt))
+            .collect();
+        if self.drafted.as_deref() == Some(id) {
+            self.drafted = None;
+            unsent.push(std::mem::take(&mut self.welcome_draft));
+        } else {
+            unsent.extend(gone.draft);
+        }
+        unsent.retain(|draft| *draft != Draft::default());
+        let moved = unsent
+            .into_iter()
+            .rev()
+            .reduce(|below, draft| draft.above(below));
+        self.give_back(moved);
     }
 
     /// Loads session `id` again once the kage process that recorded it
@@ -6209,6 +6241,38 @@ mod tests {
         assert!(store.take_outgoing().is_empty(), "no second try");
         let notes = store.take_notes();
         assert!(notes.iter().any(|note| note.text.contains("deleted")));
+        assert!(store.state().sessions.is_empty(), "it left the sidebar");
+    }
+
+    #[test]
+    fn a_deleted_session_leaves_what_was_written_in_it_on_the_start_screen() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        store.set_active("s1");
+        store.follow_draft(Draft::default);
+        let _ = store.submit("go");
+        let _ = store.submit("then this");
+        store.keep_draft(Some("s2"), "for the other".into());
+
+        store.set_connect(State::Connecting);
+        store.set_connect(State::Connected);
+        run_commands(&mut store);
+        let asked = store.take_outgoing();
+        let loads = asked.iter().map(Frame::to_value);
+        for load in loads.filter(|frame| frame["method"] == "session/load") {
+            store.absorb(Frame::Failure {
+                id: RequestId::Number(load["id"].as_u64().unwrap()),
+                error: kage_client::RpcError::new(-32602, "unknown session"),
+            });
+        }
+        assert!(store.active.is_none());
+        let shown = || panic!("what the box shows stays there");
+        assert!(store.follow_draft(shown).is_none());
+        let moved = store.take_returned_prompt().expect("the box gets them");
+        for text in ["go", "then this", "for the other"] {
+            assert!(moved.text.contains(text), "{text}: {}", moved.text);
+        }
     }
 
     #[test]

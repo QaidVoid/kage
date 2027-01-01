@@ -36,7 +36,7 @@ thread_local! {
         }, "lab": {
             "base_url": "http://lab:11434/v1",
             "api_key_env": "",
-            "models": [{"id": "old", "name": "Old"}]
+            "models": [{"id": "old", "name": "Old", "context": 50000}]
         }, "moon": {
             "display_name": "Moon",
             "kind": "openai",
@@ -436,7 +436,7 @@ fn a_keyless_provider_stays_keyless_and_takes_the_models_its_test_found() {
     let (mut app, state) = mount();
     click(&mut app, &state, "lab");
     click(&mut app, &state, "Test connection");
-    click(&mut app, &state, "Use the 2 models it serves");
+    click(&mut app, &state, "Add the 2 models it serves");
     let writes = click(&mut app, &state, "Save");
 
     let write = writes
@@ -447,9 +447,11 @@ fn a_keyless_provider_stays_keyless_and_takes_the_models_its_test_found() {
     assert_eq!(
         write["value"]["models"],
         json!([
+            {"id": "old", "name": "Old", "context": 50000},
             {"id": "qwen3"},
             {"id": "llama4", "name": "Llama 4", "context": 128000}
-        ])
+        ]),
+        "what was typed stays"
     );
 }
 
@@ -549,7 +551,7 @@ fn a_registered_provider_is_not_offered_the_models_its_test_found() {
         find(&app, "Connected: 2 models").is_some(),
         "the test passed"
     );
-    assert!(find(&app, "Use the 2 models it serves").is_none());
+    assert!(find(&app, "Add the 2 models it serves").is_none());
 }
 
 /// The value the one write to `path` in `writes` carries.

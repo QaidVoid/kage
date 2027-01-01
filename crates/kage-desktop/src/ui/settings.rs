@@ -45,7 +45,7 @@ use super::brand;
 use super::bridge::{AppState, McpRow, OptionRow, ProviderRow, ToolRuleRow};
 #[cfg(not(target_arch = "wasm32"))]
 use super::images;
-use super::settings_data::{put, saved_entry, unless_empty};
+use super::settings_data::{line_id, model_line, put, saved_entry, unless_empty};
 
 /// One provider logo slot: loading, fetched, or known missing.
 #[derive(Clone)]
@@ -2627,21 +2627,24 @@ impl ProviderPanel {
         self.acp_open.set(Some(name.to_owned()));
     }
 
-    /// The model lines a successful connection test found, when it found
-    /// any, for a custom provider to take instead of typing them.
-    fn tested_models(&self) -> Option<String> {
+    /// The model lines a successful connection test found that the form does
+    /// not have yet, for a custom provider to add instead of typing them.
+    fn found_models(&self) -> Vec<String> {
         self.providers.with(|_| ());
-        let request = self.test.get()?;
+        let listed = self.models.get();
+        let listed: Vec<&str> = listed.lines().map(line_id).collect();
+        let Some(request) = self.test.get() else {
+            return Vec::new();
+        };
         let store = self.store.borrow();
-        let result = store.test_result(request).filter(|result| result.ok)?;
-        let lines: Vec<String> = result
-            .models
-            .iter()
-            .map(|model| {
-                super::settings_data::model_line(&model.id, model.name.as_deref(), model.context)
-            })
-            .collect();
-        (!lines.is_empty()).then(|| lines.join("\n"))
+        store
+            .test_result(request)
+            .filter(|result| result.ok)
+            .into_iter()
+            .flat_map(|result| &result.models)
+            .filter(|model| !listed.contains(&model.id.as_str()))
+            .map(|model| model_line(&model.id, model.name.as_deref(), model.context))
+            .collect()
     }
 
     fn parsed_headers(&self) -> std::collections::BTreeMap<String, String> {
@@ -3427,26 +3430,29 @@ impl ProviderPanel {
             .child(show(
                 {
                     let this = this.clone();
-                    move || !registered && this.tested_models().is_some()
+                    move || !registered && !this.found_models().is_empty()
                 },
                 {
                     let this = this.clone();
                     move || {
-                        let count = this
-                            .tested_models()
-                            .map_or(0, |lines| lines.lines().count());
+                        let found = this.found_models().len();
                         let fill = this.clone();
                         row().child(form_button(
-                            if count == 1 {
-                                "Use the 1 model it serves".to_owned()
+                            if found == 1 {
+                                "Add the 1 model it serves".to_owned()
                             } else {
-                                format!("Use the {count} models it serves")
+                                format!("Add the {found} models it serves")
                             },
                             Press::Plain,
                             move || {
-                                if let Some(lines) = fill.tested_models() {
-                                    fill.models.set(lines);
+                                let mut lines = fill.models.get().trim_end().to_owned();
+                                for line in fill.found_models() {
+                                    if !lines.is_empty() {
+                                        lines.push('\n');
+                                    }
+                                    lines.push_str(&line);
                                 }
+                                fill.models.set(lines);
                             },
                         ))
                     }

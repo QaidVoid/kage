@@ -436,6 +436,12 @@ pub fn model_lines(models: &[serde_json::Value]) -> String {
         .join("\n")
 }
 
+/// The model id of a form line.
+#[must_use]
+pub fn line_id(line: &str) -> &str {
+    line.split('|').next().unwrap_or_default().trim()
+}
+
 /// One `id | name | context` form line, leaving out a name that is
 /// missing, empty or the id itself, and a context that is unknown.
 #[must_use]

@@ -1612,8 +1612,11 @@ impl Pump {
                     // The startup resume never opened: the wire names
                     // a session the agent does not know. Fall back to
                     // a new one off an empty wire, so its adoption
-                    // does not close the phantom.
+                    // does not close the phantom. What was asked of the
+                    // old session does not run in the new one.
                     self.wire.clear();
+                    let held = std::mem::take(&mut self.unadopted);
+                    self.unadopted = self.return_unopened(held);
                     self.request_new_session();
                     None
                 } else {
@@ -1638,23 +1641,7 @@ impl Pump {
             // asked; with no session at all it is dropped with a word.
             let held = std::mem::take(&mut self.unadopted);
             if !self.wire.is_empty() {
-                let (work, rest): (Vec<_>, Vec<_>) = held.into_iter().partition(cancellable);
-                for request in &work {
-                    let what = match request {
-                        RunRequest::RunShell(command) => format!("!{command}"),
-                        RunRequest::CompactNow => "/compact".to_owned(),
-                        _ => continue,
-                    };
-                    self.notice(
-                        NoticeLevel::Warning,
-                        format!("The session did not open, so {what} did not run."),
-                    );
-                }
-                self.return_held(
-                    work,
-                    "The session did not open, so the prompt was not sent.",
-                );
-                for request in rest {
+                for request in self.return_unopened(held) {
                     self.handle(request);
                 }
                 return;
@@ -1992,6 +1979,28 @@ impl Pump {
             switch.value
         );
         self.return_held(switch.held, &message);
+    }
+
+    /// Hands the work held for a session that did not open back to the App,
+    /// and returns the rest, such as a model pick.
+    fn return_unopened(&mut self, held: Vec<RunRequest>) -> Vec<RunRequest> {
+        let (work, rest): (Vec<_>, Vec<_>) = held.into_iter().partition(cancellable);
+        for request in &work {
+            let what = match request {
+                RunRequest::RunShell(command) => format!("!{command}"),
+                RunRequest::CompactNow => "/compact".to_owned(),
+                _ => continue,
+            };
+            self.notice(
+                NoticeLevel::Warning,
+                format!("The session did not open, so {what} did not run."),
+            );
+        }
+        self.return_held(
+            work,
+            "The session did not open, so the prompt was not sent.",
+        );
+        rest
     }
 
     /// Hands prompts held for a mode switch back to the App.
@@ -8153,9 +8162,17 @@ mod tests {
         );
 
         // A failed startup resume falls back to a new session and
-        // closes neither the phantom nor anything else.
-        let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
+        // closes neither the phantom nor anything else. What the user
+        // typed for the old session does not go to the new one.
+        let (mut pump, app, _dialogs, _feed, dir) = test_pump();
         pump.bootstrap(Some(Path::new("/sessions/resumed.jsonl")));
+        pump.handle(RunRequest::Submit {
+            text: "go on".to_owned(),
+            images: Vec::new(),
+            pastes: Box::default(),
+            queue: false,
+            session: None,
+        });
         // bootstrap flushed its frames to the transport, so the load's
         // request id is read from the pump's pending open.
         let load = RequestId::Number(
@@ -8182,6 +8199,18 @@ mod tests {
                 .any(|frame| frame.to_value()["method"] == "session/new"),
             "the fallback asks for a new session: {after:?}"
         );
+        let returned = app.try_iter().find_map(|envelope| match envelope.event {
+            kage_core::protocol::Event::Host(HostEvent::PromptWithdrawn { content, .. }) => content,
+            _ => None,
+        });
+        assert_eq!(
+            returned,
+            Some(vec![kage_core::Content::Text {
+                text: "go on".to_owned()
+            }])
+        );
+        answer_new(&mut pump, "s1");
+        assert!(!has_request(&pump.store.take_outgoing(), "session/prompt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

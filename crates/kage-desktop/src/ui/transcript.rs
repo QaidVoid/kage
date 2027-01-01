@@ -2180,6 +2180,24 @@ mod tests {
     }
 
     #[test]
+    fn a_todo_list_shows_once_after_other_calls() {
+        let titled = |title: &str| match call(ToolCallStatus::Completed) {
+            TranscriptItem::ToolCall(call) => TranscriptItem::ToolCall(ToolCallItem {
+                title: title.to_owned(),
+                ..call
+            }),
+            other => other,
+        };
+        let plan = || TranscriptItem::Plan {
+            entries: Vec::new(),
+        };
+        let listed = running(vec![titled("todo_list"), titled("agent"), plan()]);
+        assert!(crate::ui::detail::plan_comes_from_todo_tool(&listed, 2));
+        let planned = running(vec![titled("agent"), plan()]);
+        assert!(!crate::ui::detail::plan_comes_from_todo_tool(&planned, 1));
+    }
+
+    #[test]
     fn working_row_shows_while_a_run_waits_on_the_model() {
         let session = running(vec![call(ToolCallStatus::Completed)]);
         assert_eq!(working_label(&session), Some("Working"));

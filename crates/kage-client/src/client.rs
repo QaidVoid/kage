@@ -1835,6 +1835,9 @@ impl Client {
         session.running = false;
         session.in_turn = false;
         session.compacting = false;
+        if !session.in_run {
+            session.end_calls();
+        }
         let mut changes = vec![Change::Session {
             id: session_id.to_owned(),
         }];
@@ -2325,6 +2328,7 @@ impl Client {
                 if external_agent.is_some() {
                     session.external_agent = external_agent;
                 }
+                self.settle_calls(&session_id);
                 let mut changes = self.return_lost(&session_id);
                 changes.push(Change::Session { id: session_id });
                 changes
@@ -2833,6 +2837,9 @@ impl Client {
                 id: session_id.clone(),
             });
         }
+        if lands {
+            self.settle_calls(&session_id);
+        }
         changes.push(Change::HistoryPage {
             request: id,
             session_id,
@@ -2989,9 +2996,39 @@ impl Client {
         let agent = session.agents.entry(child.clone()).or_default();
         agent.merge(update);
         self.session_mut(&child).parent = Some(session_id.to_owned());
+        self.settle_calls(&child);
         vec![Change::Agents {
             id: session_id.into(),
         }]
+    }
+
+    /// Ends the open calls of `session_id` when nothing works on it. An
+    /// agent's session follows the state its parent reports.
+    fn settle_calls(&mut self, session_id: &str) {
+        let Some(session) = self.state.sessions.get(session_id) else {
+            return;
+        };
+        let over = match &session.parent {
+            None => is_idle(session),
+            Some(parent) => self
+                .state
+                .sessions
+                .get(parent)
+                .and_then(|parent| parent.agents.get(session_id))
+                .is_some_and(|agent| {
+                    matches!(
+                        agent.state,
+                        Some(
+                            SubagentState::Completed
+                                | SubagentState::Failed
+                                | SubagentState::Cancelled
+                        )
+                    )
+                }),
+        };
+        if over {
+            self.session_mut(session_id).end_calls();
+        }
     }
 
     /// Whether an open of `session_id` is still unanswered.

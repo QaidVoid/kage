@@ -705,8 +705,8 @@ pub fn reason_of(ask: &PermissionAsk) -> Option<String> {
 /// Builds the detail row for transcript item `index`, when it has one.
 ///
 /// A tool call that carries a diff, a plan, todos or subagents gets its
-/// own row; a plan update gets a todo row unless a `todo_list` call just
-/// produced it. Every other item returns `None`, and the caller draws
+/// own row; a plan update gets a todo row unless `todo_list` calls already
+/// show it. Every other item returns `None`, and the caller draws
 /// its ordinary text row.
 pub fn row_for_item(
     store: &Rc<StoreCell>,
@@ -856,24 +856,11 @@ pub(super) fn cursor_rail(cursor: RwSignal<Option<usize>>, index: usize) -> impl
 /// The width the vim cursor rail keeps beside every row.
 pub(super) const RAIL_W: f32 = 6.0;
 
-/// Whether the plan update at `ix` was just produced by a `todo_list`
-/// call, which already renders the same entries.
+/// Whether the plan at `ix` comes from `todo_list` calls, whose rows
+/// already show its entries.
 pub(super) fn plan_comes_from_todo_tool(session: &Session, ix: usize) -> bool {
-    session.items[..ix]
-        .iter()
-        .rev()
-        .find(|item| {
-            !matches!(
-                item,
-                TranscriptItem::TurnEnd {
-                    reason: Some(kage_client::wire::TurnReason::ToolCalls),
-                    ..
-                }
-            )
-        })
-        .is_some_and(
-            |item| matches!(item, TranscriptItem::ToolCall(call) if call.title == "todo_list"),
-        )
+    let mut before = session.items[..ix].iter().rev();
+    before.any(|item| matches!(item, TranscriptItem::ToolCall(call) if call.title == "todo_list"))
 }
 
 #[allow(clippy::too_many_arguments)]

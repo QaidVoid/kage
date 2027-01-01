@@ -13,6 +13,7 @@
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01KA5C0D1NG000000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Listed main.rs and lib.rs."}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01KA5C0D1NG000000000000001","update":{"sessionUpdate":"_kage/turn","phase":"end","reason":"no_tool_calls"}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01KA5C0D1NG000000000000000","update":{"sessionUpdate":"subagent_update","subagentSessionId":"01KA5C0D1NG000000000000001","state":"completed"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01KA5C0D1NG000000000000000","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-agent","status":"completed","content":[{"type":"content","content":{"type":"text","text":"two files"}}]}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01KA5C0D1NG000000000000000","update":{"sessionUpdate":"_kage/turn","phase":"end","reason":"tool_calls"}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01KA5C0D1NG000000000000000","update":{"sessionUpdate":"_kage/turn","phase":"start"}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"01KA5C0D1NG000000000000000","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Found main.rs and lib.rs."}}}}

@@ -715,11 +715,7 @@ fn the_subagent_fixture_builds_the_agent_tree_and_the_child_transcript() {
         other => panic!("expected the agent call, got {other:?}"),
     };
     assert_eq!(call.tool_call_id, "call-agent");
-    assert_eq!(
-        call.status,
-        ToolCallStatus::Pending,
-        "the parent call stays honest"
-    );
+    assert_eq!(call.status, ToolCallStatus::Completed);
     assert_eq!(own_prompt(&parent.items).len(), 4, "{:#?}", parent.items);
 
     let child = client.state().session(CHILD).unwrap();

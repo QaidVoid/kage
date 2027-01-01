@@ -6277,7 +6277,7 @@ mod tests {
                 "sessionUpdate": "subagent_update", "subagentSessionId": "child", "state": "completed"
             }}),
         });
-        assert_eq!(agent_events(&app, child), ["runend:Completed"]);
+        assert_eq!(agent_events(&app, child), ["end:", "runend:Completed"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

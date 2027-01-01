@@ -351,12 +351,30 @@ impl Session {
         fields.map(|fields| field.put(fields)).is_some()
     }
 
+    /// Ends the calls that are still open once nothing works on the session,
+    /// because a call that was stopped in the middle gets no result.
+    pub(crate) fn end_calls(&mut self) {
+        for item in &mut self.items {
+            if let TranscriptItem::ToolCall(call) = item
+                && matches!(
+                    call.status,
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress
+                )
+            {
+                call.status = ToolCallStatus::Failed;
+            }
+        }
+    }
+
     /// Marks a `_kage/run` started or ended, which starts the count of
     /// what it received anew. An end names the turn it closes.
     pub(crate) fn mark_run(&mut self, run: RunUpdate) {
         let started = run.phase == RunPhase::Start;
         self.in_run = started;
         self.unanswered = None;
+        if !started {
+            self.end_calls();
+        }
         if run.turn.is_some() {
             let since_prompt = self.items.iter_mut().rev();
             let end = since_prompt

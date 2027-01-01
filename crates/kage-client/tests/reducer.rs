@@ -1,7 +1,7 @@
 //! Reducer behavior on handcrafted frames: what the client records
 //! itself, what extension facts it keeps, and what survives a reload.
 
-use kage_acp_wire::{ClientCapabilities, ContentBlock, SubagentState};
+use kage_acp_wire::{ClientCapabilities, ContentBlock, SubagentState, ToolCallStatus};
 use kage_client::paste::Paste;
 use kage_client::{Change, Client, Draft, Frame, PromptOutcome, RequestId, TranscriptItem};
 use kage_core::user_text::Injected;
@@ -1879,6 +1879,45 @@ fn an_unloaded_session_collects_a_run_until_it_is_over() {
     );
     assert!(client.state().session("s1").unwrap().items.is_empty());
     assert!(client.reload("s1", 256).is_some());
+}
+
+#[test]
+fn a_call_no_run_works_on_any_more_is_over() {
+    let status = |client: &Client, id: &str| {
+        let items = &client.state().session(id).unwrap().items;
+        let call = items.iter().rev().find_map(|item| match item {
+            TranscriptItem::ToolCall(call) => Some(call.status),
+            _ => None,
+        });
+        call.expect("no call")
+    };
+    let call = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "shell", "status": "in_progress",
+    });
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/run", "phase": "start"}),
+    ));
+    client.handle(update("s1", &call));
+    assert_eq!(status(&client, "s1"), ToolCallStatus::InProgress);
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/run", "phase": "end", "stopReason": "cancelled"}),
+    ));
+    assert_eq!(status(&client, "s1"), ToolCallStatus::Failed);
+
+    let agent = |state: &str| {
+        json!({
+            "sessionUpdate": "subagent_update", "subagentSessionId": "c1", "name": "explore",
+            "state": state,
+        })
+    };
+    client.handle(update("s1", &agent("running")));
+    client.handle(update("c1", &call));
+    assert_eq!(status(&client, "c1"), ToolCallStatus::InProgress);
+    client.handle(update("s1", &agent("cancelled")));
+    assert_eq!(status(&client, "c1"), ToolCallStatus::Failed);
 }
 
 #[test]

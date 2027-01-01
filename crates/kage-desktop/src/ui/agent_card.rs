@@ -27,7 +27,7 @@ use super::detail::{AgentPhase, DetailState};
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_DANGER, KAGE_DANGER_SOFT, KAGE_DONE, KAGE_DONE_SOFT,
     KAGE_FAINT, KAGE_GHOST, KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_MUTED, KAGE_OK,
-    KAGE_OK_SOFT, KAGE_SUBTLE, KAGE_WARN, KAGE_WELL,
+    KAGE_OK_SOFT, KAGE_SUBTLE, KAGE_WARN, KAGE_WARN_SOFT, KAGE_WELL,
 };
 use crate::store::Store;
 
@@ -285,6 +285,12 @@ impl Tally {
                 format!("{} failed", self.failed),
                 KAGE_DANGER,
                 KAGE_DANGER_SOFT,
+            )
+        } else if self.cancelled > 0 {
+            (
+                format!("{} stopped", self.cancelled),
+                KAGE_WARN,
+                KAGE_WARN_SOFT,
             )
         } else if self.ended() == self.total {
             ("done".to_owned(), KAGE_OK, KAGE_OK_SOFT)

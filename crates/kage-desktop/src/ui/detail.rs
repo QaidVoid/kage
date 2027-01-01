@@ -315,6 +315,14 @@ impl DetailState {
             .clone()
     }
 
+    /// Forgets what was typed for every approval that is not among `open`.
+    /// A new connection counts its requests from the start, so nothing
+    /// typed for one of the old connection may outlast it.
+    fn forget_answered(&self, open: &[(&str, &PermissionAsk)]) {
+        let mut drafts = self.ask_drafts.borrow_mut();
+        drafts.retain(|id, _| open.iter().any(|(_, ask)| ask.request_id == *id));
+    }
+
     /// The approval of `asks` the card shows, and its place among them.
     fn shown<'a>(
         &self,
@@ -1223,6 +1231,7 @@ pub(super) fn approval_dock(state: &AppState) -> impl IntoElement + use<> {
         move || {
             tick.with(|_| ());
             let data = asks.borrow();
+            shown.forget_answered(&data.state().open_asks());
             shown
                 .shown(data.active_asks())
                 .map(|(_, _, ask)| (ask.request_id.clone(), format!("{ask:?}")))
@@ -1275,17 +1284,8 @@ pub fn approval_card(
     let (_, session, ask) = view.shown(data.active_asks())?;
     let (session_id, ask) = (session.to_owned(), ask.clone());
     let byline = data.state().asker_byline(&session_id);
-    let open_asks: HashSet<RequestId> = data
-        .state()
-        .open_asks()
-        .into_iter()
-        .map(|(_, ask)| ask.request_id.clone())
-        .collect();
     drop(data);
 
-    view.ask_drafts
-        .borrow_mut()
-        .retain(|id, _| open_asks.contains(id));
     view.shown_ask.set(Some(ask.request_id.clone()));
     view.typing.set(false);
     let title = ask_title(&ask);

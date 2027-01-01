@@ -912,6 +912,22 @@ fn the_card_moves_between_open_approvals_and_keeps_what_was_typed() {
     assert!(answer.to_string().contains("use just"), "{answer}");
 }
 
+#[test]
+fn what_was_typed_for_an_approval_ends_with_the_connection() {
+    let (mut app, state) = shell();
+    show_ask(&mut app, &state, "first", 901);
+    click(&mut app, "Edit the command first");
+    assert!(shows(&app, "Run it"));
+
+    state.store.borrow_mut().handshake(true);
+    state.refresh();
+    app.frame();
+    app.frame();
+    show_ask_about(&mut app, &state, "first", 901, "make other");
+    assert!(shows(&app, "make other"));
+    assert!(!shows(&app, "Run it"), "the field of the old approval");
+}
+
 /// Shows a question of `session` with two choices that can both be picked.
 fn show_question(app: &mut App, state: &AppState, session: &str, id: u64) {
     state.store.borrow_mut().absorb(Frame::Request {

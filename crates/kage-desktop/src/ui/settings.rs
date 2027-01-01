@@ -4445,9 +4445,9 @@ impl McpPanel {
 /// snapshot, edited in place.
 ///
 /// The rules for commands, files and sites come first, each with one action.
-/// A tool rule's default is one of three chips, each glob is a chip that removes
-/// itself when pressed, a `+ glob` chip opens a field that adds one, and the
-/// whole rule can be removed. Every write goes through `_kage/config/set`.
+/// A tool rule's default is one of three chips, each pattern is a chip that
+/// removes itself when pressed, a `+ Pattern` chip opens a field that adds one,
+/// and the whole rule can be removed. Every write goes through `_kage/config/set`.
 fn permissions(
     store: &Rc<StoreCell>,
     mode: &RwSignal<Option<String>>,
@@ -4743,19 +4743,11 @@ fn rule_set_group(
             }
             let mut table = settings_box();
             for (rule, action) in rules {
-                let name = mono_text(rule.clone(), 12.0)
-                    .text_color(KAGE_INK)
-                    .max_lines(Some(1));
                 let table_name = set.key();
                 table = table.child(
                     rule_frame()
-                        .child(
-                            column()
-                                .basis(px(160.0))
-                                .grow(1.0)
-                                .min_width(px(0.0))
-                                .child(name),
-                        )
+                        .wrap(true)
+                        .child(rule_name(rule.clone()))
                         .child(action_chips(&rows_store, table_name, &rule, &action))
                         .child(remove_rule_button(&rows_store, table_name, &rule)),
                 );
@@ -4815,15 +4807,15 @@ fn action_chips(
 fn remove_rule_button(store: &Rc<StoreCell>, table: &'static str, rule: &str) -> Element<Panel> {
     let store = Rc::clone(store);
     let rule = rule.to_owned();
-    trash_button(move || {
+    trash_button(&rule.clone(), move || {
         store
             .borrow_mut()
             .config_set(&["permissions", table, &rule], None);
     })
 }
 
-/// The rule table: the field that names a new rule while it shows, the
-/// faint column header, and one row per tool or server rule.
+/// The rule table: the field that names a new rule while it shows, and one
+/// row per tool or server rule.
 fn rules_table(
     store: &Rc<StoreCell>,
     rules: &RwSignal<Vec<ToolRuleRow>>,
@@ -4859,9 +4851,8 @@ fn rules_table(
     }
     let mut table = settings_box().child(show(adding, field_row));
     if !empty {
-        table = table.child(rule_header());
         for rule in list {
-            table = table.child(rule_row(store, rule));
+            table = table.child(rule_row(store, &rule));
         }
         for (server, action) in entries {
             table = table.child(server_rule_row(store, &server, &action));
@@ -4950,51 +4941,6 @@ fn mode_card(
         ))
 }
 
-/// The rule table's faint header row: Tool, Default, Allow, Deny.
-fn rule_header() -> Element<Panel> {
-    let columns = [
-        ("Tool", MODE_TOOL_W),
-        ("Default", MODE_DEFAULT_W),
-        ("Allow", -1.0),
-        ("Deny", -1.0),
-    ];
-    let mut header = row()
-        .width(pct(100.0))
-        .padding_xy(Size {
-            width: 16.0,
-            height: 8.0,
-        })
-        .gap(Size {
-            width: 12.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .border_edges(Edges {
-            top: 1.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        })
-        .border_color(KAGE_SUBTLE);
-    for (text, width) in columns {
-        let column = panel()
-            .shrink(0.0)
-            .child(label(text).font_size(12.0).text_color(KAGE_FAINT));
-        header = header.child(if width < 0.0 {
-            column.basis(px(160.0)).grow(1.0).min_width(px(0.0))
-        } else {
-            column.width(px(width))
-        });
-    }
-    header.child(panel().width(px(MODE_REMOVE_W)).shrink(0.0))
-}
-
-/// The widths of the rule table's tool, default and remove columns; the
-/// allow and deny columns split what remains.
-const MODE_TOOL_W: f32 = 180.0;
-const MODE_DEFAULT_W: f32 = 132.0;
-const MODE_REMOVE_W: f32 = 22.0;
-
 /// One rule's default chip, filled in its tone when it is the rule's
 /// default, faint otherwise.
 fn action_chip(action: &'static str, on: bool, on_press: impl Fn() + 'static) -> Element<Panel> {
@@ -5034,12 +4980,12 @@ fn action_chip(action: &'static str, on: bool, on_press: impl Fn() + 'static) ->
         }))
 }
 
-/// One glob of a rule as a chip with its remove mark inside. Pressing it
-/// removes the glob.
-fn glob_chip(glob: String, deny: bool, on_press: impl Fn() + 'static) -> Element<Panel> {
+/// One pattern of a rule as a chip with its remove mark inside. Pressing it
+/// removes the pattern.
+fn pattern_chip(pattern: String, deny: bool, on_press: impl Fn() + 'static) -> Element<Panel> {
     let tone = if deny { Tone::danger() } else { Tone::plain() };
     row()
-        .shrink(0.0)
+        .max_width(pct(100.0))
         .padding_xy(Size {
             width: 8.0,
             height: 1.0,
@@ -5054,11 +5000,16 @@ fn glob_chip(glob: String, deny: bool, on_press: impl Fn() + 'static) -> Element
         .border_color(tone.line)
         .corner_radius(9.0)
         .role(Role::Button)
-        .accessible_label(format!("Remove {glob}"))
+        .accessible_label(format!("Remove {pattern}"))
         .activate_on_keys()
         .cursor(Cursor::Pointer)
         .on_press(on_press)
-        .child(mono_text(glob, 10.5).text_color(tone.fg).max_lines(Some(1)))
+        .child(
+            mono_text(pattern, 10.5)
+                .text_color(tone.fg)
+                .max_lines(Some(1))
+                .min_width(px(0.0)),
+        )
         .child(icon_at(
             include_str!("../../assets/icons/x.svg"),
             10.0,
@@ -5066,8 +5017,8 @@ fn glob_chip(glob: String, deny: bool, on_press: impl Fn() + 'static) -> Element
         ))
 }
 
-/// The dashed chip that adds a glob of a rule.
-fn add_glob_chip(on_press: impl Fn() + 'static) -> Element<Panel> {
+/// The dashed chip that opens the field for a pattern.
+fn add_pattern_chip(name: String, on_press: impl Fn() + 'static) -> Element<Panel> {
     panel()
         .shrink(0.0)
         .padding_xy(Size {
@@ -5075,252 +5026,208 @@ fn add_glob_chip(on_press: impl Fn() + 'static) -> Element<Panel> {
             height: 3.0,
         })
         .border(1.0)
-        .border_color(KAGE_SUBTLE)
+        .border_color(KAGE_LINE)
         .border_dash(Some(Dash::new([3.0, 3.0])))
         .corner_radius(8.0)
         .role(Role::Button)
-        .accessible_label("Add a glob")
+        .accessible_label(name)
         .activate_on_keys()
         .cursor(Cursor::Pointer)
         .on_press(on_press)
-        .child(mono_text("+ glob", 11.0).text_color(KAGE_FAINT))
+        .child(label("+ Pattern").font_size(11.0).text_color(KAGE_MUTED))
 }
 
-/// The 13px trash button that removes a whole rule.
-fn trash_button(on_press: impl Fn() + 'static) -> Element<Panel> {
+/// A small button that is only an icon, called `name`.
+fn icon_button(
+    svg: &'static str,
+    name: impl Into<String>,
+    on_press: impl Fn() + 'static,
+) -> Element<Panel> {
     panel()
-        .width(px(MODE_REMOVE_W))
-        .height(px(MODE_REMOVE_W))
+        .width(px(22.0))
+        .height(px(22.0))
         .shrink(0.0)
         .align_items(Align::Center)
         .justify_content(Justify::Center)
         .corner_radius(6.0)
         .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
         .role(Role::Button)
-        .accessible_label("Remove the rule")
+        .accessible_label(name.into())
         .activate_on_keys()
         .cursor(Cursor::Pointer)
         .on_press(on_press)
-        .child(icon_at(
-            include_str!("../../assets/icons/trash.svg"),
-            13.0,
-            KAGE_FAINT,
-        ))
+        .child(icon_at(svg, 13.0, KAGE_MUTED))
 }
 
-/// One tool rule row: its name, the default chips, the allow and deny glob
-/// chips with a `+ glob` to add one, and a remove button.
-fn rule_row(store: &Rc<StoreCell>, rule: ToolRuleRow) -> AnyElement {
-    let tool = rule.tool.clone();
-    let current = rule.default.clone();
+/// The button that removes the rule called `name`.
+fn trash_button(name: &str, on_press: impl Fn() + 'static) -> Element<Panel> {
+    icon_button(
+        include_str!("../../assets/icons/trash.svg"),
+        format!("Remove the rule for {name}"),
+        on_press,
+    )
+}
+
+/// What a rule is for, in the column that takes the free width of its row.
+fn rule_name(name: impl Into<String>) -> Element<Panel> {
+    column()
+        .basis(px(160.0))
+        .grow(1.0)
+        .min_width(px(0.0))
+        .child(
+            mono_text(name.into(), 12.0)
+                .text_color(KAGE_INK)
+                .max_lines(Some(1)),
+        )
+}
+
+/// One tool rule row: its name, the default chips and a remove button, over
+/// its allow and deny patterns.
+fn rule_row(store: &Rc<StoreCell>, rule: &ToolRuleRow) -> AnyElement {
     let mut defaults = row().gap(Size {
         width: 2.0,
         height: 0.0,
     });
     for action in super::settings_data::RULE_ACTIONS {
         let store = Rc::clone(store);
-        let tool = tool.clone();
-        let rule_now = rule.clone();
-        let on = current == action;
-        defaults = defaults.child(action_chip(action, on, move || {
-            let mut next = rule_now.clone();
+        let now = rule.clone();
+        defaults = defaults.child(action_chip(action, rule.default == action, move || {
+            let mut next = now.clone();
             action.clone_into(&mut next.default);
-            write_rule(&store, &tool, &next);
+            write_rule(&store, &next);
         }));
     }
-
-    let add_glob = RwSignal::new(None::<bool>);
-    let glob_text = RwSignal::new(String::new());
-    let glob_field = {
-        let store = Rc::clone(store);
-        let tool = tool.clone();
-        let rule_now = rule.clone();
-        let glob_text = glob_text.clone();
-        let add_glob = add_glob.clone();
-        move || {
-            let store = Rc::clone(&store);
-            let tool = tool.clone();
-            let rule_now = rule_now.clone();
-            let glob_text = glob_text.clone();
-            let add_glob = add_glob.clone();
-            text_input(glob_text.clone())
-                .placeholder("glob, then Enter")
-                .width(px(140.0))
-                .on_key_first(move |event| {
-                    if !event.pressed || event.key != Key::Enter {
-                        return Handled::No;
-                    }
-                    let deny = add_glob.get() == Some(true);
-                    let glob = glob_text.get().trim().to_owned();
-                    if !glob.is_empty() {
-                        let mut next = rule_now.clone();
-                        if deny {
-                            next.deny.push(glob);
-                        } else {
-                            next.allow.push(glob);
-                        }
-                        write_rule(&store, &tool, &next);
-                    }
-                    glob_text.set(String::new());
-                    add_glob.set(None);
-                    Handled::Yes
-                })
-                .into_any()
-        }
-    };
-    let allow = if RuleSet::of_tool(&tool).is_some() {
-        row()
-    } else {
-        rule_glob_column(store, &rule, &tool, &add_glob, glob_field.clone(), false)
-    };
-    let deny = rule_glob_column(store, &rule, &tool, &add_glob, glob_field, true);
+    let mut patterns = row().width(pct(100.0)).wrap(true).gap(Size {
+        width: 24.0,
+        height: 6.0,
+    });
+    if RuleSet::of_tool(&rule.tool).is_none() {
+        patterns = patterns.child(rule_patterns(store, rule, false));
+    }
+    patterns = patterns.child(rule_patterns(store, rule, true));
     let remove_store = Rc::clone(store);
-    let remove_tool = tool.clone();
+    let tool = rule.tool.clone();
     rule_frame()
-        .child(
-            column().width(px(MODE_TOOL_W)).shrink(0.0).child(
-                mono_text(tool, 12.0)
-                    .text_color(KAGE_INK)
-                    .max_lines(Some(1)),
-            ),
-        )
-        .child(
-            column()
-                .width(px(MODE_DEFAULT_W))
-                .shrink(0.0)
-                .child(defaults),
-        )
-        .child(
-            column()
-                .basis(px(160.0))
-                .grow(1.0)
-                .min_width(px(0.0))
-                .child(allow),
-        )
-        .child(
-            column()
-                .basis(px(160.0))
-                .grow(1.0)
-                .min_width(px(0.0))
-                .child(deny),
-        )
-        .child(trash_button(move || {
+        .wrap(true)
+        .child(rule_name(rule.tool.clone()))
+        .child(defaults)
+        .child(trash_button(&rule.tool, move || {
             remove_store
                 .borrow_mut()
-                .config_set(&["permissions", "tools", &remove_tool], None);
+                .config_set(&["permissions", "tools", &tool], None);
         }))
+        .child(patterns)
         .into_any()
 }
 
-/// One rule's allow or deny glob column: the rule's chips, a `+ glob` chip
-/// that opens the field, and the field while it shows.
-fn rule_glob_column(
-    store: &Rc<StoreCell>,
-    rule: &ToolRuleRow,
-    tool: &str,
-    add_glob: &RwSignal<Option<bool>>,
-    glob_field: impl Fn() -> AnyElement + 'static,
-    deny: bool,
-) -> Element<Panel> {
-    let list = if deny {
-        rule.deny.clone()
+/// The allow or deny patterns of `rule`: a chip for each, and one that
+/// opens a field for another.
+fn rule_patterns(store: &Rc<StoreCell>, rule: &ToolRuleRow, deny: bool) -> Element<Panel> {
+    let (title, list) = if deny {
+        ("Deny", &rule.deny)
     } else {
-        rule.allow.clone()
+        ("Allow", &rule.allow)
     };
     let mut chips = row()
+        .max_width(pct(100.0))
         .wrap(true)
         .gap(Size {
             width: 4.0,
             height: 4.0,
         })
-        .align_items(Align::Center);
-    for glob in list {
-        let store = Rc::clone(store);
-        let tool = tool.to_owned();
-        let rule_now = rule.clone();
-        let glob_to_remove = glob.clone();
-        chips = chips.child(glob_chip(glob.clone(), deny, move || {
-            let mut next = rule_now.clone();
-            if deny {
-                next.deny.retain(|entry| entry != &glob_to_remove);
-            } else {
-                next.allow.retain(|entry| entry != &glob_to_remove);
-            }
-            write_rule(&store, &tool, &next);
+        .align_items(Align::Center)
+        .child(label(title).font_size(12.0).text_color(KAGE_MUTED));
+    for (index, pattern) in list.iter().enumerate() {
+        let (store, now) = (Rc::clone(store), rule.clone());
+        chips = chips.child(pattern_chip(pattern.clone(), deny, move || {
+            let mut next = now.clone();
+            next.patterns(deny).remove(index);
+            write_rule(&store, &next);
         }));
     }
-    let open = {
-        let add_glob = add_glob.clone();
-        move || add_glob.set(Some(deny))
-    };
-    chips = chips.child(show(
-        {
-            let add_glob = add_glob.clone();
-            move || add_glob.get() != Some(deny)
-        },
-        move || add_glob_chip(open.clone()),
-    ));
-    let close = {
-        let add_glob = add_glob.clone();
-        move || add_glob.set(None)
-    };
-    chips = chips.child(show(
-        {
-            let add_glob = add_glob.clone();
-            move || add_glob.get() == Some(deny)
-        },
+    let adding = RwSignal::new(false);
+    let text = RwSignal::new(String::new());
+    let submit: Rc<dyn Fn()> = Rc::new({
+        let (store, now) = (Rc::clone(store), rule.clone());
+        let (adding, text) = (adding.clone(), text.clone());
         move || {
-            row()
-                .gap(Size {
-                    width: 4.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .child(glob_field())
-                .child(icon_at(
-                    include_str!("../../assets/icons/x.svg"),
-                    12.0,
-                    KAGE_FAINT,
-                ))
-                .focusable()
-                .cursor(Cursor::Pointer)
-                .on_press(close.clone())
-        },
-    ));
+            let pattern = text.get().trim().to_owned();
+            adding.set(false);
+            if !pattern.is_empty() {
+                let mut next = now.clone();
+                next.patterns(deny).push(pattern);
+                write_rule(&store, &next);
+            }
+        }
+    });
+    let name = format!("Add a pattern to {title} of {}", rule.tool);
+    let (closed, opened, open, close) = (adding.clone(), adding.clone(), adding.clone(), adding);
     chips
+        .child(show(move || !closed.get(), {
+            let text = text.clone();
+            move || {
+                let (open, text) = (open.clone(), text.clone());
+                add_pattern_chip(name.clone(), move || {
+                    text.set(String::new());
+                    open.set(true);
+                })
+            }
+        }))
+        .child(show(
+            move || opened.get(),
+            move || {
+                let (enter, escape, x) = (Rc::clone(&submit), close.clone(), close.clone());
+                row()
+                    .gap(Size {
+                        width: 4.0,
+                        height: 0.0,
+                    })
+                    .align_items(Align::Center)
+                    .child(
+                        text_input(text.clone())
+                            .placeholder("Pattern, then Enter")
+                            .width(px(170.0))
+                            .autofocus()
+                            .on_key_first(move |event| match event.key {
+                                Key::Enter if event.pressed => {
+                                    enter();
+                                    Handled::Yes
+                                }
+                                Key::Escape if event.pressed => {
+                                    escape.set(false);
+                                    Handled::Yes
+                                }
+                                _ => Handled::No,
+                            }),
+                    )
+                    .child(icon_button(
+                        include_str!("../../assets/icons/x.svg"),
+                        "Close the field",
+                        move || x.set(false),
+                    ))
+            },
+        ))
 }
 
 /// One MCP server's fallback rule row: its default chips and a remove
 /// button, in the table the tool rules use.
 fn server_rule_row(store: &Rc<StoreCell>, server: &str, action: &str) -> AnyElement {
-    let label_text = if server == "*" {
-        "every MCP server".to_owned()
+    let name = if server == "*" {
+        "Every MCP server".to_owned()
     } else {
-        format!("mcp: {server}")
+        format!("MCP server {server}")
     };
     rule_frame()
-        .child(
-            column().width(px(MODE_TOOL_W)).shrink(0.0).child(
-                mono_text(label_text, 12.0)
-                    .text_color(KAGE_INK)
-                    .max_lines(Some(1)),
-            ),
-        )
-        .child(
-            column()
-                .width(px(MODE_DEFAULT_W))
-                .shrink(0.0)
-                .child(action_chips(store, "mcp", server, action)),
-        )
-        .child(column().basis(px(160.0)).grow(1.0).min_width(px(0.0)))
-        .child(column().basis(px(160.0)).grow(1.0).min_width(px(0.0)))
+        .wrap(true)
+        .child(rule_name(name))
+        .child(action_chips(store, "mcp", server, action))
         .child(remove_rule_button(store, "mcp", server))
         .into_any()
 }
 
 /// Writes `rule` back under permissions.tools.<tool>.
-fn write_rule(store: &Rc<StoreCell>, tool: &str, rule: &ToolRuleRow) {
-    let path = ["permissions", "tools", tool];
+fn write_rule(store: &Rc<StoreCell>, rule: &ToolRuleRow) {
+    let path = ["permissions", "tools", &rule.tool];
     let mut entry = saved_entry(store.borrow().config(), &path).unwrap_or_default();
     put(&mut entry, "default", unless_empty(&rule.default));
     put(&mut entry, "allow", Some(serde_json::json!(rule.allow)));

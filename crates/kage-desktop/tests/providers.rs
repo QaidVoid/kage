@@ -53,7 +53,11 @@ thread_local! {
             "disabled_tools": ["post"],
             "startup_timeout_secs": 60,
             "a_later_setting": {"kept": true}
-        }}}
+        }}},
+        "permissions": {
+            "tools": {"grep": {"default": "ask", "allow": [], "deny": ["*secret*"]}},
+            "commands": {"echo": "deny"}
+        }
     }));
 }
 
@@ -227,6 +231,30 @@ fn click(app: &mut App, state: &AppState, text: &str) -> Vec<Value> {
     sync(app, state)
 }
 
+/// Presses `key` with `modifiers` and lets it go.
+fn press(app: &mut App, key: Key, modifiers: Modifiers) {
+    for pressed in [true, false] {
+        app.handle_event(InputEvent::Key(KeyEvent {
+            key: key.clone(),
+            pressed,
+            repeat: false,
+            modifiers,
+            text: None,
+        }));
+    }
+}
+
+/// Types `text` into the focused field.
+fn type_text(app: &mut App, text: &str) {
+    for character in text.chars() {
+        press(
+            app,
+            Key::Character(character.to_string()),
+            Modifiers::default(),
+        );
+    }
+}
+
 /// Clicks the field showing `value`, selects its text and types `text`
 /// over it.
 fn type_over(app: &mut App, state: &AppState, value: &str, text: &str) {
@@ -236,21 +264,8 @@ fn type_over(app: &mut App, state: &AppState, value: &str, text: &str) {
         meta: cfg!(target_os = "macos"),
         ..Modifiers::default()
     };
-    let mut press = |key: Key, modifiers: Modifiers| {
-        for pressed in [true, false] {
-            app.handle_event(InputEvent::Key(KeyEvent {
-                key: key.clone(),
-                pressed,
-                repeat: false,
-                modifiers,
-                text: None,
-            }));
-        }
-    };
-    press(Key::Character("a".to_owned()), command);
-    for character in text.chars() {
-        press(Key::Character(character.to_string()), Modifiers::default());
-    }
+    press(app, Key::Character("a".to_owned()), command);
+    type_text(app, text);
     sync(app, state);
 }
 
@@ -557,5 +572,32 @@ fn saving_an_mcp_server_keeps_what_its_form_does_not_show() {
             "a_later_setting": {"kept": true}
         }),
         "another transport takes only its own fields"
+    );
+}
+
+#[test]
+fn closing_the_field_of_a_pattern_keeps_the_rule() {
+    let (mut app, state) = mount_at(4);
+    let open = "Add a pattern to Deny of grep";
+    click(&mut app, &state, open);
+    let writes = click(&mut app, &state, "Close the field");
+    assert!(writes.is_empty(), "{writes:?}");
+
+    click(&mut app, &state, open);
+    type_text(&mut app, "x");
+    press(&mut app, Key::Escape, Modifiers::default());
+    assert!(sync(&mut app, &state).is_empty());
+    assert!(
+        find(&app, open).is_some(),
+        "Escape closes the field, not the settings"
+    );
+
+    click(&mut app, &state, open);
+    type_text(&mut app, "*.key");
+    press(&mut app, Key::Enter, Modifiers::default());
+    let writes = sync(&mut app, &state);
+    assert_eq!(
+        written(&writes, &json!(["permissions", "tools", "grep"])),
+        &json!({"default": "ask", "allow": [], "deny": ["*secret*", "*.key"]})
     );
 }

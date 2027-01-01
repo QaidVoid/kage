@@ -165,6 +165,17 @@ pub struct ToolRuleRow {
     pub deny: Vec<String>,
 }
 
+impl ToolRuleRow {
+    /// The globs the rule denies or allows.
+    pub fn patterns(&mut self, deny: bool) -> &mut Vec<String> {
+        if deny {
+            &mut self.deny
+        } else {
+            &mut self.allow
+        }
+    }
+}
+
 /// One plugin listed on the Plugins settings page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginRow {

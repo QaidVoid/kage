@@ -295,20 +295,23 @@ fn answer_pending(store: &mut Store) {
                         },
                         "mcp": {"servers": {
                             "fetch": {"command": "uvx", "args": ["mcp-server-fetch"]},
-                            "docs": {"url": "https://docs.example/sse"}
+                            "docs": {"url": "https://docs.example/sse"},
+                            "database": {"command": "uvx", "args": ["mcp-server-sqlite"], "disabled": true}
                         }},
+                        "acp": {"agents": {"codex": {"command": "npx", "args": ["-y", "codex-acp"]}}},
                         "permissions": {
                             "commands": {"cargo test": "allow", "git push": "ask", "rm -rf": "deny"},
                             "edit": {"~/notes": "allow"},
                             "hosts": {"docs.rs": "allow"},
                             "tools": {
-                            "runs": {"default": "ask", "allow": ["kage:*"], "deny": ["rm -rf*"]}
-                        }},
+                            "runs": {"default": "ask", "allow": ["kage:*"], "deny": ["rm -rf*"]},
+                            "github__create_pull_request_review": {"default": "ask", "allow": [], "deny": []}
+                        }, "mcp": {"docs": "allow"}},
                         "plugins": {"dir": "~/.kage/plugins", "capabilities": {
                             "web-archive": ["fetch", "store"]
                         }},
                         "installedPlugins": [
-                            {"name": "web-archive", "version": "1.2.0", "path": "~/.kage/plugins/web-archive"}
+                            {"name": "web-archive", "version": "1.2.0", "enabled": true, "fromRegistry": true}
                         ]
                     }),
                 }),
@@ -380,6 +383,11 @@ fn answer_pending(store: &mut Store) {
 }
 
 fn shell() -> (App, Rc<AppState>) {
+    shell_at(Size::new(W, H), true)
+}
+
+/// The shell in a window of `size`, in the dark or the light kage theme.
+fn shell_at(size: Size, dark: bool) -> (App, Rc<AppState>) {
     TextSystem::bundled_only().install();
     let state = Rc::new(AppState::new(fixture_store()));
     state.refresh();
@@ -387,15 +395,15 @@ fn shell() -> (App, Rc<AppState>) {
     let mounted = Rc::clone(&state);
     let mut app = App::new(
         AppConfig {
-            viewport: Size::new(W, H),
+            viewport: size,
             scale: 1.0,
             clear_color: Color::rgb(15, 14, 19).into(),
             repaint: RepaintMode::Full,
         },
         move || root_view(&mounted),
     );
-    app.set_window_state(WindowState::default().with_size(Size::new(W, H)));
-    theme_for(true).install(&mut app);
+    app.set_window_state(WindowState::default().with_size(size));
+    theme_for(dark).install(&mut app);
     settle(&mut app);
     (app, state)
 }
@@ -415,7 +423,12 @@ fn out_dir() -> PathBuf {
 }
 
 fn snap(app: &mut App, name: &str) {
-    let mut renderer = CpuRenderer::new(W as u32, H as u32);
+    snap_at(app, Size::new(W, H), name);
+}
+
+/// Renders a window of `size` to `name`.
+fn snap_at(app: &mut App, size: Size, name: &str) {
+    let mut renderer = CpuRenderer::new(size.width as u32, size.height as u32);
     for _ in 0..2 {
         let output = app.frame();
         renderer.render(&output);
@@ -887,6 +900,31 @@ fn capture_all_states() {
 
 /// The pointer shows the hand over the composer pills and the arrow over
 /// the transcript, matching the reference's cursor behavior.
+#[test]
+#[ignore = "writes captures for a person to look at"]
+fn capture_settings_pages_at_their_sizes() {
+    for (width, height, dark, name) in [
+        (1280.0, 800.0, true, "wide-dark"),
+        (1280.0, 800.0, false, "wide-light"),
+        (420.0, 800.0, false, "narrow"),
+    ] {
+        let size = Size::new(width, height);
+        let (mut app, state) = shell_at(size, dark);
+        state.settings_open.set(true);
+        for section in 0..10 {
+            state.settings_section.set(section);
+            state.open_settings();
+            answer_pending(&mut state.store.borrow_mut());
+            state.refresh_all();
+            settle(&mut app);
+            for part in ["a", "b", "c"] {
+                snap_at(&mut app, size, &format!("settings-{name}-{section}{part}"));
+                wheel(&mut app, (width * 0.6, 500.0), 600.0);
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn capture_hover_cursors() {

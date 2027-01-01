@@ -64,9 +64,11 @@ pub const FOOTER_HINTS: [(&str, &str); 3] = [
 /// The kind word a slash command row carries.
 pub const COMMAND_BADGE: &str = "command";
 /// The kind word a session row the connection holds open carries.
-pub const SESSION_BADGE: &str = "session";
+pub const OPEN_BADGE: &str = "Open";
 /// The kind word a session row known only from the directory carries.
-pub const RECORDED_BADGE: &str = "recorded";
+pub const RECORDED_BADGE: &str = "Recorded";
+/// The kind word of a session that is not in the sidebar.
+pub const ARCHIVED_BADGE: &str = "Archived";
 
 /// The footer text as one line, for a screen reader and for tests.
 #[must_use]
@@ -92,12 +94,11 @@ pub enum PaletteRow {
         /// What the command does.
         description: String,
     },
-    /// A session row: its id, the text shown for it and whether the
-    /// connection holds it open.
+    /// A session row: its id, the text shown for it and its kind word.
     Session {
         id: String,
         label: String,
-        open: bool,
+        kind: &'static str,
     },
 }
 
@@ -129,8 +130,7 @@ impl PaletteRow {
         match self {
             Self::Command(_) => None,
             Self::Slash { .. } => Some(COMMAND_BADGE),
-            Self::Session { open: true, .. } => Some(SESSION_BADGE),
-            Self::Session { open: false, .. } => Some(RECORDED_BADGE),
+            Self::Session { kind, .. } => Some(kind),
         }
     }
 
@@ -200,7 +200,7 @@ impl PaletteItem {
 pub fn palette_rows(
     commands: &[PaletteCommand],
     slash_commands: &[SlashCommand],
-    sessions: &[(String, String, bool)],
+    sessions: &[(String, String, &'static str)],
     query: &str,
 ) -> Vec<PaletteRow> {
     let needle = query.trim().to_lowercase();
@@ -220,7 +220,7 @@ pub fn palette_rows(
             });
         }
     }
-    for (id, label, open) in sessions {
+    for (id, label, kind) in sessions {
         if needle.is_empty()
             || label.to_lowercase().contains(&needle)
             || id.to_lowercase().contains(&needle)
@@ -228,7 +228,7 @@ pub fn palette_rows(
             rows.push(PaletteRow::Session {
                 id: id.clone(),
                 label: label.clone(),
-                open: *open,
+                kind,
             });
         }
     }
@@ -278,15 +278,26 @@ pub fn highlighted(current: usize, total: usize) -> Option<usize> {
 }
 
 /// The sessions the palette offers, oldest first: id, display title and
-/// whether the connection holds the session open.
+/// kind word.
 #[must_use]
-pub fn session_rows(store: &Store) -> Vec<(String, String, bool)> {
+pub fn session_rows(store: &Store) -> Vec<(String, String, &'static str)> {
     let state = store.state();
-    let mut rows: Vec<(String, String, bool)> = state
+    let kind = |id: &str, kind| {
+        if store.prefs().archived.contains(id) {
+            ARCHIVED_BADGE
+        } else {
+            kind
+        }
+    };
+    let mut rows: Vec<(String, String, &'static str)> = state
         .sessions
         .values()
         .filter(|session| session.parent.is_none())
-        .map(|session| (session.id.clone(), store.display_title(&session.id), true))
+        .map(|session| {
+            let id = session.id.clone();
+            let (title, kind) = (store.display_title(&id), kind(&id, OPEN_BADGE));
+            (id, title, kind)
+        })
         .collect();
     for info in &state.directory {
         if !state.sessions.contains_key(&info.session_id) {
@@ -294,7 +305,8 @@ pub fn session_rows(store: &Store) -> Vec<(String, String, bool)> {
                 .title
                 .clone()
                 .unwrap_or_else(|| "untitled session".to_owned());
-            rows.push((info.session_id.clone(), label, false));
+            let kind = kind(&info.session_id, RECORDED_BADGE);
+            rows.push((info.session_id.clone(), label, kind));
         }
     }
     rows
@@ -354,7 +366,11 @@ pub(super) fn run_action(state: &Rc<AppState>, action: PaletteAction) {
 }
 
 /// Runs one palette row against `state`, closing the palette first.
-fn run_row(state: &Rc<AppState>, row: &PaletteRow, session_rows: &[(String, String, bool)]) {
+fn run_row(
+    state: &Rc<AppState>,
+    row: &PaletteRow,
+    session_rows: &[(String, String, &'static str)],
+) {
     state.palette_open.set(false);
     match row {
         PaletteRow::Command(command) => run_action(state, command.action),
@@ -438,7 +454,7 @@ fn palette_row(
     highlight: &RwSignal<usize>,
     index: usize,
     entry_row: PaletteRow,
-    sessions: &[(String, String, bool)],
+    sessions: &[(String, String, &'static str)],
 ) -> AnyElement {
     let detail = entry_row.detail();
     let height = if detail.is_empty() { 35.0 } else { 47.5 };
@@ -458,8 +474,8 @@ fn palette_row(
     };
     let reveal = move || is_picked().then_some(Rect::new(0.0, 0.0, 1.0, height));
 
-    let mut text = column().grow(1.0);
-    text = text.child(label(entry_row.label()).font_size(13.0));
+    let mut text = column().grow(1.0).min_width(px(0.0));
+    text = text.child(label(entry_row.label()).font_size(13.0).max_lines(Some(1)));
     if !detail.is_empty() {
         text = text.child(
             label(detail)

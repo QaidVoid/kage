@@ -60,8 +60,12 @@ fn session_commands_disappear_without_a_session() {
 fn a_query_narrows_commands_and_sessions_case_insensitively() {
     let commands = palette_commands(true, false, false);
     let sessions = vec![
-        ("s1".to_owned(), "Fix the null dereference".to_owned(), true),
-        ("s2".to_owned(), "Design review".to_owned(), false),
+        (
+            "s1".to_owned(),
+            "Fix the null dereference".to_owned(),
+            "Open",
+        ),
+        ("s2".to_owned(), "Design review".to_owned(), "Recorded"),
     ];
     let all = palette_rows(&commands, &[], &sessions, "");
     assert_eq!(all.len(), 12);
@@ -79,7 +83,7 @@ fn a_query_narrows_commands_and_sessions_case_insensitively() {
         PaletteRow::Session {
             id: "s2".to_owned(),
             label: "Design review".to_owned(),
-            open: false,
+            kind: "Recorded",
         }
     );
     assert!(palette_rows(&commands, &[], &sessions, "nothing").is_empty());
@@ -107,9 +111,13 @@ fn highlight_steps_wrap_in_both_directions() {
 
 #[test]
 fn session_rows_follow_the_display_title() {
-    let sessions: Vec<(String, String, bool)> = vec![
-        ("s1".to_owned(), "Fix the null dereference".to_owned(), true),
-        ("s2".to_owned(), "untitled session".to_owned(), false),
+    let sessions = vec![
+        (
+            "s1".to_owned(),
+            "Fix the null dereference".to_owned(),
+            "Open",
+        ),
+        ("s2".to_owned(), "untitled session".to_owned(), "Recorded"),
     ];
     let rows = palette_rows(&palette_commands(false, false, false), &[], &sessions, "");
     assert_eq!(rows[5].label(), "Fix the null dereference");
@@ -188,14 +196,18 @@ fn agent_commands_join_before_sessions_and_rows_carry_their_kind() {
         origin: CommandOrigin::Agent,
     }];
     let sessions = vec![
-        ("s1".to_owned(), "Fix the null dereference".to_owned(), true),
-        ("s9".to_owned(), "Old recording".to_owned(), false),
+        (
+            "s1".to_owned(),
+            "Fix the null dereference".to_owned(),
+            "Open",
+        ),
+        ("s9".to_owned(), "Old recording".to_owned(), "Recorded"),
     ];
     let rows = palette_rows(&commands, &agents, &sessions, "");
     assert_eq!(rows[5].label(), "/compact");
     assert_eq!(rows[5].detail(), "Compact the context");
     assert_eq!(rows[5].badge(), Some("command"));
-    assert_eq!(rows[6].badge(), Some("session"));
-    assert_eq!(rows[7].badge(), Some("recorded"));
+    assert_eq!(rows[6].badge(), Some("Open"));
+    assert_eq!(rows[7].badge(), Some("Recorded"));
     assert_eq!(rows[7].detail(), "s9");
 }

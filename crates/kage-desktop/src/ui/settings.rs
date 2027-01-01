@@ -4493,93 +4493,9 @@ fn permissions(
         ));
     }
 
-    let adding = RwSignal::new(false);
-    let new_rule = RwSignal::new(String::new());
-    let submit_rule: Rc<dyn Fn()> = {
-        let rule_store = Rc::clone(store);
-        let new_rule = new_rule.clone();
-        let adding = adding.clone();
-        Rc::new(move || {
-            let name = new_rule.get().trim().to_owned();
-            if name.is_empty() {
-                return;
-            }
-            rule_store.borrow_mut().config_set(
-                &["permissions", "tools", &name],
-                Some(serde_json::json!({ "default": "ask" })),
-            );
-            new_rule.set(String::new());
-            adding.set(false);
-        })
-    };
-    let add_button = {
-        let adding = adding.clone();
-        let new_rule = new_rule.clone();
-        move || {
-            adding.set(true);
-            new_rule.set(String::new());
-        }
-    };
-    let make_field = {
-        let new_rule = new_rule.clone();
-        let adding = adding.clone();
-        let submit_rule = submit_rule.clone();
-        move || {
-            let submit = submit_rule.clone();
-            let adding = adding.clone();
-            text_input(new_rule.clone())
-                .placeholder("Name the tool, such as shell or github__create_issue, then Enter")
-                .width(px(180.0))
-                .on_key_first(move |event| {
-                    if event.pressed && event.key == Key::Enter {
-                        submit();
-                        return Handled::Yes;
-                    }
-                    if event.pressed && event.key == Key::Escape {
-                        adding.set(false);
-                        return Handled::Yes;
-                    }
-                    Handled::No
-                })
-        }
-    };
-    let field_row = {
-        let adding = adding.clone();
-        let make_field = make_field.clone();
-        move || {
-            row()
-                .width(pct(100.0))
-                .padding_xy(Size {
-                    width: 16.0,
-                    height: 9.0,
-                })
-                .gap(Size {
-                    width: 12.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .border_edges(Edges {
-                    top: 1.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                })
-                .border_color(KAGE_SUBTLE)
-                .child(panel().width(px(180.0)).shrink(0.0).child(make_field()))
-                .child(label("Then Enter").font_size(12.0).text_color(KAGE_MUTED))
-                .child(spacer().grow(1.0))
-                .child(form_button("Cancel", Press::Plain, {
-                    let adding = adding.clone();
-                    move || adding.set(false)
-                }))
-                .into_any()
-        }
-    };
-
     let table_key = {
         let rules = rules.clone();
         let store = Rc::clone(store);
-        let adding = adding.clone();
         move || {
             let mcp = store
                 .borrow()
@@ -4588,28 +4504,33 @@ fn permissions(
                 .and_then(|permissions| permissions.get("mcp"))
                 .map(serde_json::Value::to_string)
                 .unwrap_or_default();
-            format!("{:?}|{}|{mcp}", rules.get(), adding.get())
+            format!("{:?}|{mcp}", rules.get())
         }
     };
-    let table_store = Rc::clone(store);
-    let table_rules = rules.clone();
-    let table_adding = adding.clone();
     for set in RuleSet::ALL {
         content = content.child(rule_set_group(store, rules, set));
     }
+    let (add_store, table_store, rules) = (Rc::clone(store), Rc::clone(store), rules.clone());
     content
-        .child(settings_action_group("Tool rules", "Add rule", add_button))
-        .child(rebuild_on(table_key, move || {
-            rules_table(
-                &table_store,
-                &table_rules,
-                {
-                    let adding = table_adding.clone();
-                    move || adding.get()
-                },
-                field_row.clone(),
-            )
-        }))
+        .child(rules_group(
+            "Tool rules",
+            "Add rule",
+            "A tool, such as shell",
+            move |tool| {
+                if tool.is_empty() {
+                    return Err("Name the tool the rule is for.".to_owned());
+                }
+                let path = ["permissions", "tools", tool];
+                if saved_entry(add_store.borrow().config(), &path).is_some() {
+                    return Err(rule_exists(tool));
+                }
+                add_store
+                    .borrow_mut()
+                    .config_set(&path, Some(serde_json::json!({ "default": "ask" })));
+                Ok(())
+            },
+            rebuild_on(table_key, move || rules_table(&table_store, &rules)),
+        ))
         .child(note(
             "Rules are saved to kage.config.stav under permissions and apply to sessions opened after. Deny beats ask, ask beats allow, and the mode decides what no rule matches.",
         ))
@@ -4657,75 +4578,6 @@ fn rule_set_group(
         ),
         RuleSet::Hosts => ("Websites", "Add website", "A site, such as docs.rs"),
     };
-    let adding = RwSignal::new(false);
-    let text = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
-    let submit: Rc<dyn Fn()> = Rc::new({
-        let (store, adding, text, error) = (
-            Rc::clone(store),
-            adding.clone(),
-            text.clone(),
-            error.clone(),
-        );
-        move || {
-            let rule = text.get().trim().to_owned();
-            if let Err(why) = set.check(&rule, PermissionAction::Ask) {
-                error.set(Some(why));
-                return;
-            }
-            store.borrow_mut().config_set(
-                &["permissions", set.key(), &rule],
-                Some(serde_json::json!("ask")),
-            );
-            adding.set(false);
-        }
-    });
-    let open = {
-        let (adding, text, error) = (adding.clone(), text.clone(), error.clone());
-        move || {
-            text.set(String::new());
-            error.set(None);
-            adding.set(true);
-        }
-    };
-    let field = {
-        let adding = adding.clone();
-        move || {
-            let (submit, adding) = (Rc::clone(&submit), adding.clone());
-            let (shown, reason) = (error.clone(), error.clone());
-            column()
-                .gap(Size {
-                    width: 0.0,
-                    height: 4.0,
-                })
-                .child(
-                    text_input(text.clone())
-                        .placeholder(example)
-                        .width(px(300.0))
-                        .autofocus()
-                        .on_key_first(move |event| match event.key {
-                            Key::Enter if event.pressed => {
-                                submit();
-                                Handled::Yes
-                            }
-                            Key::Escape if event.pressed => {
-                                adding.set(false);
-                                Handled::Yes
-                            }
-                            _ => Handled::No,
-                        }),
-                )
-                .child(show(
-                    move || shown.get().is_some(),
-                    move || {
-                        label(reason.get().unwrap_or_default())
-                            .font_size(12.0)
-                            .text_color(KAGE_DANGER)
-                    },
-                ))
-                .into_any()
-        }
-    };
     let key = {
         let (store, refreshed) = (Rc::clone(store), refreshed.clone());
         move || {
@@ -4733,10 +4585,26 @@ fn rule_set_group(
             format!("{:?}", rules_of(&store, set))
         }
     };
-    let rows_store = Rc::clone(store);
-    settings_action_group(title, add, open)
-        .child(show(move || adding.get(), field))
-        .child(rebuild_on(key, move || {
+    let (add_store, rows_store) = (Rc::clone(store), Rc::clone(store));
+    rules_group(
+        title,
+        add,
+        example,
+        move |rule| {
+            set.check(rule, PermissionAction::Ask)?;
+            if rules_of(&add_store, set)
+                .iter()
+                .any(|(saved, _)| saved == rule)
+            {
+                return Err(rule_exists(rule));
+            }
+            add_store.borrow_mut().config_set(
+                &["permissions", set.key(), rule],
+                Some(serde_json::json!("ask")),
+            );
+            Ok(())
+        },
+        rebuild_on(key, move || {
             let rules = rules_of(&rows_store, set);
             if rules.is_empty() {
                 return column().into_any();
@@ -4753,8 +4621,87 @@ fn rule_set_group(
                 );
             }
             table.into_any()
-        }))
-        .into_any()
+        }),
+    )
+    .into_any()
+}
+
+/// What a field says about a rule that is there already.
+fn rule_exists(name: &str) -> String {
+    format!("There is a rule for {name} already. Change it in the list.")
+}
+
+/// A titled group of rules over `table`. Its button opens a field for a new
+/// rule, which shows `example`. `add` saves what was typed, or says why it
+/// cannot.
+fn rules_group(
+    title: &'static str,
+    button: &'static str,
+    example: &'static str,
+    add: impl Fn(&str) -> Result<(), String> + 'static,
+    table: impl IntoElement,
+) -> Element<Panel> {
+    let adding = RwSignal::new(false);
+    let text = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let open = {
+        let (adding, text, error) = (adding.clone(), text.clone(), error.clone());
+        move || {
+            text.set(String::new());
+            error.set(None);
+            adding.set(true);
+        }
+    };
+    let submit: Rc<dyn Fn()> = Rc::new({
+        let (adding, text, error) = (adding.clone(), text.clone(), error.clone());
+        move || match add(text.get().trim()) {
+            Ok(()) => adding.set(false),
+            Err(why) => error.set(Some(why)),
+        }
+    });
+    let shown = adding.clone();
+    settings_action_group(title, button, open)
+        .child(show(
+            move || shown.get(),
+            move || {
+                let (submit, adding) = (Rc::clone(&submit), adding.clone());
+                let (failed, reason) = (error.clone(), error.clone());
+                column()
+                    .width(pct(100.0))
+                    .gap(Size {
+                        width: 0.0,
+                        height: 4.0,
+                    })
+                    .child(
+                        text_input(text.clone())
+                            .placeholder(example)
+                            .width(px(300.0))
+                            .max_width(pct(100.0))
+                            .autofocus()
+                            .on_key_first(move |event| match event.key {
+                                Key::Enter if event.pressed => {
+                                    submit();
+                                    Handled::Yes
+                                }
+                                Key::Escape if event.pressed => {
+                                    adding.set(false);
+                                    Handled::Yes
+                                }
+                                _ => Handled::No,
+                            }),
+                    )
+                    .child(show(
+                        move || failed.get().is_some(),
+                        move || {
+                            let reason = reason.clone();
+                            label(move || reason.get().unwrap_or_default())
+                                .font_size(12.0)
+                                .text_color(KAGE_DANGER)
+                        },
+                    ))
+            },
+        ))
+        .child(table)
 }
 
 /// One row of a rule table, under a hairline.
@@ -4814,14 +4761,8 @@ fn remove_rule_button(store: &Rc<StoreCell>, table: &'static str, rule: &str) ->
     })
 }
 
-/// The rule table: the field that names a new rule while it shows, and one
-/// row per tool or server rule.
-fn rules_table(
-    store: &Rc<StoreCell>,
-    rules: &RwSignal<Vec<ToolRuleRow>>,
-    adding: impl Fn() -> bool + 'static,
-    field_row: impl Fn() -> AnyElement + 'static,
-) -> AnyElement {
+/// The rule table: one row per tool or server rule.
+fn rules_table(store: &Rc<StoreCell>, rules: &RwSignal<Vec<ToolRuleRow>>) -> AnyElement {
     let list = rules.read(|rules| rules.clone());
     // MCP rules sit beside the tool rules in the same snapshot; the bridge's
     // tool rows carry only tools, so the config is read here for the
@@ -4845,18 +4786,15 @@ fn rules_table(
             })
             .unwrap_or_default()
     };
-    let empty = list.is_empty() && entries.is_empty();
-    if empty && !adding() {
+    if list.is_empty() && entries.is_empty() {
         return column().into_any();
     }
-    let mut table = settings_box().child(show(adding, field_row));
-    if !empty {
-        for rule in list {
-            table = table.child(rule_row(store, &rule));
-        }
-        for (server, action) in entries {
-            table = table.child(server_rule_row(store, &server, &action));
-        }
+    let mut table = settings_box();
+    for rule in list {
+        table = table.child(rule_row(store, &rule));
+    }
+    for (server, action) in entries {
+        table = table.child(server_rule_row(store, &server, &action));
     }
     table.into_any()
 }

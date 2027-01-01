@@ -601,3 +601,17 @@ fn closing_the_field_of_a_pattern_keeps_the_rule() {
         &json!({"default": "ask", "allow": [], "deny": ["*secret*", "*.key"]})
     );
 }
+
+#[test]
+fn adding_a_rule_that_exists_keeps_it_and_says_so() {
+    for (add, rule) in [("Add rule", "grep"), ("Add command", "echo")] {
+        let (mut app, state) = mount_at(4);
+        click(&mut app, &state, add);
+        type_text(&mut app, rule);
+        press(&mut app, Key::Enter, Modifiers::default());
+        let writes = sync(&mut app, &state);
+        assert!(writes.is_empty(), "{writes:?}");
+        let said = format!("There is a rule for {rule} already. Change it in the list.");
+        assert!(find(&app, &said).is_some(), "{add}");
+    }
+}

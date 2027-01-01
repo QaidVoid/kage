@@ -16,6 +16,7 @@ use serde_json::json;
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::{Color, Point, Rect, Size};
 use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge::core::window::WindowState;
 use smudge::prelude::*;
 
 fn mount(
@@ -850,5 +851,40 @@ fn the_updates_card_keeps_its_hint_readable_on_a_narrow_window() {
     assert!(
         releases.x1 <= 700.0,
         "the buttons stay in the window: {releases:?}"
+    );
+}
+
+#[test]
+fn a_narrow_window_keeps_every_engine_option_within_reach() {
+    let size = Size::new(420.0, 800.0);
+    let state = AppState::new(store_with_options());
+    state.refresh_settings();
+    state.settings_open.set(true);
+    state.settings_section.set(Section::Agents as usize);
+    let (mut app, _) = mount(state, size.width, size.height, |state| {
+        settings_modal(state).into_any()
+    });
+    app.set_window_state(WindowState::default().with_size(size));
+    settle(&mut app);
+
+    let card = bounds(&app, "Settings");
+    let steps: Vec<Rect> = app
+        .semantics_nodes()
+        .into_iter()
+        .filter(|node| matches!(node.label.as_deref(), Some("More" | "Less")))
+        .map(|node| node.bounds)
+        .collect();
+    assert_eq!(steps.len(), 4);
+    for step in steps {
+        assert!(
+            step.x0 > card.x0 && step.x1 < card.x1,
+            "{step:?} in {card:?}"
+        );
+    }
+    let section = bounds(&app, "Archived Sessions");
+    click(&mut app, section);
+    bounds(
+        &app,
+        "Nothing archived. Archive a session from its \u{2026} menu.",
     );
 }

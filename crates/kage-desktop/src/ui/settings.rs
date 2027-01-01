@@ -722,11 +722,15 @@ pub fn settings_modal(state: &AppState) -> impl IntoElement {
             .child(
                 row()
                     .absolute()
-                    .inset(Edges {
-                        top: Length::Px(12.0),
-                        right: Length::Px(12.0),
-                        bottom: Length::Auto,
-                        left: Length::Auto,
+                    .inset(|| {
+                        let compact = is_compact();
+                        let at = |here: bool| if here { px(12.0) } else { Length::Auto };
+                        Edges {
+                            top: px(12.0),
+                            right: at(!compact),
+                            bottom: Length::Auto,
+                            left: at(compact),
+                        }
                     })
                     .width(px(28.0))
                     .height(px(28.0))
@@ -909,8 +913,9 @@ fn settings_action_group(
         })
         .child(
             row()
+                .wrap(true)
                 .width(pct(100.0))
-                .height(px(26.0))
+                .min_height(px(26.0))
                 .align_items(Align::Center)
                 .child(
                     label(title)
@@ -952,7 +957,19 @@ fn settings_action_group(
         )
 }
 
-/// The sidebar heading stays visible while the tabs scroll on short windows.
+/// The window width below which Settings shows the sections as icons.
+const COMPACT_WIDTH: f32 = 640.0;
+
+/// Whether the window is too narrow for the names of the sections. Outside
+/// a live window the size reads zero, which counts as wide.
+fn is_compact() -> bool {
+    let width = smudge::core::window::size().width;
+    width > 0.0 && width < COMPACT_WIDTH
+}
+
+/// The sidebar heading stays visible while the tabs scroll on short
+/// windows. A narrow window keeps only the icons of the sections, with the
+/// button that closes Settings over them.
 fn nav(section: &RwSignal<usize>, handles: &super::bridge::SettingsState) -> Element<Panel> {
     let mut tabs = column()
         .padding_xy(Size {
@@ -1015,17 +1032,19 @@ fn nav(section: &RwSignal<usize>, handles: &super::bridge::SettingsState) -> Ele
                     picked.set(index);
                 })
                 .child(settings_icon(entry.icon(), ink.clone()))
-                .child(
-                    label(entry.label())
-                        .font_size(13.0)
-                        .max_lines(Some(1))
-                        .text_color(ink),
-                ),
+                .child(show(
+                    || !is_compact(),
+                    move || {
+                        label(entry.label())
+                            .font_size(13.0)
+                            .max_lines(Some(1))
+                            .text_color(ink.clone())
+                    },
+                )),
         );
     }
     column()
-        .width(px(224.0))
-        .max_width(pct(40.0))
+        .width(|| px(if is_compact() { 55.0 } else { 224.0 }))
         .shrink(0.0)
         .background(KAGE_SIDEBAR)
         .border_edges(Edges {
@@ -1046,12 +1065,15 @@ fn nav(section: &RwSignal<usize>, handles: &super::bridge::SettingsState) -> Ele
                     left: 20.0,
                 })
                 .align_items(Align::Center)
-                .child(
-                    label("Settings")
-                        .font_size(16.0)
-                        .font_weight(700)
-                        .text_color(KAGE_INK_STRONG),
-                ),
+                .child(show(
+                    || !is_compact(),
+                    || {
+                        label("Settings")
+                            .font_size(16.0)
+                            .font_weight(700)
+                            .text_color(KAGE_INK_STRONG)
+                    },
+                )),
         )
         .child(scroll(tabs).grow(1.0).min_height(px(0.0)))
 }
@@ -1068,11 +1090,14 @@ fn page(section: &RwSignal<usize>, handles: &super::bridge::SettingsState) -> im
         move |index| {
             scroll(
                 column()
-                    .padding_edges(Edges {
-                        top: 22.0,
-                        right: 32.0,
-                        bottom: 32.0,
-                        left: 32.0,
+                    .padding_edges(|| {
+                        let side = if is_compact() { 16.0 } else { 32.0 };
+                        Edges {
+                            top: 22.0,
+                            right: side,
+                            bottom: 32.0,
+                            left: side,
+                        }
                     })
                     .child(page_content(index, &handles)),
             )
@@ -1582,6 +1607,19 @@ pub(super) fn settings_box() -> Element<Panel> {
         .clip(true)
 }
 
+/// A name with its badges, which go on the next line where the name leaves
+/// them no room.
+fn name_line(name: impl IntoElement) -> Element<Panel> {
+    row()
+        .wrap(true)
+        .gap(Size {
+            width: 6.0,
+            height: 2.0,
+        })
+        .align_items(Align::Center)
+        .child(name)
+}
+
 /// A bordered row, with the control taking its own space at the right.
 fn preference_row(name: &str, hint: &str, control: impl IntoElement) -> Element<Panel> {
     preference_row_badged(name, row(), hint, control)
@@ -1598,14 +1636,7 @@ fn preference_row_badged(
     hint: &str,
     control: impl IntoElement,
 ) -> Element<Panel> {
-    let name_line = row()
-        .gap(Size {
-            width: 6.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .child(label(name.to_owned()).font_size(13.0))
-        .child(badge);
+    let name = name_line(label(name.to_owned()).font_size(13.0)).child(badge);
     row()
         .wrap(true)
         .min_height(px(58.0))
@@ -1630,7 +1661,7 @@ fn preference_row_badged(
                 .grow(1.0)
                 .basis(px(ROW_TEXT_WIDTH))
                 .min_width(px(0.0))
-                .child(name_line)
+                .child(name)
                 .child(note(hint).font_size(12.0)),
         )
         .child(control)
@@ -2980,6 +3011,10 @@ impl ProviderPanel {
                             };
                             column()
                                 .width(pct(100.0))
+                                .gap(Size {
+                                    width: 0.0,
+                                    height: 6.0,
+                                })
                                 .child(subgroup(format!("{title} \u{b7} {}", count())))
                                 .child(
                                     settings_box().child(
@@ -3041,6 +3076,7 @@ impl ProviderPanel {
         let custom = entry.custom;
         let tile = logo_tile(&entry.id, &self.logos, 28.0);
         row()
+            .wrap(true)
             .width(pct(100.0))
             .padding_xy(Size {
                 width: 16.0,
@@ -3048,7 +3084,7 @@ impl ProviderPanel {
             })
             .gap(Size {
                 width: 12.0,
-                height: 0.0,
+                height: 6.0,
             })
             .align_items(Align::Center)
             .border_edges(Edges {
@@ -3068,28 +3104,23 @@ impl ProviderPanel {
             .child(
                 column()
                     .grow(1.0)
+                    .basis(px(100.0))
                     .min_width(px(0.0))
                     .child(
-                        row()
-                            .gap(Size {
-                                width: 6.0,
-                                height: 0.0,
-                            })
-                            .align_items(Align::Center)
-                            .child(
-                                label(label_text)
-                                    .font_size(13.0)
-                                    .max_lines(Some(1))
-                                    .text_color(KAGE_INK),
-                            )
-                            .child(show(move || has_protocol, {
-                                let protocol = protocol.clone();
-                                move || small_badge(protocol.clone(), Tone::plain())
-                            }))
-                            .child(show(
-                                move || custom,
-                                || small_badge("kage.config.stav".to_owned(), Tone::plain()),
-                            )),
+                        name_line(
+                            label(label_text)
+                                .font_size(13.0)
+                                .max_lines(Some(1))
+                                .text_color(KAGE_INK),
+                        )
+                        .child(show(move || has_protocol, {
+                            let protocol = protocol.clone();
+                            move || small_badge(protocol.clone(), Tone::plain())
+                        }))
+                        .child(show(
+                            move || custom,
+                            || small_badge("kage.config.stav".to_owned(), Tone::plain()),
+                        )),
                     )
                     .child(show(
                         move || has_meta,
@@ -3493,6 +3524,7 @@ impl ProviderPanel {
         let snapshot = self.snapshot();
         let count = snapshot.acp.agents.len();
         column()
+            .width(pct(100.0))
             .gap(Size {
                 width: 0.0,
                 height: 6.0,
@@ -3502,9 +3534,10 @@ impl ProviderPanel {
                 move || {
                     let rows = this.acp_rows();
                     column()
+                        .width(pct(100.0))
                         .gap(Size {
                             width: 0.0,
-                            height: 0.0,
+                            height: 6.0,
                         })
                         .child(subgroup(format!("ACP agents \u{b7} {count}")))
                         .child(rows)
@@ -3565,19 +3598,13 @@ impl ProviderPanel {
                             .grow(1.0)
                             .min_width(px(0.0))
                             .child(
-                                row()
-                                    .gap(Size {
-                                        width: 6.0,
-                                        height: 0.0,
-                                    })
-                                    .align_items(Align::Center)
-                                    .child(
-                                        label(format!("acp:{name}"))
-                                            .font_size(13.0)
-                                            .max_lines(Some(1))
-                                            .text_color(KAGE_INK),
-                                    )
-                                    .child(small_badge("acp".to_owned(), Tone::plain())),
+                                name_line(
+                                    label(format!("acp:{name}"))
+                                        .font_size(13.0)
+                                        .max_lines(Some(1))
+                                        .text_color(KAGE_INK),
+                                )
+                                .child(small_badge("acp".to_owned(), Tone::plain())),
                             )
                             .child(
                                 label(line)
@@ -4022,19 +4049,13 @@ fn server_row(handle: &McpPanel, server: McpRow) -> Element<Panel> {
                 .grow(1.0)
                 .min_width(px(0.0))
                 .child(
-                    row()
-                        .gap(Size {
-                            width: 6.0,
-                            height: 0.0,
-                        })
-                        .align_items(Align::Center)
-                        .child(
-                            mono_text(row_name, 12.0)
-                                .text_color(KAGE_INK)
-                                .max_lines(Some(1)),
-                        )
-                        .child(small_badge(server.transport, Tone::plain()))
-                        .child(small_badge(status.to_owned(), tone)),
+                    name_line(
+                        mono_text(row_name, 12.0)
+                            .text_color(KAGE_INK)
+                            .max_lines(Some(1)),
+                    )
+                    .child(small_badge(server.transport, Tone::plain()))
+                    .child(small_badge(status.to_owned(), tone)),
                 )
                 .child(
                     label(server.target)
@@ -5275,6 +5296,7 @@ fn plugin_folder(snapshot: &super::settings_data::Snapshot) -> Element<Panel> {
     settings_box()
         .child(
             row()
+                .wrap(true)
                 .width(pct(100.0))
                 .padding_xy(Size {
                     width: 16.0,
@@ -5282,7 +5304,7 @@ fn plugin_folder(snapshot: &super::settings_data::Snapshot) -> Element<Panel> {
                 })
                 .gap(Size {
                     width: 12.0,
-                    height: 0.0,
+                    height: 6.0,
                 })
                 .align_items(Align::Center)
                 .child(settings_icon(
@@ -5292,6 +5314,7 @@ fn plugin_folder(snapshot: &super::settings_data::Snapshot) -> Element<Panel> {
                 .child(
                     column()
                         .grow(1.0)
+                        .basis(px(ROW_TEXT_WIDTH))
                         .min_width(px(0.0))
                         .child(
                             label("Plugin directory")
@@ -5386,19 +5409,13 @@ fn plugin_row(
     if from_registry {
         detail.push("from kura".to_owned());
     }
-    let mut name_line = row()
-        .gap(Size {
-            width: 6.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .child(
-            mono_text(name.clone(), 12.0)
-                .text_color(KAGE_INK)
-                .max_lines(Some(1)),
-        );
+    let mut title = name_line(
+        mono_text(name.clone(), 12.0)
+            .text_color(KAGE_INK)
+            .max_lines(Some(1)),
+    );
     for cap in &grants {
-        name_line = name_line.child(small_badge(cap.clone(), Tone::plain()));
+        title = title.child(small_badge(cap.clone(), Tone::plain()));
     }
     let chevron = if expanded {
         include_str!("../../assets/icons/chevron-down.svg")
@@ -5440,20 +5457,20 @@ fn plugin_row(
         })
         .child(settings_icon(chevron, KAGE_FAINT))
         .child(
-            column()
-                .grow(1.0)
-                .min_width(px(0.0))
-                .child(name_line)
-                .child(
-                    label(detail.join(" \u{b7} "))
-                        .font_size(12.0)
-                        .max_lines(Some(if expanded { 12 } else { 1 }))
-                        .text_color(if trouble.is_some() {
-                            KAGE_WARN
-                        } else {
-                            KAGE_MUTED
-                        }),
-                ),
+            column().grow(1.0).min_width(px(0.0)).child(title).child(
+                label(detail.join(" \u{b7} "))
+                    .font_size(12.0)
+                    .max_lines(Some(match (expanded, &trouble) {
+                        (true, _) => 12,
+                        (false, Some(_)) => 3,
+                        (false, None) => 1,
+                    }))
+                    .text_color(if trouble.is_some() {
+                        KAGE_WARN
+                    } else {
+                        KAGE_MUTED
+                    }),
+            ),
         )
         .child(toggle_switch(&format!("Load {name}"), switch_value.clone()));
     if expanded {
@@ -5763,19 +5780,13 @@ fn package_row(
             .into_any(),
         (None, None) => small_badge("unavailable".to_owned(), Tone::faint()).into_any(),
     };
-    let mut name_line = row()
-        .gap(Size {
-            width: 6.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .child(
-            mono_text(package.name.clone(), 12.0)
-                .text_color(KAGE_INK)
-                .max_lines(Some(1)),
-        );
+    let mut title = name_line(
+        mono_text(package.name.clone(), 12.0)
+            .text_color(KAGE_INK)
+            .max_lines(Some(1)),
+    );
     for cap in &package.capabilities {
-        name_line = name_line.child(small_badge(cap.name.clone(), Tone::plain()));
+        title = title.child(small_badge(cap.name.clone(), Tone::plain()));
     }
     let chevron = if expanded {
         include_str!("../../assets/icons/chevron-down.svg")
@@ -5822,7 +5833,7 @@ fn package_row(
             column()
                 .grow(1.0)
                 .min_width(px(0.0))
-                .child(name_line)
+                .child(title)
                 .child(show(
                     move || has_description,
                     move || {
@@ -6133,6 +6144,10 @@ fn archived(store: &Rc<StoreCell>) -> AnyElement {
         );
     }
     column()
+        .gap(Size {
+            width: 0.0,
+            height: 8.0,
+        })
         .child(note(
             "The archive is this client's mark; the session stays recorded on the engine.",
         ))

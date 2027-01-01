@@ -1003,7 +1003,8 @@ pub fn session_titles_from_store(store: &Store) -> Vec<String> {
 /// One line per item of the active session's transcript.
 ///
 /// A user turn shows its text; an agent turn shows its text; a tool call
-/// shows its title. A welcome pane with no active session has no lines.
+/// shows its title. What the transcript draws without words has an empty
+/// line. A welcome pane with no active session has no lines.
 #[must_use]
 pub fn transcript_lines_from_store(store: &Store) -> Vec<String> {
     store.active_session().map_or_else(Vec::new, |session| {
@@ -1019,9 +1020,12 @@ fn transcript_line(item: &TranscriptItem) -> String {
         | TranscriptItem::Thinking { text, .. }
         | TranscriptItem::Notice { text, .. } => text.clone(),
         TranscriptItem::ToolCall(call) if call.title.is_empty() => call.tool_call_id.clone(),
-        TranscriptItem::ToolCall(call) => call.title.clone(),
+        TranscriptItem::ToolCall(call) => super::transcript::tool_card_title(call),
         TranscriptItem::Media { mime, .. } => format!("Media ({mime})"),
-        other => format!("{other:?}"),
+        TranscriptItem::Decision { subject, .. } => subject.clone(),
+        TranscriptItem::Plan { .. }
+        | TranscriptItem::Compaction { .. }
+        | TranscriptItem::TurnEnd { .. } => String::new(),
     }
 }
 

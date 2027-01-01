@@ -289,12 +289,14 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
     let matches = state.find_matches.clone();
     let current = state.find_current.clone();
     let legacy_open = state.find_open.clone();
+    let (store, tick) = (Rc::clone(&state.store), state.engine_tick.clone());
 
     let when = open.clone();
     show(
         move || when.get(),
         move || {
             let text = text.clone();
+            let searched = text.clone();
             let matches = matches.clone();
             let current = current.clone();
             let legacy_open = legacy_open.clone();
@@ -362,49 +364,54 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
                     height: FIND_BAND_PY,
                 })
                 .child(
-                    row()
+                    column()
                         .width(px(FIND_BAR_W))
                         .max_width(pct(100.0))
-                        .height(px(FIND_BAR_H))
-                        .align_items(Align::Center)
-                        .gap(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
-                        .padding_xy(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
                         .background(super::kage_palette::KAGE_MENU)
                         .border(1.0)
                         .border_color(super::kage_palette::KAGE_LINE)
                         .corner_radius(10.0)
-                        .child(find_icon("search", 14.0))
                         .child(
-                            text_input(text)
-                                .placeholder(find::FIND_LABEL)
-                                .grow(1.0)
-                                .background(Color::TRANSPARENT)
-                                .autofocus()
-                                .on_key_first(enter),
+                            row()
+                                .width(pct(100.0))
+                                .height(px(FIND_BAR_H))
+                                .align_items(Align::Center)
+                                .gap(Size {
+                                    width: 8.0,
+                                    height: 0.0,
+                                })
+                                .padding_xy(Size {
+                                    width: 8.0,
+                                    height: 0.0,
+                                })
+                                .child(find_icon("search", 14.0))
+                                .child(
+                                    text_input(text)
+                                        .placeholder(find::FIND_LABEL)
+                                        .grow(1.0)
+                                        .background(Color::TRANSPARENT)
+                                        .autofocus()
+                                        .on_key_first(enter),
+                                )
+                                .child(
+                                    label(counter)
+                                        .font_size(11.0)
+                                        .font_family(FontFamily::Monospace)
+                                        .text_color(super::kage_palette::KAGE_FAINT),
+                                )
+                                .child(small_icon_button(
+                                    "chevron-up",
+                                    "Previous match (Shift+Enter)",
+                                    prev,
+                                ))
+                                .child(small_icon_button(
+                                    "chevron-down",
+                                    "Next match (Enter)",
+                                    next,
+                                ))
+                                .child(small_icon_button("x", "Close (Esc)", close)),
                         )
-                        .child(
-                            label(counter)
-                                .font_size(11.0)
-                                .font_family(FontFamily::Monospace)
-                                .text_color(super::kage_palette::KAGE_FAINT),
-                        )
-                        .child(small_icon_button(
-                            "chevron-up",
-                            "Previous match (Shift+Enter)",
-                            prev,
-                        ))
-                        .child(small_icon_button(
-                            "chevron-down",
-                            "Next match (Enter)",
-                            next,
-                        ))
-                        .child(small_icon_button("x", "Close (Esc)", close)),
+                        .child(find_older(searched, &store, tick.clone())),
                 )
         },
     )
@@ -483,6 +490,62 @@ fn suggestion_tag_view(tag: &'static str) -> Element<Panel> {
         .background(fill)
         .corner_radius(999.0)
         .child(label(tag).font_size(11.0).text_color(ink))
+}
+
+/// The line under the find bar while `query` cannot reach the older
+/// messages, since they are not loaded.
+fn find_older(
+    query: RwSignal<String>,
+    store: &Rc<super::StoreCell>,
+    tick: RwSignal<u64>,
+) -> Element<Slot> {
+    let (read, store) = (Rc::clone(store), Rc::clone(store));
+    for_each(
+        move || {
+            tick.get();
+            let store = read.borrow();
+            let left = query.with(|query| !query.is_empty()) && store.has_older();
+            left.then(|| store.loads_all_older()).into_iter().collect()
+        },
+        |loading| *loading,
+        move |loading| {
+            let store = Rc::clone(&store);
+            let line = row()
+                .width(pct(100.0))
+                .align_items(Align::Center)
+                .gap(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .padding_edges(smudge::core::style::Edges {
+                    top: 0.0,
+                    right: 8.0,
+                    bottom: 8.0,
+                    left: 8.0,
+                });
+            let note = |text: &'static str| {
+                label(text)
+                    .font_size(12.0)
+                    .text_color(super::kage_palette::KAGE_MUTED)
+                    .grow(1.0)
+            };
+            if loading {
+                line.child(note("Loading earlier messages\u{2026}"))
+            } else {
+                line.child(note("Earlier messages are not loaded.")).child(
+                    button("")
+                        .accessible_label("Search Them Too")
+                        .child(
+                            label("Search Them Too")
+                                .font_size(12.0)
+                                .text_color(super::kage_palette::KAGE_ACCENT),
+                        )
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || store.borrow_mut().load_all_older()),
+                )
+            }
+        },
+    )
 }
 
 /// The find bar's width, height and the band it floats in.

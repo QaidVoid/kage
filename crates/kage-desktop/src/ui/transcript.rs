@@ -772,7 +772,7 @@ fn item_row(
         move || {
             matches.with(|matches| {
                 if super::find::is_current(matches, current.get(), index) {
-                    ColorToken::SURFACE_SELECTED.into()
+                    super::kage_palette::KAGE_ACCENT_SOFT.into()
                 } else if super::find::is_match(matches, index) {
                     ColorToken::SURFACE_HOVER.into()
                 } else {

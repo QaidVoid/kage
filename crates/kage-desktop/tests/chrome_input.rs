@@ -627,6 +627,46 @@ fn show_plan(app: &mut App, state: &AppState, id: u64) {
 }
 
 #[test]
+fn find_offers_to_search_the_messages_that_are_not_loaded() {
+    let (mut app, state) = shell();
+    let said = |text: String| {
+        json!({"sessionUpdate": "agent_message_chunk", "messageId": text,
+            "content": {"type": "text", "text": text}})
+    };
+    let mut updates: Vec<_> = (0..60).map(|at| said(format!("reply {at}"))).collect();
+    updates.push(json!({"sessionUpdate": "session_info_update", "historyCursor": 10}));
+    for update in updates {
+        state.store.borrow_mut().absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: json!({"sessionId": "first", "update": update}),
+        });
+    }
+    state.refresh_all();
+    app.frame();
+    state.store.borrow_mut().take_outgoing();
+    chord(&mut app, "f");
+    type_text(&mut app, "needle");
+    app.frame();
+    assert!(shows(&app, "Earlier messages are not loaded."));
+
+    click(&mut app, "Search Them Too");
+    let mut page = |cursor: u64, text: &str, next: Option<u64>| {
+        let asked = state.store.borrow_mut().take_outgoing();
+        let (id, params) = request(asked, "_kage/session/history");
+        assert_eq!(params["cursor"], cursor);
+        state.apply_event(&Event::Frame(Frame::Success {
+            id,
+            result: json!({"updates": [said(text.to_owned())], "cursor": next}),
+        }));
+        app.frame();
+    };
+    page(10, "the needle", Some(5));
+    page(5, "the start", None);
+    assert!(!shows(&app, "Loading earlier messages\u{2026}"));
+    assert!(shows(&app, "1 / 1"));
+}
+
+#[test]
 fn the_folder_browser_finds_back_from_a_wrong_path_and_opens_only_real_folders() {
     let (mut app, state) = shell();
     let asked =

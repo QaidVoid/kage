@@ -45,6 +45,15 @@ const HISTORY_WINDOW: u32 = 256;
 /// The transcript items one older page brings.
 const HISTORY_PAGE: u32 = 256;
 
+/// A session whose older pages load one after the other.
+#[derive(Debug)]
+struct Whole {
+    /// The session.
+    id: String,
+    /// The page on its way, unless someone else asked for it.
+    request: Option<u64>,
+}
+
 /// How many failed asks for a session's latest window the store makes
 /// before it says so and waits for the user to come back to the session.
 const RELOAD_TRIES: u8 = 2;
@@ -507,6 +516,8 @@ pub struct Store {
     closing: HashMap<u64, String>,
     /// The sessions being deleted, by request id.
     deleting: HashMap<u64, String>,
+    /// The session whose whole transcript is being loaded.
+    whole: Option<Whole>,
     /// The edits whose files a restore put back.
     put_back: PutBack,
     /// What package commands inserted, for the composer to take.
@@ -605,6 +616,7 @@ impl Store {
             rewind_rev: 0,
             closing: HashMap::new(),
             deleting: HashMap::new(),
+            whole: None,
             put_back: PutBack::default(),
             inserted: String::new(),
             notes: Vec::new(),
@@ -1367,6 +1379,9 @@ impl Store {
             }
             if let Change::Prepended { id, count } = change {
                 self.timings.prepend(id, *count);
+                if self.whole.as_ref().is_some_and(|whole| whole.id == *id) {
+                    self.load_whole(id);
+                }
             }
             if let Change::Released { id } = change {
                 self.reopen_released(id);
@@ -1514,6 +1529,9 @@ impl Store {
                 } => self.return_prompt(session_id, content),
                 Change::Failed { request, error } => {
                     self.settle_completion(*request, &[]);
+                    self.whole.take_if(|whole| {
+                        whole.request.is_none_or(|waits_for| waits_for == *request)
+                    });
                     self.prefs_answered(*request, Some(&error.message));
                     if self.shortcut_writes.remove(request) {
                         self.shortcuts_rev += 1;
@@ -1895,6 +1913,7 @@ impl Store {
         }
         self.loads.clear();
         self.reloads.clear();
+        self.whole = None;
         let open: Vec<(String, Option<String>)> = if replay_sessions {
             self.state()
                 .sessions
@@ -2167,6 +2186,43 @@ impl Store {
         }
     }
 
+    /// Loads every older page of the active session's transcript, one
+    /// after the other.
+    pub fn load_all_older(&mut self) {
+        if let Some(id) = self.active.clone() {
+            self.load_whole(&id);
+        }
+    }
+
+    /// Whether the active session has older messages that are not loaded.
+    #[must_use]
+    pub fn has_older(&self) -> bool {
+        self.active_session()
+            .is_some_and(|session| session.older.is_some())
+    }
+
+    /// Whether [`Store::load_all_older`] still loads the active session.
+    #[must_use]
+    pub fn loads_all_older(&self) -> bool {
+        self.whole
+            .as_ref()
+            .is_some_and(|whole| Some(&whole.id) == self.active.as_ref())
+    }
+
+    /// Asks for the next older page of session `id` and remembers that the
+    /// pages before it follow, or forgets it at the session's start.
+    fn load_whole(&mut self, id: &str) {
+        let left = self
+            .state()
+            .session(id)
+            .is_some_and(|session| session.older.is_some());
+        self.whole = left.then(|| Whole {
+            id: id.to_owned(),
+            request: self.client.load_older(id, HISTORY_PAGE),
+        });
+    }
+
+    /// Forks the active session, through item `through` when one is named.
     pub fn fork(&mut self, through: Option<usize>) -> bool {
         if self.refuse_external() {
             return false;
@@ -4186,6 +4242,21 @@ mod tests {
             result: serde_json::json!({}),
         });
         assert!(!store.prefs().archived.contains("s1"));
+    }
+
+    #[test]
+    fn a_reconnect_ends_the_loading_of_a_whole_session() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        store.absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: serde_json::json!({"sessionId": "s1", "update": {
+                "sessionUpdate": "session_info_update", "historyCursor": 10}}),
+        });
+        store.load_all_older();
+        assert!(store.loads_all_older());
+        store.handshake(true);
+        assert!(!store.loads_all_older(), "the page will never come");
     }
 
     #[test]

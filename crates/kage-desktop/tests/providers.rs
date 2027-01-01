@@ -755,7 +755,11 @@ fn a_typed_key_that_a_variable_beats_says_so_before_and_after_saving() {
 fn a_provider_keeps_its_key_when_it_cannot_be_deleted() {
     let (mut app, state) = mount();
     click(&mut app, &state, "kept");
-    let delete = find(&app, "Delete").expect("the button");
+    assert!(
+        click(&mut app, &state, "Delete").is_empty(),
+        "it asks first"
+    );
+    let delete = find(&app, "Delete Provider").expect("the button");
     press_at(&mut app, delete);
     refuse_write(&mut app, &state);
     assert!(find(&app, "Not saved: the file is read-only").is_some());
@@ -957,7 +961,11 @@ fn an_mcp_server_keeps_its_name_and_a_taken_one_is_refused() {
         find(&app, "server-name").is_none(),
         "a saved server has no field for its name"
     );
-    let writes = click(&mut app, &state, "Delete");
+    assert!(
+        click(&mut app, &state, "Delete").is_empty(),
+        "it asks first"
+    );
+    let writes = click(&mut app, &state, "Delete Server");
     assert_eq!(
         writes,
         [json!({"path": ["mcp", "servers", "web"], "value": null})]

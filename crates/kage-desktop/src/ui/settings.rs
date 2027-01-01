@@ -2525,6 +2525,31 @@ fn ask_first(
         ))
 }
 
+/// The `buttons` of a form and, where its entry can be deleted, a Delete
+/// button. It asks `question` first, which takes the place of them all. A
+/// button called `yes` then runs `action`.
+fn with_delete(
+    buttons: Element<Panel>,
+    can_delete: impl Fn() -> bool + 'static,
+    (question, yes): (&'static str, &'static str),
+    action: impl Fn() + 'static,
+) -> Element<Panel> {
+    let asking = RwSignal::new(false);
+    let (ask, asked, hides) = (asking.clone(), asking.clone(), asking.clone());
+    let buttons = buttons.child(show(can_delete, move || {
+        let ask = ask.clone();
+        form_button("Delete", Press::Danger, move || ask.set(true))
+    }));
+    let action: Rc<dyn Fn()> = Rc::new(action);
+    column()
+        .width(pct(100.0))
+        .child(buttons.hidden(move || hides.get()))
+        .child(show(
+            move || asked.get(),
+            move || question_with(question, yes, &asking, &action),
+        ))
+}
+
 /// A `question` with a button called `yes` that runs `action` and one that
 /// goes back. Both end `asking`.
 fn question_with(
@@ -3773,7 +3798,7 @@ impl ProviderPanel {
                     }
                 },
             ))
-            .child(
+            .child(with_delete(
                 row()
                     .gap(Size {
                         width: 8.0,
@@ -3784,15 +3809,14 @@ impl ProviderPanel {
                         Press::Plain,
                         do_test.clone(),
                     ))
-                    .child(form_button("Save", Press::Primary, do_save.clone()))
-                    .child(show(move || !new && deletable.can_delete(), {
-                        let do_delete = do_delete.clone();
-                        move || {
-                            let pressed = do_delete.clone();
-                            form_button("Delete", Press::Danger, pressed)
-                        }
-                    })),
-            )
+                    .child(form_button("Save", Press::Primary, do_save.clone())),
+                move || !new && deletable.can_delete(),
+                (
+                    "Delete what is saved for this provider? A key you typed for it goes too.",
+                    "Delete Provider",
+                ),
+                do_delete,
+            ))
             .into_any()
     }
 
@@ -4034,12 +4058,12 @@ impl ProviderPanel {
                         framed(text_input(self.acp_command.clone()).placeholder("command")),
                     ))
                     .child(settings_row(
-                        "Args",
+                        "Arguments",
                         "One argument per line.",
                         framed(text_area(self.acp_args.clone()).min_lines(2)),
                     ))
                     .child(settings_row(
-                        "Env",
+                        "Environment",
                         "One KEY=value per line.",
                         framed(
                             text_area(self.acp_env.clone())
@@ -4049,7 +4073,7 @@ impl ProviderPanel {
                     )),
             )
             .child(self.acp_save.view())
-            .child(
+            .child(with_delete(
                 row()
                     .gap(Size {
                         width: 8.0,
@@ -4057,22 +4081,18 @@ impl ProviderPanel {
                     })
                     .child(form_button("Save", Press::Primary, move || {
                         save.save_agent()
-                    }))
-                    .child(show(
-                        move || !adding,
-                        move || {
-                            let delete = delete.clone();
-                            form_button("Delete", Press::Danger, move || {
-                                let agent = delete.acp_open.get().unwrap_or_default();
-                                let request = delete
-                                    .store
-                                    .borrow_mut()
-                                    .config_submit(&["acp", "agents", &agent], None);
-                                delete.acp_save.sent(request);
-                            })
-                        },
-                    )),
-            )
+                    })),
+                move || !adding,
+                ("Delete this agent?", "Delete Agent"),
+                move || {
+                    let agent = delete.acp_open.get().unwrap_or_default();
+                    let request = delete
+                        .store
+                        .borrow_mut()
+                        .config_submit(&["acp", "agents", &agent], None);
+                    delete.acp_save.sent(request);
+                },
+            ))
             .into_any()
     }
 }
@@ -4667,12 +4687,12 @@ impl McpPanel {
                                         framed(text_input(command.clone()).placeholder("command")),
                                     ))
                                     .child(settings_row(
-                                        "Args",
+                                        "Arguments",
                                         "One argument per line.",
                                         framed(text_area(args.clone()).min_lines(2)),
                                     ))
                                     .child(settings_row(
-                                        "Env",
+                                        "Environment",
                                         "One KEY=value per line.",
                                         framed(
                                             text_area(env.clone())
@@ -4718,7 +4738,7 @@ impl McpPanel {
                     )),
             )
             .child(self.save.view())
-            .child(
+            .child(with_delete(
                 row()
                     .gap(Size {
                         width: 8.0,
@@ -4726,15 +4746,11 @@ impl McpPanel {
                     })
                     .child(form_button("Save", Press::Primary, move || {
                         save.save_form();
-                    }))
-                    .child(show(
-                        move || own,
-                        move || {
-                            let delete = delete.clone();
-                            form_button("Delete", Press::Danger, move || delete.delete())
-                        },
-                    )),
-            )
+                    })),
+                move || own,
+                ("Delete this server?", "Delete Server"),
+                move || delete.delete(),
+            ))
             .into_any()
     }
 }

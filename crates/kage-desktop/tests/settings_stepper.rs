@@ -339,3 +339,34 @@ fn a_refused_number_goes_back_to_the_value_in_effect() {
     app.frame();
     assert_eq!(spin_button_value(&app, "Compact at"), "70%");
 }
+
+#[test]
+fn an_option_the_user_set_can_go_back_to_its_default() {
+    let (mut app, state) = settings_shell();
+    answer_options(&mut app, &state, fraction_option(0.8));
+    let reset = |app: &App| {
+        let mut nodes = app.semantics_nodes().into_iter();
+        nodes.find(|node| node.label.as_deref() == Some("Reset Compact at"))
+    };
+    assert!(reset(&app).is_none(), "the default is in effect");
+
+    let mut set = fraction_option(0.5);
+    set["options"][0]["configured"] = json!(true);
+    answer_options(&mut app, &state, set);
+    let button = reset(&app).unwrap().bounds;
+    click_at(&mut app, center(button));
+    let (id, params) = request(
+        state.store.borrow_mut().take_outgoing(),
+        "_kage/options/set",
+    );
+    assert_eq!(params, json!({"name": OPTION, "value": null}));
+
+    state.store.borrow_mut().absorb(Frame::Success {
+        id,
+        result: fraction_option(0.8),
+    });
+    state.refresh_all();
+    app.frame();
+    assert_eq!(spin_button_value(&app, "Compact at"), "80%");
+    assert!(reset(&app).is_none());
+}

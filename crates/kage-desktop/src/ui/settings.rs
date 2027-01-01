@@ -1979,7 +1979,8 @@ fn agents(
 
 /// The row of one engine option: segments or a list for a choice, a switch
 /// for on or off, a stepper for a number, and the raw value for anything
-/// else. It follows what `options` says about it.
+/// else. It follows what `options` says about it, and an option the user set
+/// has a button that goes back to the default.
 fn option_row(
     store: &Rc<StoreCell>,
     options: &RwSignal<Vec<OptionRow>>,
@@ -2046,9 +2047,31 @@ fn option_row(
             .into_any()
     };
     let configured = move || reported().is_some_and(|option| option.configured);
+    let (reset_store, name, label) = (Rc::clone(store), option.name.clone(), option.label.clone());
+    let set_by_user = move || {
+        let (store, name) = (Rc::clone(&reset_store), name.clone());
+        row()
+            .align_items(Align::Center)
+            .gap(Size {
+                width: 2.0,
+                height: 0.0,
+            })
+            .child(small_badge("Set in config", Tone::plain()))
+            .child(
+                icon_button(
+                    include_str!("../../assets/icons/undo-2.svg"),
+                    format!("Reset {label}"),
+                    move || {
+                        let mut store = store.borrow_mut();
+                        store.set_engine_option(&name, serde_json::Value::Null);
+                    },
+                )
+                .tooltip(|| super::transcript::action_tip("Back to the default")),
+            )
+    };
     preference_row_badged(
         &option.label,
-        show(configured, || small_badge("Set in config", Tone::plain())),
+        show(configured, set_by_user),
         &option.doc,
         control,
     )

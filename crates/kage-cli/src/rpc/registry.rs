@@ -1,7 +1,7 @@
 //! The engine option registry over rpc: `_kage/options/list` reads
 //! every option with its value in effect, and `_kage/options/set`
-//! validates one and writes it into the user `kage.config.stav`, keeping
-//! the file's comments and layout.
+//! validates one and saves it for the user, or takes what the user set
+//! back.
 
 #[cfg(target_os = "linux")]
 #[cfg_attr(
@@ -14,7 +14,7 @@
 mod services;
 
 use kage_acp::acp::{OptionEntry, OptionSetRequest, OptionsResponse};
-use kage_core::config::Config;
+use kage_core::config::{Config, files};
 use kage_core::options::{
     OPTIONS, OptionKind, OptionSource, OptionStore, lookup, option_from_json, option_to_json,
     save_options,
@@ -60,10 +60,17 @@ pub(super) fn entries(config: &Config) -> OptionsResponse {
     OptionsResponse { options }
 }
 
-/// Validates `req` and writes it into the user config at `path`.
+/// Validates `req` and saves it for the user whose config is at `path`. A
+/// null value takes the option out of the user's settings, so its default
+/// is in effect again.
 pub(super) fn set(path: &std::path::Path, req: &OptionSetRequest) -> Result<(), RpcError> {
     let invalid = |message: String| RpcError::new(-32602, message);
     let def = lookup(&req.name).map_err(|e| invalid(e.to_string()))?;
+    if req.value.is_null() {
+        let keys: Vec<&str> = def.path.split('.').collect();
+        return files::edit(path, |settings| settings.set(&keys, None))
+            .map_err(|e| RpcError::internal(e.to_string()));
+    }
     let value = option_from_json(&req.value)
         .ok_or_else(|| invalid(format!("{} takes {}", def.name, def.expected())))?;
     let value = def.validate(value).map_err(|e| invalid(e.to_string()))?;
@@ -96,6 +103,26 @@ mod tests {
         assert_eq!(depth.value, serde_json::json!(2));
         assert!(depth.configured);
         assert_eq!((depth.min, depth.max), (Some(0), Some(3)));
+    }
+
+    #[test]
+    fn a_null_value_takes_an_option_back_to_its_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "agents.max_depth = 2\n").unwrap();
+        let set_to = |value: serde_json::Value| {
+            let req = OptionSetRequest {
+                name: "agent_max_depth".into(),
+                value,
+            };
+            set(&path, &req).unwrap();
+            let listed = entries(&Config::load(&path).unwrap()).options;
+            let depth = listed.into_iter().find(|o| o.name == "agent_max_depth");
+            let depth = depth.unwrap();
+            (depth.value == depth.default, depth.configured)
+        };
+        assert_eq!(set_to(serde_json::json!(3)), (false, true));
+        assert_eq!(set_to(serde_json::Value::Null), (true, false));
     }
 
     #[test]

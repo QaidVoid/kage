@@ -1392,7 +1392,7 @@ pub struct OptionSetRequest {
     /// The option to change.
     pub name: String,
     /// The new value: a boolean, a number or a string, as the option's
-    /// kind takes.
+    /// kind takes, or null for the default.
     pub value: serde_json::Value,
 }
 

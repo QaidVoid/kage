@@ -1661,7 +1661,8 @@ impl Client {
         )
     }
 
-    /// Stores engine option `name` as `value` in the user config. The
+    /// Stores engine option `name` as `value` in the user config, or takes
+    /// it out of there with a null `value`, which is its default. The
     /// options after the write arrive as [`Change::Options`]; a refused
     /// value arrives as [`Change::Failed`] with the engine's reason.
     pub fn set_engine_option(&mut self, name: &str, value: Value) -> u64 {

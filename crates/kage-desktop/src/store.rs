@@ -2405,8 +2405,9 @@ impl Store {
         self.engine_options.as_deref()
     }
 
-    /// Stores engine option `name` in the user config; the answer
-    /// refreshes [`Store::engine_options`], a refusal toasts.
+    /// Stores engine option `name` in the user config, or goes back to its
+    /// default with a null `value`; the answer refreshes
+    /// [`Store::engine_options`], a refusal toasts.
     pub fn set_engine_option(&mut self, name: &str, value: serde_json::Value) {
         let id = self.client.set_engine_option(name, value);
         self.option_writes.insert(id);

@@ -22,6 +22,9 @@ session opens at once. Scrolling up to the top brings the next older
 session. The transcript draws only the rows near the view, so memory
 stays with what is on screen rather than the session's length.
 
+Every session keeps the place you scrolled to, and follows its end while
+you have not scrolled up. Sending a prompt goes back to the end.
+
 A session you switch away from lets go of its transcript once nothing
 in it is under way. It stays open and its sidebar row keeps up with
 it, and coming back to it loads its latest 256 items again, with

@@ -262,6 +262,8 @@ pub struct AppState {
     /// refresh after the active session's items were replaced in place
     /// draws them as another session's.
     transcript_epoch: Cell<u64>,
+    /// Where each session's transcript is scrolled to.
+    pub(super) reading: super::reading::Reading,
     /// Synthetic lines appended by `--stream`, shown beneath the rows.
     pub stream_lines: RwSignal<Vec<String>>,
     /// The index of the open workbench tab.
@@ -468,6 +470,7 @@ impl AppState {
             transcript_rows: RwSignal::new(Vec::new()),
             transcript_prepended: Rc::new(Cell::new(0)),
             transcript_epoch: Cell::new(0),
+            reading: super::reading::Reading::new(),
             stream_lines: RwSignal::new(Vec::new()),
             workbench_tab,
             sidebar_ratio: RwSignal::new(DEFAULT_SIDEBAR_RATIO),

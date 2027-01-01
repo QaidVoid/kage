@@ -44,6 +44,7 @@ use super::detail::{self, TodoState, todos_of_call};
 use super::draft::ComposerDraft;
 use super::images;
 use super::minimap::EntriesRef;
+use super::reading::Place;
 use super::reply::Reply;
 use super::tool_output::{self, ToolJumps};
 use crate::timing::SessionTimes;
@@ -62,12 +63,9 @@ const MEDIA_WIDTH: f32 = 320.0;
 /// streams in or an older page lands, it scrolls only if the current match
 /// is now another row, so a refresh never pulls the reader back.
 #[must_use]
-pub fn transcript(state: &AppState) -> impl IntoElement {
-    let rows = state.transcript_rows.clone();
+pub fn transcript(state: &Rc<AppState>) -> impl IntoElement + use<> {
     let find_open = state.find_open.clone();
     let find_text = state.find_text.clone();
-    let find_matches = state.find_matches.clone();
-    let find_current = state.find_current.clone();
     let stream_lines = state.stream_lines.clone();
     // The detail rows and the vim cursor rail read the app's one state, so
     // a vim outcome changes this view instead of a copy rebuilt per frame.
@@ -106,13 +104,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                     )
             }
         })))
-        .child(rows_view(
-            state,
-            &rows,
-            &detail,
-            &find_matches,
-            &find_current,
-        ))
+        .child(rows_view(state))
         .child(centered(label(move || {
             let lines = stream_lines.get();
             lines.last().cloned().unwrap_or_default()
@@ -151,10 +143,6 @@ enum Entry {
     /// The working row at the end, shown while a run goes on.
     Working,
 }
-
-/// What the place of a run's own row adds to the place of its first item, so
-/// the two never share one.
-const RUN_PLACES: i64 = 1 << 40;
 
 /// What decides whether a run of exploring calls shows them: the user opened
 /// it, or it holds the row the cursor or the find bar is on.
@@ -214,7 +202,7 @@ fn exploring_runs(session: &Session, drawn: &[usize]) -> Vec<Run> {
 /// What the transcript list keys an entry by: an item's place and the
 /// version of its look, so a changed item draws anew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum EntryKey {
+pub(super) enum EntryKey {
     Older(u64),
     Item(i64, u64, bool),
     Explored(i64, usize),
@@ -236,10 +224,10 @@ impl Entry {
         }
     }
 
-    fn place(&self) -> Option<(i64, usize)> {
+    /// The item the row shows, if it shows one.
+    fn item(&self) -> Option<usize> {
         match self {
-            Self::Item { index, stable, .. } => Some((*stable, *index)),
-            Self::Explored { index, stable, .. } => Some((stable + RUN_PLACES, *index)),
+            Self::Item { index, .. } | Self::Explored { index, .. } => Some(*index),
             Self::Older(_) | Self::Working => None,
         }
     }
@@ -256,7 +244,28 @@ impl PartialEq for EntryList {
     }
 }
 
-/// The transcript's rows as a virtual list that mounts only the rows near
+/// The transcript of the session on screen. Every session has a list of its
+/// own, which comes back to where the user left it.
+fn rows_view(state: &Rc<AppState>) -> Element<Panel> {
+    let active = state.active_session.clone();
+    let state = Rc::clone(state);
+    panel()
+        .width(pct(100.0))
+        .grow(1.0)
+        .min_height(px(0.0))
+        .child(
+            for_each(
+                move || vec![active.get()],
+                Option::clone,
+                move |session| session_rows(&state, session.as_deref()),
+            )
+            .column()
+            .width(pct(100.0))
+            .height(pct(100.0)),
+        )
+}
+
+/// The rows of `session` as a virtual list that mounts only the rows near
 /// its view, with the minimap over its gutter.
 ///
 /// The list follows the end until the user scrolls up, then holds its
@@ -264,14 +273,12 @@ impl PartialEq for EntryList {
 /// asks for the older page as the view nears it, and the page lands above
 /// the rows without moving them.
 /// The find bar's current match is brought into view through the list.
-fn rows_view(
-    state: &AppState,
-    rows: &RwSignal<Vec<TranscriptRow>>,
-    detail: &detail::DetailState,
-    find_matches: &RwSignal<Vec<usize>>,
-    find_current: &RwSignal<usize>,
-) -> Element<Panel> {
-    let following = RwSignal::new(true);
+fn session_rows(state: &AppState, session: Option<&str>) -> Element<Panel> {
+    let rows = &state.transcript_rows;
+    let detail = &state.detail;
+    let (find_matches, find_current) = (&state.find_matches, &state.find_current);
+    let returning = Rc::new(RefCell::new(session.and_then(|id| state.reading.place(id))));
+    let following = RwSignal::new(returning.borrow().is_none());
     let scroll = ListScroll::new();
     let geometry = super::minimap::Geometry::new(ROW_ESTIMATE, scroll.clone());
     let openers = Openers {
@@ -284,18 +291,11 @@ fn rows_view(
         let store = Rc::clone(&state.store);
         let rows = rows.clone();
         let versions = RefCell::new(RowVersions::default());
-        let epoch = Cell::new(0);
-        let geometry = geometry.clone();
         let openers = openers.clone();
         Memo::new(move || {
             let data = store.borrow();
             let mut versions = versions.borrow_mut();
             let session = data.active_session();
-            let replaced = epoch.replace(data.transcript_epoch()) != data.transcript_epoch();
-            if replaced || versions.session.as_deref() != session.map(|session| session.id.as_str())
-            {
-                geometry.clear();
-            }
             let times = session.and_then(|s| data.timings(&s.id));
             versions.follow(session);
             let prepended = session.map_or(0, |session| session.prepended);
@@ -398,13 +398,11 @@ fn rows_view(
     let view = geometry.track_view(list);
     let places = Memo::new(move || {
         EntriesRef(entries.with(|entries| {
-            entries
-                .0
-                .iter()
-                .filter_map(Entry::place)
-                .collect::<Rc<[_]>>()
+            let rows = entries.0.iter().map(|entry| (entry.key(), entry.item()));
+            rows.collect()
         }))
     });
+    keep_place(state, session, &places, &geometry, &returning, &following);
     let map = super::minimap::minimap(
         &geometry,
         places,
@@ -418,6 +416,95 @@ fn rows_view(
         .min_height(px(0.0))
         .child(view)
         .child(map)
+}
+
+/// Brings the list of `session` back to the place in `returning`, keeps
+/// where it is from then on, and brings it to its end when a prompt went
+/// out.
+///
+/// The row of the place is brought to the top of the view first. How far
+/// the view is into it counts only once the list knows the row's height,
+/// which is the frame after the row lays out.
+fn keep_place(
+    state: &AppState,
+    session: Option<&str>,
+    rows: &Memo<EntriesRef>,
+    geometry: &super::minimap::Geometry,
+    returning: &Rc<RefCell<Option<Place>>>,
+    following: &RwSignal<bool>,
+) {
+    let Some(id) = session.map(str::to_owned) else {
+        return;
+    };
+    let scroll = geometry.scroll.clone();
+    {
+        let (rows, geometry, returning) = (rows.clone(), geometry.clone(), Rc::clone(returning));
+        let (following, scroll) = (following.clone(), scroll.clone());
+        let (store, id) = (Rc::clone(&state.store), id.clone());
+        RenderEffect::new(move || {
+            let Some(place) = returning.borrow().clone() else {
+                return;
+            };
+            rows.with(|rows| {
+                let data = store.borrow();
+                let session = data.active_session().filter(|session| session.id == id);
+                let Some(session) = session.filter(|it| !it.items.is_empty()) else {
+                    return;
+                };
+                let row = place
+                    .index(session)
+                    .and_then(|index| geometry.row_of(&rows.0, index));
+                match row {
+                    Some((top, false)) => scroll.seek(top),
+                    Some((top, true)) => {
+                        returning.take();
+                        let scroll = scroll.clone();
+                        smudge::core::timer::after(Duration::ZERO, move || {
+                            scroll.seek(top + place.hidden);
+                        });
+                    }
+                    None if place.is_older(session) => scroll.seek(0.0),
+                    None => {
+                        following.set(true);
+                        returning.take();
+                    }
+                }
+            });
+        });
+    }
+    {
+        let (rows, geometry, returning) = (rows.clone(), geometry.clone(), Rc::clone(returning));
+        let (following, scroll) = (following.clone(), scroll.clone());
+        let store = Rc::clone(&state.store);
+        let reading = state.reading.clone();
+        RenderEffect::new(move || {
+            let (offset, follows) = (scroll.offset(), following.get());
+            rows.with(|rows| {
+                geometry.prune(&rows.0);
+                let data = store.borrow();
+                let session = data.active_session().filter(|session| session.id == id);
+                let Some(session) = session.filter(|it| !it.items.is_empty()) else {
+                    return;
+                };
+                if returning.borrow().is_some() {
+                    return;
+                }
+                let top = geometry.item_at(&rows.0, offset).filter(|_| !follows);
+                let place = top.map(|(index, hidden)| Place::of(session, index, hidden));
+                reading.keep(&id, place);
+            });
+        });
+    }
+    let ends = state.reading.ends.clone();
+    let (returning, following) = (Rc::clone(returning), following.clone());
+    let seen = Cell::new(ends.read(|ends| *ends));
+    RenderEffect::new(move || {
+        let now = ends.get();
+        if seen.replace(now) != now {
+            returning.take();
+            following.set(true);
+        }
+    });
 }
 
 /// Item `index`'s place in the load, which stays the same when `prepended`
@@ -489,8 +576,12 @@ fn row_builder(
     let tick = state.engine_tick.clone();
     let prepended = Rc::clone(&state.transcript_prepended);
     move |entry: &Entry| match entry {
-        Entry::Older(_) => list_row(older_row(&store)).into_any(),
-        Entry::Working => list_row(working_row(&store, tick.clone())).into_any(),
+        Entry::Older(_) => geometry
+            .track_row(entry.key(), list_row(older_row(&store)))
+            .into_any(),
+        Entry::Working => geometry
+            .track_row(entry.key(), list_row(working_row(&store, tick.clone())))
+            .into_any(),
         Entry::Explored {
             stable,
             span,
@@ -504,7 +595,7 @@ fn row_builder(
                 first..first + span
             };
             let row = list_row(explored_row(summary, run, &openers));
-            geometry.track_row(place + RUN_PLACES, row).into_any()
+            geometry.track_row(entry.key(), row).into_any()
         }
         Entry::Item {
             stable,
@@ -551,7 +642,7 @@ fn row_builder(
             };
             geometry
                 .track_row(
-                    place,
+                    entry.key(),
                     list_row(
                         column()
                             .width(pct(100.0))

@@ -480,6 +480,20 @@ fn a_match_in_another_session_is_shown_though_it_sits_where_the_last_did() {
     app.frame();
     assert!(in_view(&app, "the needle"));
 
+    open_another(&state);
+    state.find_matches.set(Vec::new());
+    bury(&mut app, &state, "other", "the other needle");
+    scroll_to_the_end(&mut app);
+    assert!(!in_view(&app, "the other needle"));
+    state.find_matches.set(vec![0]);
+    for _ in 0..3 {
+        app.frame();
+    }
+    assert!(in_view(&app, "the other needle"));
+}
+
+/// Opens the session `other` beside the one on screen and shows it.
+fn open_another(state: &AppState) {
     let opened = {
         let mut store = state.store.borrow_mut();
         store.new_session();
@@ -496,15 +510,66 @@ fn a_match_in_another_session_is_shown_though_it_sits_where_the_last_did() {
         id: opened,
         result: json!({"sessionId": "other"}),
     }));
-    bury(&mut app, &state, "other", "the other needle");
-    scroll_to_the_end(&mut app);
-    assert!(!in_view(&app, "the other needle"));
-    state.find_matches.set(vec![0, 2]);
-    state.find_current.set(0);
-    for _ in 0..3 {
+}
+
+#[test]
+fn a_session_comes_back_where_the_user_left_it() {
+    let (mut app, state) = mount();
+    let long = "a long answer over many lines\n\n".repeat(60);
+    let history: Vec<Value> = (0..30)
+        .flat_map(|turn| {
+            let reply = if turn == 12 { &long } else { "a short reply" };
+            let chunk = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+            [
+                chunk("user_message_chunk", &format!("prompt {turn}")),
+                chunk("agent_message_chunk", reply),
+            ]
+        })
+        .collect();
+    for item in &history {
+        update(&mut app, &state, item.clone());
+    }
+    let wheel = |app: &mut App, y: f32| {
+        app.handle_event(InputEvent::PointerMoved {
+            pointer: smudge::core::input::Pointer::MOUSE,
+            position: Point { x: 400.0, y: 300.0 },
+        });
+        app.handle_event(InputEvent::Wheel {
+            delta: Point { x: 0.0, y },
+        });
+        for _ in 0..3 {
+            app.frame();
+        }
+    };
+    while !in_view(&app, "prompt 12") {
+        wheel(&mut app, -200.0);
+    }
+    wheel(&mut app, 300.0);
+    assert!(!in_view(&app, "prompt 12") && !in_view(&app, "prompt 13"));
+    wheel(&mut app, -300.0);
+    let before = node(&app, "prompt 12").bounds.y0;
+    wheel(&mut app, 300.0);
+
+    open_another(&state);
+    bury(&mut app, &state, "other", "first of the other");
+    assert!(
+        in_view(&app, "reply 29"),
+        "another session shows its own end"
+    );
+
+    state.store.borrow_mut().set_active("test");
+    state.refresh();
+    app.frame();
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: history_ask(&state),
+        result: json!({"updates": history}),
+    }));
+    for _ in 0..4 {
         app.frame();
     }
-    assert!(in_view(&app, "the other needle"));
+    assert!(!in_view(&app, "prompt 12") && !in_view(&app, "prompt 13"));
+    wheel(&mut app, -300.0);
+    assert_eq!(node(&app, "prompt 12").bounds.y0, before);
 }
 
 #[test]

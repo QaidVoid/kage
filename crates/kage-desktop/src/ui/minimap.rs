@@ -7,7 +7,7 @@
 //! the transcript overflows its view and the gutter beside the centered
 //! column has room for it, so it never covers a row.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use kage_client::wire::{NoticeTone, ToolCallStatus};
@@ -23,6 +23,7 @@ use super::StoreCell;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_DANGER, KAGE_DONE, KAGE_FILL_HOVER, KAGE_INFO, KAGE_MUTED, KAGE_OK,
 };
+use super::transcript::EntryKey;
 
 /// The minimap's width.
 const MAP_W: f32 = 72.0;
@@ -116,29 +117,27 @@ pub fn mark(session: &Session, index: usize) -> Option<(Mark, String)> {
     }
 }
 
-/// The transcript list's items in order: each one's place in the load,
-/// which older pages do not move and its height is keyed by, and its
-/// index in the session.
-pub type Entries = Rc<[(i64, usize)]>;
+/// The transcript list's rows in order: the key the list knows each one
+/// by, and the index in the session of the item it shows, if any.
+pub(super) type Entries = Rc<[(EntryKey, Option<usize>)]>;
 
 /// Where the transcript's entries land in its virtual list and how its
 /// view frames them. A row the list never mounted counts at the list's
 /// estimate until it shows, and a measured height stays after the row
 /// unmounts, so the miniature covers the whole transcript.
 #[derive(Clone)]
-pub struct Geometry {
-    heights: RwSignal<HashMap<i64, f32>>,
+pub(super) struct Geometry {
+    heights: RwSignal<HashMap<EntryKey, f32>>,
     estimate: f32,
     view: RwSignal<Rect>,
     strip: RwSignal<Rect>,
-    scroll: ListScroll,
+    pub(super) scroll: ListScroll,
 }
 
 impl Geometry {
     /// An empty record for a list that estimates an unmeasured row at
     /// `estimate` and scrolls through `scroll`.
-    #[must_use]
-    pub fn new(estimate: f32, scroll: ListScroll) -> Self {
+    pub(super) fn new(estimate: f32, scroll: ListScroll) -> Self {
         Self {
             heights: RwSignal::new(HashMap::new()),
             estimate,
@@ -148,40 +147,73 @@ impl Geometry {
         }
     }
 
-    /// Forgets every measured height, for a transcript of another
-    /// session, whose places name other items.
-    pub fn clear(&self) {
-        if self.heights.read(|heights| !heights.is_empty()) {
-            self.heights.set(HashMap::new());
+    /// Forgets the heights of rows `entries` no longer has, once they are
+    /// the most of those held.
+    pub(super) fn prune(&self, entries: &[(EntryKey, Option<usize>)]) {
+        if self.heights.read(HashMap::len) > entries.len() * 2 + 64 {
+            let shown: HashSet<EntryKey> = entries.iter().map(|(key, _)| *key).collect();
+            self.heights
+                .update(|heights| heights.retain(|key, _| shown.contains(key)));
         }
     }
 
-    /// Records the height of the row of the item at `place` in the load
-    /// whenever it lays out.
-    pub fn track_row(&self, place: i64, row: Element<Panel>) -> Element<Panel> {
+    /// Records the height of the row the list knows by `key` whenever it
+    /// lays out.
+    pub(super) fn track_row(&self, key: EntryKey, row: Element<Panel>) -> Element<Panel> {
         let heights = self.heights.clone();
         row.on_layout(move |rect| {
             let height = rect.height();
-            if heights.read(|heights| heights.get(&place) != Some(&height)) {
-                heights.update(|heights| _ = heights.insert(place, height));
+            if heights.read(|heights| heights.get(&key) != Some(&height)) {
+                heights.update(|heights| _ = heights.insert(key, height));
             }
         })
     }
 
+    /// Where the row that shows item `index` starts in the list's content,
+    /// and whether that row was measured. An item folded into a run is
+    /// where the run is.
+    pub(super) fn row_of(
+        &self,
+        entries: &[(EntryKey, Option<usize>)],
+        index: usize,
+    ) -> Option<(f32, bool)> {
+        let at = entries
+            .iter()
+            .rposition(|(_, shown)| shown.is_some_and(|shown| shown <= index))?;
+        let (_, top, _) = *self.spans(&entries[..=at]).last()?;
+        let measured = self
+            .heights
+            .with(|heights| heights.contains_key(&entries[at].0));
+        Some((top, measured))
+    }
+
+    /// The first item that shows at `offset` of the list's content or below
+    /// it, and how much of its row is above.
+    pub(super) fn item_at(
+        &self,
+        entries: &[(EntryKey, Option<usize>)],
+        offset: f32,
+    ) -> Option<(usize, f32)> {
+        self.spans(entries)
+            .into_iter()
+            .find(|(index, _, end)| index.is_some() && *end > offset)
+            .and_then(|(index, top, _)| Some((index?, (offset - top).max(0.0))))
+    }
+
     /// Records the list view's own box.
-    pub fn track_view<W: Widget>(&self, view: Element<W>) -> Element<W> {
+    pub(super) fn track_view<W: Widget>(&self, view: Element<W>) -> Element<W> {
         let signal = self.view.clone();
         view.on_layout(move |rect| signal.set(rect))
     }
 
-    /// Where each item of `entries` starts and ends in the list's content.
-    fn spans(&self, entries: &[(i64, usize)]) -> Vec<(usize, f32, f32)> {
-        self.heights.read(|heights| {
+    /// Where each row of `entries` starts and ends in the list's content.
+    fn spans(&self, entries: &[(EntryKey, Option<usize>)]) -> Vec<(Option<usize>, f32, f32)> {
+        self.heights.with(|heights| {
             let mut top = 0.0;
             entries
                 .iter()
-                .map(|(place, index)| {
-                    let height = heights.get(place).copied().unwrap_or(self.estimate);
+                .map(|(key, index)| {
+                    let height = heights.get(key).copied().unwrap_or(self.estimate);
                     top += height;
                     (*index, top - height, top)
                 })
@@ -234,7 +266,7 @@ impl Geometry {
 /// moving the list through `geometry`. `following` is the list's follow
 /// signal, and `tick` bumps when the store changes, so the marks and the
 /// preference follow it.
-pub fn minimap(
+pub(super) fn minimap(
     geometry: &Geometry,
     entries: Memo<EntriesRef>,
     store: &Rc<StoreCell>,
@@ -252,7 +284,13 @@ pub fn minimap(
     };
     let spans = {
         let geometry = geometry.clone();
-        Memo::new(move || Spans(Rc::from(entries.with(|entries| geometry.spans(&entries.0)))))
+        Memo::new(move || {
+            let rows = entries.with(|entries| geometry.spans(&entries.0));
+            let items = rows
+                .into_iter()
+                .filter_map(|(index, top, end)| Some((index?, top, end)));
+            Spans(items.collect())
+        })
     };
     let seek = {
         let geometry = geometry.clone();
@@ -293,7 +331,7 @@ pub fn minimap(
 /// The transcript list's entries, compared by identity, so a memo that
 /// holds them changes once per rebuild without comparing every entry.
 #[derive(Clone)]
-pub struct EntriesRef(pub Entries);
+pub(super) struct EntriesRef(pub Entries);
 
 impl PartialEq for EntriesRef {
     fn eq(&self, other: &Self) -> bool {

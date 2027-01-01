@@ -32,6 +32,7 @@ pub mod overlays;
 pub mod palette;
 pub mod pickers;
 mod queue;
+mod reading;
 pub mod reply;
 pub mod settings;
 pub mod settings_data;

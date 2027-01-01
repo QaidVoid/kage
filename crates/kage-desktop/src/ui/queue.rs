@@ -11,6 +11,7 @@ use smudge::prelude::*;
 
 use super::StoreCell;
 use super::kage_palette::{KAGE_FAINT, KAGE_HOVER, KAGE_INK, KAGE_LINE, KAGE_MUTED, KAGE_WELL};
+use super::reading::Reading;
 
 /// The height of one waiting prompt.
 const ROW_H: f32 = 30.0;
@@ -67,14 +68,15 @@ fn waiting(store: &StoreCell) -> Vec<Waiting> {
 }
 
 /// The list of waiting prompts, or nothing while none wait. `tick` moves
-/// whenever the store does, and `composer`
-/// takes the keyboard when a prompt goes back to it.
+/// whenever the store does, `composer` takes the keyboard when a prompt
+/// goes back to it, and `reading` shows one that is sent right away.
 pub(super) fn queue_view(
     store: &Rc<StoreCell>,
     tick: RwSignal<u64>,
     composer: &FocusTarget,
+    reading: &Reading,
 ) -> impl IntoElement + use<> {
-    let composer = composer.clone();
+    let (composer, reading) = (composer.clone(), reading.clone());
     let (any_store, any_tick) = (Rc::clone(store), tick.clone());
     let store = Rc::clone(store);
     show(
@@ -88,13 +90,14 @@ pub(super) fn queue_view(
         move || {
             let (list_store, row_store) = (Rc::clone(&store), Rc::clone(&store));
             let (tick, composer) = (tick.clone(), composer.clone());
+            let reading = reading.clone();
             let rows = for_each(
                 move || {
                     tick.get();
                     waiting(&list_store)
                 },
                 Waiting::clone,
-                move |prompt| waiting_row(&row_store, &composer, &prompt),
+                move |prompt| waiting_row(&row_store, &composer, &reading, &prompt),
             )
             .column()
             .width(pct(100.0));
@@ -137,7 +140,12 @@ pub(super) fn queue_view(
     .width(pct(100.0))
 }
 
-fn waiting_row(store: &Rc<StoreCell>, composer: &FocusTarget, prompt: &Waiting) -> Element<Panel> {
+fn waiting_row(
+    store: &Rc<StoreCell>,
+    composer: &FocusTarget,
+    reading: &Reading,
+    prompt: &Waiting,
+) -> Element<Panel> {
     let when = match prompt.place {
         Place::Steer { .. } => "Read at the next step",
         Place::Queue { .. } => "Sent when this run ends",
@@ -179,8 +187,11 @@ fn waiting_row(store: &Rc<StoreCell>, composer: &FocusTarget, prompt: &Waiting) 
         })),
         Place::Queue { index, steers } => {
             if steers {
+                let reading = reading.clone();
                 line = line.child(action("Send now", store, move |store| {
-                    let _ = store.steer_queued(index);
+                    if store.steer_queued(index).is_ok() {
+                        reading.show_end();
+                    }
                 }));
             }
             line.child(action("Edit", store, move |store| {

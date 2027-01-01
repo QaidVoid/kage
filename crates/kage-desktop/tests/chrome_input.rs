@@ -880,6 +880,39 @@ fn a_suggestion_turns_off_what_the_one_before_it_turned_on() {
 }
 
 #[test]
+fn a_sent_prompt_shows_though_the_user_had_scrolled_up() {
+    let (mut app, state) = shell();
+    for turn in 0..40 {
+        for kind in ["user_message_chunk", "agent_message_chunk"] {
+            state.apply_event(&Event::Frame(Frame::Notification {
+                method: "session/update".to_owned(),
+                params: json!({"sessionId": "first", "update": {
+                    "sessionUpdate": kind, "content": {"type": "text", "text": format!("turn {turn}")},
+                }}),
+            }));
+        }
+        app.frame();
+    }
+    app.handle_event(InputEvent::PointerMoved {
+        pointer: smudge::core::input::Pointer::MOUSE,
+        position: Point { x: 600.0, y: 300.0 },
+    });
+    app.handle_event(InputEvent::Wheel {
+        delta: Point { x: 0.0, y: -900.0 },
+    });
+    app.frame();
+    app.frame();
+    assert!(!shows(&app, "turn 39"));
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "look at this");
+    key(&mut app, Key::Enter);
+    app.frame();
+    app.frame();
+    assert!(shows(&app, "look at this"));
+}
+
+#[test]
 fn undo_brings_back_the_prompt_a_suggestion_took_the_place_of() {
     let (mut app, state) = shell();
     click_at(&mut app, 56.0, 48.0);

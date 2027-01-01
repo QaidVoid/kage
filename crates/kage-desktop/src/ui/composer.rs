@@ -876,12 +876,14 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     let goal_open = state.goal_dialog_open.clone();
     let swarm_open = state.swarm_dialog_open.clone();
     let welcome = state.welcome_open.clone();
+    let reading = state.reading.clone();
     // Sends the draft, or steers the running turn when `steer` is set and
     // the agent advertises it. A package's or a built-in slash command runs
     // instead of prompting, and takes its pastes as text. The text stays when
     // nothing took it: while a session opens for an earlier prompt, when a
     // command needs a session that is missing or got arguments it does not
-    // take, and when another kage process records the session.
+    // take, and when another kage process records the session. The
+    // transcript goes to its end to show what was sent.
     move |steer: bool| {
         let mut prompt = draft.get();
         if names_command(&store.borrow(), &prompt.text) {
@@ -1001,6 +1003,7 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
         }
         if cleared {
             draft.set(next);
+            reading.show_end();
         }
     }
 }
@@ -1587,6 +1590,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     &state.store,
                     state.engine_tick.clone(),
                     &state.composer_focus,
+                    &state.reading,
                 ))
                 .child(state.draft.edit_view(&state.store, rows.clone()))
                 .child(state.draft.files_view())

@@ -1240,7 +1240,7 @@ impl Drop for PromptPermit {
     }
 }
 
-/// The end of an option change, which any number of threads can wait for.
+/// The end of a change, which any number of threads can wait for.
 /// It comes when the change drops its sender, even when it panicked or
 /// never started.
 #[derive(Clone)]
@@ -1263,7 +1263,9 @@ struct Dispatch {
     starts: HashMap<String, Vec<Weak<Mutex<bool>>>>,
     prompt_workers: Arc<AtomicUsize>,
     /// The last option change of each session.
-    options: HashMap<String, Applied>,
+    options: HashMap<String, Option<Applied>>,
+    /// The last change of the user's settings.
+    settings: Option<Applied>,
 }
 
 fn serve_inbound<A, F>(
@@ -1383,6 +1385,30 @@ where
     spawn_answering(peer, id, move || Some(op(&agent)))
 }
 
+/// Answers request `id` with `op`, run on its own thread once the change
+/// that came before it, which `last` holds, has ended.
+fn spawn_change<A, F>(
+    peer: &AgentPeer,
+    agent: &Arc<A>,
+    last: &mut Option<Applied>,
+    id: serde_json::Value,
+    op: F,
+) -> Option<thread::JoinHandle<()>>
+where
+    A: Agent,
+    F: FnOnce(&A) -> Result<serde_json::Value, RpcError> + Send + 'static,
+{
+    let (applying, end) = mpsc::channel::<()>();
+    let before = last.replace(Applied(Arc::new(Mutex::new(end))));
+    spawn_op(peer, agent, id, move |agent| {
+        let _applying = applying;
+        if let Some(before) = before {
+            before.wait();
+        }
+        op(agent)
+    })
+}
+
 fn spawn_prompt(
     peer: &AgentPeer,
     id: &serde_json::Value,
@@ -1493,7 +1519,7 @@ fn start_prompt<A: Agent>(
         session_id: req.session_id.clone(),
         start: Some(start),
     };
-    let options = dispatch.options.get(&req.session_id).cloned();
+    let options = dispatch.options.get(&req.session_id).cloned().flatten();
     let agent = Arc::clone(agent);
     spawn_prompt(peer, id, permit, move || {
         if let Some(options) = options {
@@ -1502,27 +1528,6 @@ fn start_prompt<A: Agent>(
         agent.prompt_prepared(req, &ctx, prepared)
     });
     Ok(())
-}
-
-/// Changes an option on its own thread, after the changes of the same
-/// session that arrived before it.
-fn start_option_change<A: Agent>(
-    peer: &AgentPeer,
-    agent: &Arc<A>,
-    dispatch: &mut Dispatch,
-    id: serde_json::Value,
-    req: SetSessionConfigOptionRequest,
-) -> Option<thread::JoinHandle<()>> {
-    let (applying, end) = mpsc::channel::<()>();
-    let applied = Applied(Arc::new(Mutex::new(end)));
-    let before = dispatch.options.insert(req.session_id.clone(), applied);
-    spawn_op(peer, agent, id, move |agent| {
-        let _applying = applying;
-        if let Some(before) = before {
-            before.wait();
-        }
-        agent.set_config_option(req).and_then(encode)
-    })
 }
 
 /// Answer one request, on its own thread for all but `initialize`.
@@ -1594,9 +1599,14 @@ fn handle_request<A: Agent>(
                 })
             }
         },
-        "session/set_config_option" => match parse(params) {
+        "session/set_config_option" => match parse::<SetSessionConfigOptionRequest>(params) {
             Err(e) => return parse_failed(peer, &id, e),
-            Ok(req) => start_option_change(peer, agent, dispatch, id, req),
+            Ok(req) => {
+                let last = dispatch.options.entry(req.session_id.clone()).or_default();
+                spawn_change(peer, agent, last, id, move |a| {
+                    a.set_config_option(req).and_then(encode)
+                })
+            }
         },
         "session/close" => match parse::<CloseSessionRequest>(params) {
             Err(e) => return parse_failed(peer, &id, e),
@@ -1606,7 +1616,7 @@ fn handle_request<A: Agent>(
             }
         },
         other if other.starts_with("_kage/") => {
-            return handle_kage_request(peer, agent, id, other, params);
+            return handle_settings_change(peer, agent, dispatch, id, other, params);
         }
         other => {
             let _ = peer.respond(&id, Err(RpcError::method_not_found(other)));
@@ -1616,12 +1626,47 @@ fn handle_request<A: Agent>(
     Some(op)
 }
 
+/// Answer a request that changes the user's settings, after those that came
+/// before it, so that the newest value stays. Others go on to
+/// [`handle_kage_request`].
+fn handle_settings_change<A: Agent>(
+    peer: &AgentPeer,
+    agent: &Arc<A>,
+    dispatch: &mut Dispatch,
+    id: serde_json::Value,
+    method: &str,
+    params: serde_json::Value,
+) -> Option<thread::JoinHandle<()>> {
+    let last = &mut dispatch.settings;
+    match method {
+        "_kage/options/set" => match parse::<OptionSetRequest>(params) {
+            Ok(req) => spawn_change(peer, agent, last, id, move |a| {
+                a.option_set(req).and_then(encode)
+            }),
+            Err(e) => parse_failed(peer, &id, e),
+        },
+        "_kage/config/set" => match parse::<ConfigSetRequest>(params) {
+            Ok(req) => spawn_change(peer, agent, last, id, move |a| {
+                a.config_set(req).and_then(encode)
+            }),
+            Err(e) => parse_failed(peer, &id, e),
+        },
+        "_kage/auth/set" => match parse::<AuthSetRequest>(params) {
+            Ok(req) => spawn_change(peer, agent, last, id, move |a| a.auth_set(req)),
+            Err(e) => parse_failed(peer, &id, e),
+        },
+        "_kage/marks/set" => match parse::<MarksSetRequest>(params) {
+            Ok(req) => spawn_change(peer, agent, last, id, move |a| {
+                a.marks_set(req).and_then(encode)
+            }),
+            Err(e) => parse_failed(peer, &id, e),
+        },
+        other => handle_kage_request(peer, agent, id, other, params),
+    }
+}
+
 /// Answer one `_kage/*` extension request on its own thread. Returns
 /// the thread to wait for at the end of the input.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one match over the extension methods"
-)]
 fn handle_kage_request<A: Agent>(
     peer: &AgentPeer,
     agent: &Arc<A>,
@@ -1667,22 +1712,10 @@ fn handle_kage_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/models/list" => spawn_op(peer, agent, id, |a| a.models_list().and_then(encode)),
-        "_kage/options/set" => match parse::<OptionSetRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.option_set(req).and_then(encode)),
-            Err(e) => return parse_failed(peer, &id, e),
-        },
-        "_kage/config/set" => match parse::<ConfigSetRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.config_set(req).and_then(encode)),
-            Err(e) => return parse_failed(peer, &id, e),
-        },
         "_kage/config/test" => match parse::<ConfigTestRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| {
                 a.config_test(req).and_then(encode)
             }),
-            Err(e) => return parse_failed(peer, &id, e),
-        },
-        "_kage/auth/set" => match parse::<AuthSetRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.auth_set(req)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/providers/reload" => spawn_op(peer, agent, id, Agent::providers_reload),
@@ -1692,10 +1725,6 @@ fn handle_kage_request<A: Agent>(
         },
         "_kage/trust" => match parse::<TrustRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| a.trust(req).and_then(encode)),
-            Err(e) => return parse_failed(peer, &id, e),
-        },
-        "_kage/marks/set" => match parse::<MarksSetRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.marks_set(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/themes" => match parse::<ThemesRequest>(params) {
@@ -2810,6 +2839,49 @@ mod tests {
         assert_eq!(prompt["result"]["stopReason"], "end_turn", "{prompt}");
         drop(cli_w);
         server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn settings_are_changed_in_the_order_they_arrive() {
+        struct SlowSettings(Arc<Mutex<Vec<String>>>);
+        impl Agent for SlowSettings {
+            fn initialize(&self, req: InitializeRequest) -> InitializeResponse {
+                MockAgent.initialize(req)
+            }
+            fn new_session(&self, req: NewSessionRequest) -> Result<NewSessionResponse, RpcError> {
+                MockAgent.new_session(req)
+            }
+            fn config_set(&self, req: ConfigSetRequest) -> Result<ConfigGetResult, RpcError> {
+                let mut set = self.0.lock().unwrap();
+                if set.is_empty() {
+                    drop(set);
+                    thread::sleep(std::time::Duration::from_millis(50));
+                    set = self.0.lock().unwrap();
+                }
+                set.extend(req.path);
+                Err(RpcError::internal("the first one fails"))
+            }
+            fn prompt(
+                &self,
+                _: PromptRequest,
+                _: &PromptContext,
+            ) -> Result<PromptResponse, RpcError> {
+                unreachable!()
+            }
+            fn cancel(&self, _: &str) {}
+        }
+
+        let set = Arc::new(Mutex::default());
+        let agent = SlowSettings(Arc::clone(&set));
+        let (srv_r, mut cli_w) = std::io::pipe().unwrap();
+        for (id, key) in ["first", "second", "third"].into_iter().enumerate() {
+            let ask = serde_json::json!({"jsonrpc": "2.0", "id": id,
+                "method": "_kage/config/set", "params": {"path": [key], "value": 1}});
+            writeln!(cli_w, "{ask}").unwrap();
+        }
+        drop(cli_w);
+        serve_agent(BufReader::new(srv_r), std::io::sink(), |_| agent).unwrap();
+        assert_eq!(*set.lock().unwrap(), ["first", "second", "third"]);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kage_client::Draft;
-use kage_client::wire::{ChangedFiles, NoticeTone, UiCommand, UiCompletion};
+use kage_client::wire::{ChangedFiles, NoticeTone, UiCommand};
 use kage_client::{Session, TranscriptItem};
 use smudge::core::element::{Layer, Placement, Value};
 use smudge::core::input::{Handled, Key};
@@ -19,7 +19,7 @@ use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::image::ImageSource;
 use smudge::prelude::*;
-use smudge::text::{TextAreaExt, TextDocument, text_area_document};
+use smudge::text::{TextAreaExt, text_area_document};
 
 use super::StoreCell;
 use super::brand;
@@ -105,10 +105,6 @@ pub const SQUARE_BTN: f32 = 30.0;
 pub const PILL_H: f32 = 30.0;
 /// The gap between the toolbar's pills.
 pub const TOOLBAR_GAP: f32 = 4.0;
-/// The suggestion menu's tallest scroll, before it scrolls.
-pub const SUGGEST_MAX_H: f32 = 300.0;
-/// The height of one suggestion menu row.
-pub const SUGGEST_ROW_H: f32 = 34.0;
 
 /// How long the first Escape of an Esc-Esc interrupt stays armed.
 pub const ESC_WINDOW: Duration = Duration::from_millis(1500);
@@ -324,20 +320,32 @@ pub fn builtin_command(text: &str) -> Option<(&str, &str)> {
     slash_line(text).filter(|(name, _)| is_builtin(name))
 }
 
-/// The built-in slash commands, as name and argument hint, ahead of the
-/// packages' and the agent's own in the menu.
-pub const BUILTIN_ROWS: [(&str, &str); 6] = [
-    ("swarm", "on | off | <task>"),
-    ("plan", "on | off"),
-    ("goal", "<text> | clear"),
-    ("new", ""),
-    ("restore", "keep | overwrite"),
-    ("redo", "keep | overwrite"),
+/// The built-in slash commands, as name, arguments and what they do, ahead
+/// of the packages' and the agent's own in the menu.
+pub const BUILTIN_ROWS: [(&str, &str, &str); 6] = [
+    (
+        "swarm",
+        "on | off | <task>",
+        "Turn swarm mode on or off, or run one task as a swarm",
+    ),
+    ("plan", "on | off", "Turn plan mode on or off"),
+    (
+        "goal",
+        "<text> | clear",
+        "Say what done looks like, and kage works until it is met",
+    ),
+    ("new", "", "Start a new session"),
+    (
+        "restore",
+        "keep | overwrite",
+        "Put back the files the last turn changed",
+    ),
+    ("redo", "keep | overwrite", "Take back the last restore"),
 ];
 
 /// Whether `name` is a built-in slash command.
 fn is_builtin(name: &str) -> bool {
-    BUILTIN_ROWS.iter().any(|(builtin, _)| *builtin == name)
+    BUILTIN_ROWS.iter().any(|(builtin, ..)| *builtin == name)
 }
 
 /// Whether the built-in `name` runs in the session on screen. An external
@@ -404,7 +412,9 @@ pub enum CommandOrigin {
 pub struct SlashCommand {
     /// The name, without the leading slash.
     pub name: String,
-    /// A built-in's arguments, or what another command does.
+    /// The arguments a built-in takes.
+    pub arguments: &'static str,
+    /// What it does.
     pub detail: String,
     /// Where it comes from.
     pub origin: CommandOrigin,
@@ -417,16 +427,18 @@ pub fn slash_commands(store: &Store) -> Vec<SlashCommand> {
     let packages = package_commands(store);
     let mut offered: Vec<SlashCommand> = BUILTIN_ROWS
         .iter()
-        .filter(|(name, _)| runs_here(store, name))
-        .filter(|(name, _)| !packages.iter().any(|command| command.name == *name))
-        .map(|(name, hint)| SlashCommand {
+        .filter(|(name, ..)| runs_here(store, name))
+        .filter(|(name, ..)| !packages.iter().any(|command| command.name == *name))
+        .map(|(name, arguments, does)| SlashCommand {
             name: (*name).to_owned(),
-            detail: (*hint).to_owned(),
+            arguments,
+            detail: (*does).to_owned(),
             origin: CommandOrigin::Builtin,
         })
         .collect();
     offered.extend(packages.iter().map(|command| SlashCommand {
         name: command.name.clone(),
+        arguments: "",
         detail: command.description.clone(),
         origin: CommandOrigin::Package,
     }));
@@ -442,6 +454,7 @@ pub fn slash_commands(store: &Store) -> Vec<SlashCommand> {
         if !taken {
             offered.push(SlashCommand {
                 name: name.to_owned(),
+                arguments: "",
                 detail: text("description").unwrap_or_default().to_owned(),
                 origin: CommandOrigin::Agent,
             });
@@ -450,209 +463,13 @@ pub fn slash_commands(store: &Store) -> Vec<SlashCommand> {
     offered
 }
 
-/// Where the end of the draft points a suggestion: a slash command or an
-/// at-mention.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Suggest {
-    /// The text is a bare `/token`.
-    Slash {
-        /// The text after the slash.
-        query: String,
-    },
-    /// The text ends in `@token`.
-    Mention {
-        /// The text after the at.
-        query: String,
-        /// Byte offset of the at in the text.
-        at: usize,
-    },
-}
-
-/// The suggestion the text points at, if any.
-///
-/// Smudge's text area does not expose its caret to the app, so the menu
-/// follows the end of the draft, which is where typing puts the caret.
-#[must_use]
-pub fn suggest_for(value: &str) -> Option<Suggest> {
-    if let Some(rest) = value.strip_prefix('/')
-        && !rest.contains(char::is_whitespace)
-    {
-        return Some(Suggest::Slash {
-            query: rest.to_owned(),
-        });
-    }
-    let at = value.rfind('@')?;
-    if at > 0 && !value[..at].ends_with(char::is_whitespace) {
-        return None;
-    }
-    let token = &value[at + 1..];
-    if token.contains(char::is_whitespace) {
-        return None;
-    }
-    Some(Suggest::Mention {
-        query: token.to_owned(),
-        at,
-    })
-}
-
-/// One row of the suggestion menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MenuRow {
-    /// The leading icon name.
-    pub icon: &'static str,
-    /// The row's title: `/<name>` or the path.
-    pub title: String,
-    /// The muted second line, when the row carries one.
-    pub detail: String,
-    /// The trailing badge, when the row carries one.
-    pub badge: Option<&'static str>,
-    /// What picking the row writes.
-    pub pick: MenuPick,
-}
-
-/// What one suggestion row does when it is picked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MenuPick {
-    /// Insert the named slash command, ready for its arguments.
-    Slash(String),
-    /// Replace the mention at `at` with the path.
-    Mention { at: usize, path: String },
-    /// Replace the last `replaced` bytes of the draft with the text a
-    /// package offered.
-    Package {
-        /// How much of the end of the draft goes.
-        replaced: usize,
-        /// The text that takes its place.
-        value: String,
-    },
-    /// Nothing to pick: the row only reports a pending answer, as the
-    /// mention menu's placeholder does while the workdir listing has
-    /// not come back yet.
-    Pending,
-}
-
-/// The menu rows of the `commands` that match `query`, case-insensitively:
-/// a built-in by its name, the others by their description too.
-#[must_use]
-pub fn slash_rows(commands: &[SlashCommand], query: &str) -> Vec<MenuRow> {
-    let needle = query.to_lowercase();
-    commands
-        .iter()
-        .filter(|command| {
-            command.name.to_lowercase().contains(&needle)
-                || (command.origin != CommandOrigin::Builtin
-                    && command.detail.to_lowercase().contains(&needle))
-        })
-        .map(|command| {
-            let (icon, badge) = match command.origin {
-                CommandOrigin::Builtin => ("terminal", None),
-                CommandOrigin::Package => ("layout-dashboard", Some("package")),
-                CommandOrigin::Agent => ("slash", Some("agent")),
-            };
-            MenuRow {
-                icon,
-                title: format!("/{}", command.name),
-                detail: command.detail.clone(),
-                badge,
-                pick: MenuPick::Slash(command.name.clone()),
-            }
-        })
-        .collect()
-}
-
-/// The mention rows for `query`: the entries of the session workdir
-/// listing whose path matches, case-insensitively. A missing listing
-/// yields the single placeholder row that says the ask went out, as
-/// the egui menu did.
-#[must_use]
-pub fn mention_rows(
-    listing: Option<&kage_client::wire::FsListResult>,
-    query: &str,
-    at: usize,
-) -> Vec<MenuRow> {
-    let Some(listing) = listing else {
-        return vec![MenuRow {
-            icon: "at-sign",
-            title: "no file listing yet; the session workdir was asked".to_owned(),
-            detail: String::new(),
-            badge: None,
-            pick: MenuPick::Pending,
-        }];
-    };
-    let needle = query.to_lowercase();
-    listing
-        .entries
-        .iter()
-        .filter(|entry| needle.is_empty() || entry.path.to_lowercase().contains(&needle))
-        .map(|entry| {
-            let directory = entry.kind == kage_client::wire::FsKind::Directory;
-            MenuRow {
-                icon: if directory { "folder" } else { "file-text" },
-                title: entry.path.clone(),
-                detail: String::new(),
-                badge: Some(if directory { "dir" } else { "file" }),
-                pick: MenuPick::Mention {
-                    at,
-                    path: entry.path.clone(),
-                },
-            }
-        })
-        .collect()
-}
-
-/// The rows of what packages offer to follow `value`, without one that
-/// would change nothing.
-#[must_use]
-pub fn completion_rows(offers: &[UiCompletion], value: &str) -> Vec<MenuRow> {
-    let mut rows: Vec<MenuRow> = Vec::new();
-    for offer in offers {
-        let last = value.rsplit(char::is_whitespace).next().unwrap_or(value);
-        let replaced = offer.replaces.as_deref().unwrap_or(last);
-        let title = if offer.label.is_empty() {
-            &offer.value
-        } else {
-            &offer.label
-        };
-        if replaced == offer.value || rows.iter().any(|row| row.title == *title) {
-            continue;
-        }
-        rows.push(MenuRow {
-            icon: "layout-dashboard",
-            title: title.clone(),
-            detail: offer.detail.clone(),
-            badge: Some("package"),
-            pick: MenuPick::Package {
-                replaced: replaced.len(),
-                value: offer.value.clone(),
-            },
-        });
-    }
-    rows
-}
-
-/// Applies a picked menu row to the draft, writing the whole new text.
-#[must_use]
-pub fn picked_text(value: &str, pick: &MenuPick) -> String {
-    match pick {
-        MenuPick::Slash(name) => format!("/{name} "),
-        MenuPick::Mention { at, path } => {
-            let head = value.get(..*at).unwrap_or(value);
-            format!("{head}@{path} ")
-        }
-        MenuPick::Package {
-            replaced,
-            value: text,
-        } => {
-            let kept = value.len().saturating_sub(*replaced);
-            format!("{}{text}", value.get(..kept).unwrap_or(value))
-        }
-        MenuPick::Pending => value.to_owned(),
-    }
-}
-
 /// A Lucide icon tinted with a theme token or a computed color, held in a
 /// fixed square box.
-fn icon(name: &'static str, tint: impl Into<Value<ColorValue>>, side: f32) -> impl IntoElement {
+pub(super) fn icon(
+    name: &'static str,
+    tint: impl Into<Value<ColorValue>>,
+    side: f32,
+) -> impl IntoElement {
     let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
     let make = {
         let source = Rc::clone(&source);
@@ -754,117 +571,6 @@ fn pill(child: impl IntoElement, accessible: &'static str) -> Element<Panel> {
         .hover(|patch| patch.background(KAGE_HOVER))
         .accessible_label(accessible)
         .child(child)
-}
-
-/// The rows of the suggestion menu for the draft `value`: the slash
-/// commands, what packages offer, or the files of a mention, whose
-/// listing is asked for once per session.
-fn menu_rows(value: &str, store: &StoreCell, asked: &RwSignal<Option<String>>) -> Vec<MenuRow> {
-    let suggest = suggest_for(value);
-    if let Some(Suggest::Slash { query }) = &suggest {
-        return slash_rows(&slash_commands(&store.borrow()), query);
-    }
-    let wanted = store.borrow().wants_completions(value);
-    if wanted {
-        store.borrow_mut().complete(value);
-    }
-    let offered = completion_rows(store.borrow().completions(value), value);
-    if !offered.is_empty() {
-        return offered;
-    }
-    let Some(Suggest::Mention { query, at }) = suggest else {
-        return Vec::new();
-    };
-    let (listing, id) = {
-        let data = store.borrow();
-        let id = data.active_id().map(str::to_owned);
-        let listing = id.as_deref().and_then(|id| data.fs_listing(id)).cloned();
-        (listing, id)
-    };
-    if listing.is_none() && asked.read(|asked| *asked != id) {
-        asked.set(id);
-        store.borrow_mut().fs_list(".");
-    }
-    mention_rows(listing.as_ref(), &query, at)
-}
-
-/// The suggestion menu over the composer, one live list keyed by
-/// row title. An empty list draws nothing.
-fn suggestion_menu(
-    text: RwSignal<TextDocument>,
-    store: Rc<StoreCell>,
-    tick: RwSignal<Vec<super::bridge::TranscriptRow>>,
-    asked: RwSignal<Option<String>>,
-) -> Element<ScrollView> {
-    let item_text = text.clone();
-    let list = for_each(
-        move || {
-            let _ = tick.get();
-            menu_rows(&text.get().to_string(), &store, &asked)
-        },
-        |entry: &MenuRow| entry.title.clone(),
-        move |entry: MenuRow| {
-            let text = item_text.clone();
-            let pick = entry.pick.clone();
-            let mut line = row()
-                .width(pct(100.0))
-                .height(px(SUGGEST_ROW_H))
-                .gap(Size {
-                    width: 8.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .padding_xy(Size {
-                    width: 8.0,
-                    height: 0.0,
-                })
-                .corner_radius(6.0)
-                .activate_on_keys()
-                .accessible_label(entry.title.clone())
-                .child(icon(entry.icon, ColorToken::TEXT_MUTED, 14.0))
-                .child(
-                    label(entry.title.clone())
-                        .font_size(12.5)
-                        .font_family(FontFamily::Monospace)
-                        .text_color(if entry.pick == MenuPick::Pending {
-                            KAGE_FAINT
-                        } else {
-                            ColorToken::TEXT
-                        }),
-                )
-                .child(spacer().grow(1.0));
-            let pending = entry.pick == MenuPick::Pending;
-            if !pending {
-                line = line.hover(|patch| patch.background(ColorToken::SURFACE_HOVER));
-            }
-            if !entry.detail.is_empty() {
-                line = line.child(
-                    label(entry.detail.clone())
-                        .font_size(11.0)
-                        .font_family(FontFamily::Monospace)
-                        .text_color(KAGE_FAINT),
-                );
-            }
-            if let Some(badge) = entry.badge {
-                line = line.child(label(badge).font_size(11.0).text_color(KAGE_FAINT));
-            }
-            if pending {
-                // The placeholder only reports a pending ask; it takes
-                // no press, as the egui row with MenuPick::None did not.
-                return line;
-            }
-            line.cursor(Cursor::Pointer).on_press(move || {
-                let next = picked_text(&text.get().to_string(), &pick);
-                text.set(TextDocument::from(next.as_str()));
-            })
-        },
-    )
-    .column()
-    .gap(Size {
-        width: 0.0,
-        height: 2.0,
-    });
-    scroll(list).max_height(px(SUGGEST_MAX_H))
 }
 
 /// Creates a handler for submitting the draft from the composer or shell.
@@ -1046,6 +752,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let shortcuts = state.shortcuts();
     let refresh_modes = rows.clone();
     let draft = state.draft.clone();
+    let menu = state.menu.clone();
+    menu.ask(state);
     let input = text_area_document(text.clone())
         .selection(draft.caret.clone())
         .focus_target(&state.composer_focus)
@@ -1054,6 +762,9 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         .on_editor_key(move |editor, event| {
             if !event.pressed {
                 return Handled::No;
+            }
+            if menu.key(event) == Handled::Yes {
+                return Handled::Yes;
             }
             let modifiers = event.modifiers;
             let secondary = modifiers.control || modifiers.meta;
@@ -1285,15 +996,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             };
             ColorValue::from(token)
         }
-    };
-
-    let menu_store = Rc::clone(&store);
-    let menu_tick = rows.clone();
-    let menu_asked = state.mention_asked.clone();
-    let menu_text = text.clone();
-    let menu_visible = move || {
-        let _ = menu_tick.get();
-        !menu_rows(&menu_text.get().to_string(), &menu_store, &menu_asked).is_empty()
     };
 
     // The pills light while hovered or open, as the egui toolbar's do.
@@ -1644,27 +1346,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         .border_color(border)
                         .corner_radius(COMPOSER_RADIUS)
                         .on_focus_within(move |inside| focused.set(inside))
-                        .child(show(menu_visible, {
-                            let text = text.clone();
-                            let store = Rc::clone(&store);
-                            let tick = rows.clone();
-                            let asked = state.mention_asked.clone();
-                            move || {
-                                panel()
-                                    .column()
-                                    .width(pct(100.0))
-                                    .padding_xy(Size {
-                                        width: 8.0,
-                                        height: 6.0,
-                                    })
-                                    .child(suggestion_menu(
-                                        text.clone(),
-                                        Rc::clone(&store),
-                                        tick.clone(),
-                                        asked.clone(),
-                                    ))
-                            }
-                        }))
+                        .child(state.menu.view())
                         .child(panel().column().padding_edges(FIELD_INSETS).child(input))
                         .child(panel().row().padding_edges(TOOLBAR_INSETS).child(toolbar)),
                 )

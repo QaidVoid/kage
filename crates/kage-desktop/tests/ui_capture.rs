@@ -801,14 +801,10 @@ fn capture_all_states() {
     state.pump_packages();
     answer_pending(&mut state.store.borrow_mut());
     state.refresh();
-    state
-        .composer_text
-        .set(smudge::text::TextDocument::from("/"));
+    state.draft.set("/".into());
     settle(&mut app);
     snap(&mut app, "32-slash-menu");
-    state
-        .composer_text
-        .set(smudge::text::TextDocument::default());
+    state.draft.set(kage_client::Draft::default());
 
     // 45: a paste that goes as a file.
     settle(&mut app);

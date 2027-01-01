@@ -2,6 +2,7 @@
 //! too large for a prompt held out of the text as files.
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use kage_client::Draft;
@@ -70,15 +71,31 @@ impl ComposerDraft {
         self.show(draft, end);
     }
 
+    /// The text on screen and where the caret stands in it, following both.
+    pub(super) fn at_caret(&self) -> (String, usize) {
+        let text = self.text.with(ToString::to_string);
+        let caret = self.caret.with(|caret| caret.caret);
+        let caret = text.floor_char_boundary(caret);
+        (text, caret)
+    }
+
+    /// Writes `with` over `range` of the text and puts the caret behind it.
+    /// [`Self::undo`] takes it back.
+    pub(super) fn splice(&self, range: Range<usize>, with: &str) {
+        let mut draft = self.get();
+        let caret = range.start + with.len();
+        draft.text.replace_range(range, with);
+        self.replaced.borrow_mut().push(self.get());
+        self.show(draft, caret);
+    }
+
     /// Adds `text` to the end of the draft, apart from the word before it.
     /// [`Self::undo`] takes it back.
     pub fn append(&self, text: &str) {
-        let mut draft = self.get();
-        if !draft.text.is_empty() && !draft.text.ends_with(char::is_whitespace) {
-            draft.text.push(' ');
-        }
-        draft.text.push_str(text);
-        self.replace(draft);
+        let held = self.get().text;
+        let joined = held.is_empty() || held.ends_with(char::is_whitespace);
+        let space = if joined { "" } else { " " };
+        self.splice(held.len()..held.len(), &format!("{space}{text}"));
     }
 
     /// Takes back the last edit made in `editor`, or what was last put in

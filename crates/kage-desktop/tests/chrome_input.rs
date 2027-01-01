@@ -913,6 +913,72 @@ fn a_sent_prompt_shows_though_the_user_had_scrolled_up() {
 }
 
 #[test]
+fn the_menus_over_the_prompt_follow_the_keyboard() {
+    let (mut app, state) = shell();
+    let shown = || state.composer_text.get().to_string();
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "/pl");
+    key(&mut app, Key::Enter);
+    assert_eq!(shown(), "/plan ");
+    chord(&mut app, "z");
+    assert_eq!(shown(), "/pl", "undo takes the pick back");
+    key(&mut app, Key::Escape);
+    assert!(!shows(&app, "/plan"));
+    type_text(&mut app, "a");
+    assert!(shows(&app, "/plan"), "typing on opens the menu again");
+    chord(&mut app, "z");
+
+    state.draft.set("/re".into());
+    app.frame();
+    key(&mut app, Key::ArrowDown);
+    key(&mut app, Key::Tab);
+    assert_eq!(shown(), "/redo ");
+    assert!(state.store.borrow_mut().take_outgoing().is_empty());
+
+    state.draft.set("/new".into());
+    app.frame();
+    key(&mut app, Key::Enter);
+    assert!(
+        state.welcome_open.get(),
+        "a command that is written out runs"
+    );
+}
+
+#[test]
+fn a_file_is_offered_for_the_word_at_the_caret() {
+    let (mut app, state) = shell();
+    let shown = || state.composer_text.get().to_string();
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "read  today");
+    for _ in " today".chars() {
+        key(&mut app, Key::ArrowLeft);
+    }
+    type_text(&mut app, "@s");
+    let (id, params) = request(state.store.borrow_mut().take_outgoing(), "_kage/fs");
+    assert_eq!(params["op"], "list");
+    state.apply_event(&Event::Frame(Frame::Success {
+        id,
+        result: json!({"op": "list", "truncated": false, "entries": [
+            {"path": "src", "kind": "directory", "size": 0},
+            {"path": "src/main.rs", "kind": "file", "size": 9},
+        ]}),
+    }));
+    app.frame();
+    key(&mut app, Key::Tab);
+    assert_eq!(shown(), "read @src/ today", "a folder leads on");
+    click(&mut app, "src/main.rs");
+    assert_eq!(shown(), "read @src/main.rs today");
+    type_text(&mut app, "!");
+    assert_eq!(
+        shown(),
+        "read @src/main.rs! today",
+        "the prompt keeps the keyboard after a click in the menu"
+    );
+}
+
+#[test]
 fn undo_brings_back_the_prompt_a_suggestion_took_the_place_of() {
     let (mut app, state) = shell();
     click_at(&mut app, 56.0, 48.0);

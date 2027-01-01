@@ -95,8 +95,9 @@ offers to put the text into the prompt instead or to remove it.
 
 ## slash commands
 
-Typing `/` in the composer lists the commands. The client has these of
-its own:
+Typing `/` in the composer lists the commands, and `@` the files of the
+session. The up and down arrows move through the list, Tab and Enter pick,
+and Escape closes it. The client has these commands of its own:
 
 | Command | What it does |
 | --- | --- |
@@ -106,7 +107,7 @@ its own:
 | `/new` | Opens the new session screen |
 | `/restore`, `/redo` | [Restores files](/guide/commands#restoring-files) and takes the last restore back. Both take `keep` or `overwrite` for files that changed since. |
 
-The commands of your [packages](/plugins/) follow, marked `package`, and
+The commands of your [packages](/plugins/) follow, marked `Package`, and
 then the agent's. The command palette (Ctrl+K) lists both too. A package
 command that shares a name with one of the client's is offered under its
 other names, unless the package replaces that command.

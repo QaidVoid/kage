@@ -183,6 +183,7 @@ fn agent_commands_join_before_sessions_and_rows_carry_their_kind() {
     let commands = palette_commands(false, false, false);
     let agents = vec![SlashCommand {
         name: "compact".to_owned(),
+        arguments: "",
         detail: "Compact the context".to_owned(),
         origin: CommandOrigin::Agent,
     }];

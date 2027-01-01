@@ -255,21 +255,19 @@ fn composer_state_hints_and_builtins_follow_the_reference() {
 }
 
 #[test]
-fn slash_and_mention_menus_narrow_and_pick() {
-    use kage_desktop::ui::composer::{
-        CommandOrigin, MenuPick, SlashCommand, mention_rows, picked_text, slash_commands,
-        slash_rows, suggest_for,
-    };
+fn slash_and_mention_menus_narrow() {
+    use kage_desktop::ui::composer::{CommandOrigin, SlashCommand, slash_commands};
+    use kage_desktop::ui::prompt_menu::{Suggest, slash_rows, suggest_for};
     assert_eq!(
         suggest_for("/pl"),
-        Some(kage_desktop::ui::composer::Suggest::Slash {
+        Some(Suggest::Slash {
             query: "pl".to_owned()
         })
     );
     assert_eq!(suggest_for("/plan on"), None);
     assert_eq!(
         suggest_for("read @src"),
-        Some(kage_desktop::ui::composer::Suggest::Mention {
+        Some(Suggest::Mention {
             query: "src".to_owned(),
             at: 5
         })
@@ -279,39 +277,19 @@ fn slash_and_mention_menus_narrow_and_pick() {
     let mut commands = slash_commands(&kage_desktop::store::Store::empty());
     commands.push(SlashCommand {
         name: "compact".to_owned(),
-        detail: "Compact the context".to_owned(),
+        arguments: "",
+        detail: "Compact the context of a new session".to_owned(),
         origin: CommandOrigin::Agent,
     });
-    let rows = slash_rows(&commands, "");
-    assert_eq!(rows.len(), 7);
-    assert_eq!(rows[0].title, "/swarm");
-    assert_eq!(rows[6].title, "/compact");
-    assert_eq!(rows[6].badge, Some("agent"));
-    let narrowed = slash_rows(&commands, "compa");
-    assert_eq!(narrowed.len(), 1);
-    assert_eq!(narrowed[0].title, "/compact");
-
+    let titles = |query| {
+        let rows = slash_rows(&commands, query);
+        rows.into_iter().map(|row| row.title).collect::<Vec<_>>()
+    };
+    assert_eq!(titles("").len(), 7);
+    assert_eq!(titles("compa"), ["/compact"]);
     assert_eq!(
-        picked_text("/pl", &MenuPick::Slash("plan".to_owned())),
-        "/plan "
+        titles("new"),
+        ["/new", "/compact"],
+        "a name goes before a description"
     );
-    assert_eq!(
-        picked_text(
-            "look at @src/m",
-            &MenuPick::Mention {
-                at: 8,
-                path: "src/main.rs".to_owned()
-            }
-        ),
-        "look at @src/main.rs "
-    );
-
-    let pending = mention_rows(None, "", 0);
-    assert_eq!(pending.len(), 1);
-    assert_eq!(
-        pending[0].title,
-        "no file listing yet; the session workdir was asked"
-    );
-    assert_eq!(pending[0].pick, MenuPick::Pending);
-    assert_eq!(picked_text("keep", &MenuPick::Pending), "keep");
 }

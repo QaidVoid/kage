@@ -8,6 +8,7 @@
 
 use super::StoreCell;
 use super::draft::ComposerDraft;
+use super::prompt_menu::PromptMenu;
 use super::reply::Reply;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -383,9 +384,8 @@ pub struct AppState {
     /// When the first Escape of an Esc-Esc interrupt was pressed, while
     /// it is armed.
     pub esc_armed: RwSignal<Option<web_time::Instant>>,
-    /// The session whose workdir listing the composer's mention menu
-    /// already asked for.
-    pub mention_asked: RwSignal<Option<String>>,
+    /// The commands and files the prompt offers for the word at the caret.
+    pub menu: PromptMenu,
     /// Whether the in-app folder browser shows.
     pub folder_browser_open: RwSignal<bool>,
     /// The folder the browser is listing.
@@ -441,12 +441,16 @@ impl AppState {
             agent: workbench_agent.clone(),
         };
         let composer_text = RwSignal::new(smudge::text::TextDocument::default());
+        let draft = ComposerDraft::new(composer_text.clone());
+        let transcript_rows = RwSignal::new(Vec::new());
+        let store = Rc::new(StoreCell::new(store));
         Self {
+            menu: PromptMenu::new(draft.clone(), &store, transcript_rows.clone()),
             row: RwSignal::new(String::new()),
             connection: RwSignal::new(String::new()),
             session_titles: RwSignal::new(Vec::new()),
             selected_session: RwSignal::new(0),
-            draft: ComposerDraft::new(composer_text.clone()),
+            draft,
             composer_text,
             picker_open: RwSignal::new(None),
             picker_query: RwSignal::new(String::new()),
@@ -467,7 +471,7 @@ impl AppState {
             find_matches: RwSignal::new(Vec::new()),
             find_current: RwSignal::new(0),
             transcript_lines: RwSignal::new(Vec::new()),
-            transcript_rows: RwSignal::new(Vec::new()),
+            transcript_rows,
             transcript_prepended: Rc::new(Cell::new(0)),
             transcript_epoch: Cell::new(0),
             reading: super::reading::Reading::new(),
@@ -532,13 +536,12 @@ impl AppState {
             composer_focus,
             help_open: RwSignal::new(false),
             esc_armed: RwSignal::new(None),
-            mention_asked: RwSignal::new(None),
             folder_browser_open: RwSignal::new(false),
             folder_browser_path: RwSignal::new(String::new()),
             folder_browser_listing: RwSignal::new(None),
             folder_browser_asked: RwSignal::new(None),
             setup_path: RwSignal::new(engine_path),
-            store: Rc::new(StoreCell::new(store)),
+            store,
             sender: Rc::new(RefCell::new(None)),
             transport: Rc::new(RefCell::new(None)),
             pump: Rc::new(RefCell::new(None)),

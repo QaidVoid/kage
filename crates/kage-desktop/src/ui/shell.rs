@@ -294,6 +294,10 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
             return Handled::No;
         }
 
+        if escape && key_state.menu.close() {
+            return Handled::Yes;
+        }
+
         // Esc-Esc interrupts a running turn, as it did in the egui shell.
         // In vim insert mode the first Escape belongs to vim, which leaves
         // the composer; the next one arms and the one after cancels.

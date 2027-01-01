@@ -19,7 +19,6 @@ use smudge::core::geometry::Point;
 use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge::core::reactive::prelude::*;
 use smudge::prelude::{Color, IntoElement, Size, TextSystem};
-use smudge::text::TextDocument;
 
 /// A mounted shell over a scripted host.
 struct Desktop {
@@ -166,7 +165,7 @@ impl Desktop {
 
     /// Submits `line` from the composer.
     fn submit(&mut self, line: &str) {
-        self.state.composer_text.set(TextDocument::from(line));
+        self.state.draft.set(line.into());
         self.state.composer_focus.request_focus(None);
         self.settle();
         self.press(Key::Enter);
@@ -401,7 +400,7 @@ fn a_package_completes_the_draft_and_stale_offers_are_dropped() {
         }),
     });
     let write = |desktop: &mut Desktop, text: &str| {
-        desktop.state.composer_text.set(TextDocument::from(text));
+        desktop.state.draft.set(text.into());
         desktop.settle();
     };
     write(&mut desktop, "fix #1");

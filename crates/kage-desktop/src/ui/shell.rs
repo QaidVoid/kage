@@ -5,14 +5,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::kage_palette;
+use smudge::core::element::Placement;
 use smudge::core::input::{Handled, Key, KeyEvent};
+use smudge::core::style::Edges;
 use smudge::core::timer;
 use smudge::prelude::*;
 
 use super::bridge::AppState;
 use super::composer::{EscStep, composer, esc_step, submit_handler};
 use super::controls::{
-    WORKBENCH_WIDTH, settings_modal, wb_pane, workbench_overlay, workbench_overlays,
+    WORKBENCH_WIDTH, pane_overlay, settings_modal, wb_pane, workbench_overlay, workbench_overlays,
 };
 use super::dialogs;
 use super::find;
@@ -157,46 +159,125 @@ fn main_pane(state: &Rc<AppState>) -> impl IntoElement + use<> {
         wb_pane(state.workbench_handles(), state.workbench_open.clone()),
     )
     .ratio(state.workbench_ratio.clone())
-    .min_first(360.0)
-    .min_second(240.0)
+    .min_first(CONVERSATION_MIN)
+    .min_second(WORKBENCH_MIN)
     .collapse_second(undocked)
     .grow(1.0)
 }
 
 /// Default logical width of the session sidebar.
 const SIDEBAR_WIDTH: f32 = 270.0;
+/// The narrowest the sidebar is dragged to.
+const SIDEBAR_MIN: f32 = 200.0;
+/// The narrowest the workbench is dragged to.
+const WORKBENCH_MIN: f32 = 240.0;
+/// The narrowest the conversation gets beside another pane.
+const CONVERSATION_MIN: f32 = 360.0;
 /// Space occupied by Smudge's split handle.
 const SPLITTER_WIDTH: f32 = 6.0;
+
+/// Whether the sidebar lies over the conversation, in a window that has no
+/// room for both. Outside a live window the size reads zero, which counts
+/// as wide.
+pub(super) fn sidebar_floats() -> bool {
+    let width = smudge::core::window::size().width;
+    width > 0.0 && width < SIDEBAR_WIDTH + SPLITTER_WIDTH + CONVERSATION_MIN
+}
+
+/// The sidebar over the left edge of a window without room for a column.
+fn sidebar_overlay(state: &Rc<AppState>) -> impl IntoElement + use<> {
+    let open = state.sidebar_open.clone();
+    let state = Rc::clone(state);
+    pane_overlay(open, sidebar_floats, Placement::TopLeft, move || {
+        panel()
+            .width(px(SIDEBAR_WIDTH))
+            .height(move || px(smudge::core::window::size().height))
+            .border_edges(Edges {
+                top: 0.0,
+                right: 1.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .border_color(kage_palette::KAGE_LINE_STRONG)
+            .child(super::sidebar::sidebar(&state))
+    })
+}
+
+/// Closes the sidebar when the window gets too narrow for it, and opens it
+/// again when there is room.
+fn fold_sidebar(state: &AppState) {
+    let open = state.sidebar_open.clone();
+    let floats = Memo::new(sidebar_floats);
+    let before = Cell::new(None);
+    RenderEffect::new(move || {
+        if floats.get() {
+            before.set(Some(open.read(|open| *open)));
+            open.set(false);
+        } else if let Some(was_open) = before.take() {
+            open.set(was_open);
+        }
+    });
+}
+
+/// The width of a pane beside a divider, in logical pixels. A window that
+/// has no room for it narrows the pane, and only a drag of the divider
+/// changes the width it goes back to.
+struct PaneWidth {
+    wanted: Cell<f32>,
+    min: f32,
+    /// The span and the ratio of the last fit.
+    fitted: Cell<(f32, f32)>,
+    /// The width a ratio of a span stands for.
+    width_of: fn(f32, f32) -> f32,
+    /// The ratio that gives a width in a span.
+    ratio_of: fn(f32, f32) -> f32,
+}
+
+impl PaneWidth {
+    fn fit(&self, ratio: &RwSignal<f32>, span: f32) {
+        let current = ratio.read(|ratio| *ratio);
+        let (before, fitted) = self.fitted.get();
+        if before > 0.0 && (current - fitted).abs() > f32::EPSILON {
+            self.wanted.set((self.width_of)(current, before));
+        }
+        let most = (span - SPLITTER_WIDTH - CONVERSATION_MIN).max(self.min);
+        let next = (self.ratio_of)(self.wanted.get().clamp(self.min, most), span);
+        self.fitted.set((span, next));
+        if (next - current).abs() > f32::EPSILON {
+            ratio.set(next);
+        }
+    }
+}
 
 /// Retains the width of the sidebar in logical pixels as the window changes
 /// size, and that of the workbench as the window or the sidebar does. Each
 /// split still writes its ratio while its divider is dragged.
 fn size_split_panes(state: &AppState) {
     let sidebar = state.sidebar_ratio.clone();
-    let sidebar_span = Cell::new(0.0);
+    let width = PaneWidth {
+        wanted: Cell::new(SIDEBAR_WIDTH),
+        min: SIDEBAR_MIN,
+        fitted: Cell::default(),
+        width_of: |ratio, span| ratio * span,
+        ratio_of: |width, span| width / span,
+    };
     RenderEffect::new(move || {
-        let width = smudge::core::window::size().width;
-        if width <= 0.0 {
-            return;
-        }
-        let current_sidebar = sidebar.read(|ratio| *ratio);
-        let previous_width = sidebar_span.replace(width);
-        let sidebar_px = if previous_width == 0.0 {
-            SIDEBAR_WIDTH
-        } else {
-            current_sidebar * previous_width
-        }
-        .clamp(200.0, (width - SPLITTER_WIDTH - 360.0).max(200.0));
-        let next_sidebar = sidebar_px / width;
-        if (next_sidebar - current_sidebar).abs() > f32::EPSILON {
-            sidebar.set(next_sidebar);
+        let span = smudge::core::window::size().width;
+        if span > 0.0 && !sidebar_floats() {
+            width.fit(&sidebar, span);
         }
     });
 
     let sidebar = state.sidebar_ratio.clone();
     let sidebar_visible = state.sidebar_open.clone();
     let workbench = state.workbench_ratio.clone();
-    let workbench_span = Cell::new(0.0);
+    let pane = PaneWidth {
+        wanted: Cell::new(WORKBENCH_WIDTH),
+        min: WORKBENCH_MIN,
+        fitted: Cell::default(),
+        width_of: |ratio, span| (1.0 - ratio) * span - SPLITTER_WIDTH,
+        ratio_of: |width, span| 1.0 - (width + SPLITTER_WIDTH) / span,
+    };
     RenderEffect::new(move || {
         let width = smudge::core::window::size().width;
         if width <= 0.0 || workbench_overlays() {
@@ -207,18 +288,7 @@ fn size_split_panes(state: &AppState) {
         } else {
             width
         };
-        let previous_span = workbench_span.replace(span);
-        let current_workbench = workbench.read(|ratio| *ratio);
-        let workbench_px = if previous_span == 0.0 {
-            WORKBENCH_WIDTH
-        } else {
-            (1.0 - current_workbench) * previous_span - SPLITTER_WIDTH
-        }
-        .clamp(240.0, (span - SPLITTER_WIDTH - 360.0).max(240.0));
-        let next_workbench = 1.0 - (workbench_px + SPLITTER_WIDTH) / span;
-        if (next_workbench - current_workbench).abs() > f32::EPSILON {
-            workbench.set(next_workbench);
-        }
+        pane.fit(&workbench, span);
     });
 }
 
@@ -232,6 +302,7 @@ fn size_split_panes(state: &AppState) {
 #[must_use]
 pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
     size_split_panes(state);
+    fold_sidebar(state);
     let effect_lines = state.transcript_lines.clone();
     let effect_query = state.find_query.clone();
     let effect_matches = state.find_matches.clone();
@@ -461,9 +532,9 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
                 main_pane(state),
             )
             .ratio(state.sidebar_ratio.clone())
-            .min_first(200.0)
-            .min_second(360.0)
-            .collapse_first(move || !open.get())
+            .min_first(SIDEBAR_MIN)
+            .min_second(CONVERSATION_MIN)
+            .collapse_first(move || !open.get() || sidebar_floats())
             // The session list scrolls inside the viewport, not the split's intrinsic height.
             .basis(px(0.0))
             .min_height(px(0.0))
@@ -479,5 +550,6 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         .child(settings_modal(state))
         .child(palette(state))
         .child(workbench_overlay(state))
+        .child(sidebar_overlay(state))
         .child(dialogs::dialogs(state))
 }

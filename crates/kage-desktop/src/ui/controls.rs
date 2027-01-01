@@ -298,28 +298,40 @@ pub fn wb_pane(handles: WorkbenchHandles, open: RwSignal<bool>) -> impl IntoElem
 pub fn workbench_overlay(state: &AppState) -> impl IntoElement {
     let open = state.workbench_open.clone();
     let handles = state.workbench_handles();
+    pane_overlay(
+        state.workbench_open.clone(),
+        workbench_overlays,
+        Placement::TopRight,
+        move || wb_view(handles.clone(), open.clone()),
+    )
+}
+
+/// Lays `pane` over the window at `placement` while it is `open` and
+/// `floats` says that the window has no column for it. A press outside
+/// closes it.
+pub(super) fn pane_overlay<E: IntoElement>(
+    open: RwSignal<bool>,
+    floats: fn() -> bool,
+    placement: Placement,
+    pane: impl Fn() -> E + 'static,
+) -> impl IntoElement {
     let shown = RwSignal::new(false);
     let read = open.clone();
     let visible = shown.clone();
-    RenderEffect::new(move || {
-        visible.set(read.get() && workbench_overlays());
-    });
-    let close = open.clone();
+    RenderEffect::new(move || visible.set(read.get() && floats()));
     let visible = shown.clone();
     let was_visible = std::cell::Cell::new(false);
     RenderEffect::new(move || {
         let next = visible.get();
-        if was_visible.replace(next) && !next && workbench_overlays() && close.get() {
-            close.set(false);
+        if was_visible.replace(next) && !next && floats() && open.get() {
+            open.set(false);
         }
     });
     panel()
         .absolute()
         .width(px(0.0))
         .height(px(0.0))
-        .overlay_in(Layer::Popup, shown, Placement::TopRight, move || {
-            wb_view(handles.clone(), open.clone())
-        })
+        .overlay_in(Layer::Popup, shown, placement, pane)
 }
 
 /// Builds the settings dialog, with all ten sections in its nav column.

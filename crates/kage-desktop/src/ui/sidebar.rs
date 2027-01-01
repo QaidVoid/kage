@@ -35,6 +35,7 @@ use super::kage_palette::{
     KAGE_SIDEBAR, KAGE_WARN,
 };
 use super::keyboard::live_cap;
+use super::shell::sidebar_floats;
 use super::theme::FOCUS_INSIDE;
 use crate::store::{Store, plan_review};
 
@@ -837,6 +838,7 @@ fn list_row(
             session_row(entry, place, *grouped, *now, move || {
                 state.store.borrow_mut().set_active(id.clone());
                 state.refresh();
+                leave(&state);
             })
         }
     };
@@ -979,6 +981,13 @@ fn action_row(
         .on_press(on_press)
 }
 
+/// Closes a sidebar that lies over the conversation once it was used.
+fn leave(state: &AppState) {
+    if sidebar_floats() {
+        state.sidebar_open.set(false);
+    }
+}
+
 /// Prepares a fresh session in the welcome pane without sending a request.
 pub(super) fn open_new_session(state: &AppState, dir: Option<&str>) {
     let was_welcome = state.welcome_open.get();
@@ -993,6 +1002,7 @@ pub(super) fn open_new_session(state: &AppState, dir: Option<&str>) {
     if was_welcome {
         state.composer_focus.request_focus(None);
     }
+    leave(state);
 }
 
 /// Builds the sidebar: brand, actions, grouped sessions and a connection
@@ -1011,7 +1021,7 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
     // The tick a row's relative time and state recompute on: every store
     // refresh rewrites the titles signal, and the rows read it.
     let tick = titles.clone();
-    let collapsed = RwSignal::new(BTreeSet::<String>::new());
+    let collapsed = state.sidebar_folds.clone();
 
     let items = {
         let store = Rc::clone(&store);

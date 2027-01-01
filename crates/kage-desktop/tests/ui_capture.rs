@@ -442,12 +442,19 @@ fn out_dir() -> PathBuf {
 }
 
 fn snap(app: &mut App, name: &str) {
-    snap_at(app, Size::new(W, H), name);
+    snap_sized(app, name, W, H);
 }
 
-/// Renders a window of `size` to `name`.
-fn snap_at(app: &mut App, size: Size, name: &str) {
-    let mut renderer = CpuRenderer::new(size.width as u32, size.height as u32);
+/// Gives the window another size.
+fn resize(app: &mut App, width: f32, height: f32) {
+    let size = Size::new(width, height);
+    app.set_viewport(size, 1.0);
+    app.set_window_state(WindowState::default().with_size(size));
+    settle(app);
+}
+
+fn snap_sized(app: &mut App, name: &str, width: f32, height: f32) {
+    let mut renderer = CpuRenderer::new(width as u32, height as u32);
     for _ in 0..2 {
         let output = app.frame();
         renderer.render(&output);
@@ -933,7 +940,12 @@ fn capture_settings_pages_at_their_sizes() {
             state.refresh_all();
             settle(&mut app);
             for part in ["a", "b", "c"] {
-                snap_at(&mut app, size, &format!("settings-{name}-{section}{part}"));
+                snap_sized(
+                    &mut app,
+                    &format!("settings-{name}-{section}{part}"),
+                    size.width,
+                    size.height,
+                );
                 wheel(&mut app, (width * 0.6, 500.0), 600.0);
             }
         }
@@ -966,7 +978,12 @@ fn capture_keyboard_focus_in_settings() {
                 app.frame();
                 if step % 5 == 2 {
                     settle(&mut app);
-                    snap_at(&mut app, size, &format!("focus-{name}-{section}-{step:02}"));
+                    snap_sized(
+                        &mut app,
+                        &format!("focus-{name}-{section}-{step:02}"),
+                        size.width,
+                        size.height,
+                    );
                 }
             }
         }
@@ -1173,6 +1190,50 @@ fn capture_a_plan_review() {
         .set(Some(kage_desktop::ui::detail::ApprovalField::Revision));
     settle(&mut app);
     snap(&mut app, "50-plan-review");
+}
+
+#[test]
+#[ignore = "writes captures for a person to look at"]
+fn capture_small_windows() {
+    let (mut app, state) = shell();
+    let words = format!(
+        "Look at {} please",
+        "/home/someone/a/very/long/path".repeat(4)
+    );
+    state.store.borrow_mut().prompt(&words);
+    let entries: Vec<_> = ["completed", "in_progress", "pending"]
+        .iter()
+        .map(|status| json!({"content": status, "status": status, "priority": "medium"}))
+        .collect();
+    state.store.borrow_mut().absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "drive",
+            "update": {"sessionUpdate": "plan", "entries": entries}}),
+    });
+    state.refresh();
+    resize(&mut app, 420.0, 800.0);
+    snap_sized(&mut app, "60-phone", 420.0, 800.0);
+    state.sidebar_open.set(true);
+    settle(&mut app);
+    snap_sized(&mut app, "61-phone-sidebar", 420.0, 800.0);
+    state.sidebar_open.set(false);
+
+    resize(&mut app, 1280.0, 800.0);
+    state.sidebar_ratio.set(200.0 / 1280.0);
+    state.workbench_open.set(true);
+    settle(&mut app);
+    state.workbench_ratio.set(1.0 - 246.0 / (1280.0 - 206.0));
+    for tab in 0..5 {
+        state.workbench_tab.set(tab);
+        settle(&mut app);
+        snap_sized(&mut app, &format!("62-narrow-panes-{tab}"), 1280.0, 800.0);
+    }
+    state.workbench_open.set(false);
+    state.store.borrow_mut().show_welcome();
+    state.refresh();
+    state.picker_open.set(Some(PICKER_MODE));
+    settle(&mut app);
+    snap_sized(&mut app, "63-welcome-modes", 1280.0, 800.0);
 }
 
 #[test]

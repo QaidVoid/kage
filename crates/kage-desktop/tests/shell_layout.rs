@@ -59,6 +59,56 @@ fn workbench_docks_once_and_survives_a_resize_with_sidebar_closed() {
 }
 
 #[test]
+fn a_narrow_window_lays_the_sidebar_over_the_conversation_for_a_while() {
+    TextSystem::bundled_only().install();
+    let state = Rc::new(AppState::new(Store::empty()));
+    let mounted = Rc::clone(&state);
+    let size = Size::new(1280.0, 800.0);
+    let mut app = App::new(
+        AppConfig {
+            viewport: size,
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: RepaintMode::Damage,
+        },
+        move || root_view(&mounted),
+    );
+    theme_for(true).install(&mut app);
+    let resize = |app: &mut App, width: f32| {
+        let size = Size::new(width, 800.0);
+        app.set_viewport(size, 1.0);
+        app.set_window_state(WindowState::default().with_size(size));
+        app.frame();
+        app.frame();
+    };
+    let prompt = |app: &App| {
+        let nodes = app.semantics_nodes().into_iter();
+        let mut fields = nodes.filter(|node| node.role == Role::MultilineTextInput);
+        fields.next().expect("the prompt shows").bounds
+    };
+    resize(&mut app, 1280.0);
+    let wide = prompt(&app);
+    resize(&mut app, 420.0);
+    assert!(!state.sidebar_open.get(), "no room for it");
+    let narrow = prompt(&app);
+    assert!(narrow.x0 >= 0.0 && narrow.x1 <= 420.0, "{narrow:?}");
+
+    state.sidebar_open.set(true);
+    app.frame();
+    app.frame();
+    assert_eq!(prompt(&app), narrow, "the sidebar pushes nothing away");
+    let new = app.semantics_nodes();
+    let new = new
+        .iter()
+        .find(|node| node.label.as_deref() == Some("New session"));
+    assert!(new.is_some_and(|node| node.bounds.x1 > 200.0));
+
+    resize(&mut app, 1280.0);
+    assert!(state.sidebar_open.get());
+    assert_eq!(prompt(&app), wide, "every pane has its width back");
+}
+
+#[test]
 fn welcome_composer_is_centered_in_the_wide_conversation() {
     TextSystem::bundled_only().install();
     let state = Rc::new(AppState::new(Store::empty()));

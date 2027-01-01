@@ -11,7 +11,7 @@ use super::draft::ComposerDraft;
 use super::prompt_menu::PromptMenu;
 use super::reply::Reply;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use smudge::core::channel::UiSender;
@@ -271,6 +271,8 @@ pub struct AppState {
     pub workbench_tab: RwSignal<usize>,
     /// The first pane's share of the sidebar's split.
     pub sidebar_ratio: RwSignal<f32>,
+    /// The project groups the sidebar shows folded, by name.
+    pub sidebar_folds: RwSignal<BTreeSet<String>>,
     /// The first pane's share of the transcript/workbench split.
     pub workbench_ratio: RwSignal<f32>,
     /// Call ids whose diff row is folded open.
@@ -476,6 +478,7 @@ impl AppState {
             stream_lines: RwSignal::new(Vec::new()),
             workbench_tab,
             sidebar_ratio: RwSignal::new(DEFAULT_SIDEBAR_RATIO),
+            sidebar_folds: RwSignal::new(BTreeSet::new()),
             workbench_ratio: RwSignal::new(DEFAULT_WORKBENCH_RATIO),
             workbench_folds: RwSignal::new(HashSet::new()),
             workbench_selected: RwSignal::new(None),

@@ -9,7 +9,7 @@ use std::cmp::Reverse;
 use std::ops::Range;
 use std::rc::Rc;
 
-use kage_client::wire::{FsKind, FsListResult, UiCompletion};
+use kage_client::wire::{FsEntry, FsKind, FsListResult, UiCompletion};
 use smudge::core::geometry::Rect;
 use smudge::core::input::{Handled, Key, KeyEvent, Modifiers};
 use smudge::core::semantics::Role;
@@ -170,14 +170,29 @@ pub fn slash_rows(commands: &[SlashCommand], query: &str) -> Vec<MenuRow> {
 }
 
 /// The rows for the mention `query` that starts at `at`: the files and
-/// folders of `listing` whose path matches, case-insensitively.
+/// folders of `listing` whose path matches, case-insensitively. The path as
+/// it was typed comes first, then the names that are the same, then the names
+/// and paths that begin with it.
 #[must_use]
 pub fn mention_rows(listing: &FsListResult, query: &str, at: usize) -> Vec<MenuRow> {
     let needle = query.to_lowercase();
-    listing
+    let mut matches: Vec<&FsEntry> = listing
         .entries
         .iter()
         .filter(|entry| entry.path.to_lowercase().contains(&needle))
+        .collect();
+    matches.sort_by_cached_key(|entry| {
+        let path = entry.path.to_lowercase();
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        Reverse((
+            entry.path == query,
+            path == needle,
+            name == needle,
+            name.starts_with(&needle) || path.starts_with(&needle),
+        ))
+    });
+    matches
+        .into_iter()
         .take(MAX_FILES)
         .map(|entry| {
             let folder = entry.kind == FsKind::Directory;

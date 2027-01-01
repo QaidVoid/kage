@@ -1177,6 +1177,28 @@ fn a_file_is_offered_for_the_word_at_the_caret() {
 }
 
 #[test]
+fn a_file_typed_out_is_the_file_enter_sends() {
+    let (mut app, state) = shell();
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "@package.json");
+    let (id, _) = request(state.store.borrow_mut().take_outgoing(), "_kage/fs");
+    let nested = (0..60).map(|at| format!("apps/{at}/package.json"));
+    let entries: Vec<_> = nested
+        .chain(["package.json".to_owned()])
+        .map(|path| json!({"path": path, "kind": "file", "size": 9}))
+        .collect();
+    state.apply_event(&Event::Frame(Frame::Success {
+        id,
+        result: json!({"op": "list", "truncated": false, "entries": entries}),
+    }));
+    app.frame();
+    key(&mut app, Key::Enter);
+    let (_, params) = request(state.store.borrow_mut().take_outgoing(), "session/prompt");
+    assert_eq!(params["prompt"][0]["text"], "@package.json");
+}
+
+#[test]
 fn typing_goes_to_the_prompt_once_nothing_else_takes_it() {
     let (mut app, state) = shell();
     let types_on = |app: &mut App, after: &str| {

@@ -979,6 +979,47 @@ fn a_file_is_offered_for_the_word_at_the_caret() {
 }
 
 #[test]
+fn typing_goes_to_the_prompt_once_nothing_else_takes_it() {
+    let (mut app, state) = shell();
+    let types_on = |app: &mut App, after: &str| {
+        app.frame();
+        app.frame();
+        type_text(app, "ab");
+        assert_eq!(state.draft.get().text, "ab", "after {after}");
+        state.draft.set("".into());
+        app.frame();
+    };
+    assert!(
+        app.focused().is_some(),
+        "the prompt has the keyboard at the start"
+    );
+    types_on(&mut app, "the start");
+    click(&mut app, SECOND_PROMPT);
+    types_on(&mut app, "a click on a session");
+    click(&mut app, "Hide sidebar");
+    types_on(&mut app, "a click on a button that stays");
+
+    chord(&mut app, "f");
+    assert!(state.find_panel_open.get());
+    key(&mut app, Key::Escape);
+    types_on(&mut app, "closing Find");
+
+    click(&mut app, "Permission mode");
+    assert!(state.picker_open.get().is_some());
+    key(&mut app, Key::Escape);
+    types_on(&mut app, "closing a menu");
+
+    let send = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some("Send or interrupt"))
+        .unwrap()
+        .bounds;
+    click_at(&mut app, send.x1 + 4.0, send.y1 + 4.0);
+    types_on(&mut app, "a click on the edge of the prompt box");
+}
+
+#[test]
 fn undo_brings_back_the_prompt_a_suggestion_took_the_place_of() {
     let (mut app, state) = shell();
     click_at(&mut app, 56.0, 48.0);

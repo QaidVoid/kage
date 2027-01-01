@@ -360,7 +360,6 @@ fn run_row(state: &Rc<AppState>, row: &PaletteRow, session_rows: &[(String, Stri
         PaletteRow::Command(command) => run_action(state, command.action),
         PaletteRow::Slash { name, .. } => {
             state.draft.replace(format!("/{name} ").as_str().into());
-            state.composer_focus.request_focus(None);
         }
         PaletteRow::Session { id, .. } => {
             if session_rows.iter().any(|(known, _, _)| known == id) {

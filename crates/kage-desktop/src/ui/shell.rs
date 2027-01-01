@@ -1,10 +1,12 @@
 //! The top-level layout of the desktop shell.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::kage_palette;
 use smudge::core::input::{Handled, Key, KeyEvent};
+use smudge::core::timer;
 use smudge::prelude::*;
 
 use super::bridge::AppState;
@@ -33,7 +35,6 @@ fn conversation(state: &Rc<AppState>) -> impl IntoElement + use<> {
     let chat_show = welcome.clone();
     let search_app = Rc::clone(state);
     let chat_app = Rc::clone(state);
-    focus_chat_on_leaving_welcome(state);
     column()
         .width(pct(100.0))
         .height(pct(100.0))
@@ -79,18 +80,65 @@ fn conversation(state: &Rc<AppState>) -> impl IntoElement + use<> {
         )
 }
 
-/// Gives the chat composer the keyboard when the welcome pane closes, so
-/// typing goes on where the first prompt was typed.
-fn focus_chat_on_leaving_welcome(state: &AppState) {
-    let welcome = state.welcome_open.clone();
-    let focus = state.composer_focus.clone();
-    let was_open = Cell::new(welcome.read(|open| *open));
+/// Gives the keyboard to the prompt whenever nothing in the window holds
+/// it, a layer over the window closes or another session shows, so typing
+/// goes on there. In vim's normal mode the keys belong to vim, and an
+/// approval card that comes up takes them before the prompt does.
+///
+/// `layer_open` says whether something over the window wants the keyboard.
+/// The returned signal is set while anything in the window holds it.
+fn keep_prompt_focused(
+    state: &Rc<AppState>,
+    layer_open: impl Fn() -> bool + 'static,
+) -> RwSignal<bool> {
+    let held = RwSignal::new(false);
+    let holds = held.clone();
+    let keys = Rc::clone(state);
+    let taken = Rc::new(move || layer_open() || keys.vim_keys());
+    let session = state.active_session.clone();
+    let (prompt, store) = (state.composer_focus.clone(), Rc::clone(&state.store));
+    let seen = RefCell::new(None);
     RenderEffect::new(move || {
-        let open = welcome.get();
-        if was_open.replace(open) && !open {
-            focus.request_focus(None);
+        let (held, shut) = (holds.get(), taken());
+        let screen = Some((shut, session.get()));
+        let before = seen.replace(screen.clone());
+        let moved = before.is_some() && before != screen;
+        if shut {
+            return;
+        }
+        if moved && store.borrow().active_asks().is_empty() {
+            prompt.request_focus(None);
+        } else if !held {
+            let (prompt, holds) = (prompt.clone(), holds.clone());
+            let taken = Rc::clone(&taken);
+            timer::after(Duration::ZERO, move || {
+                if !holds.get() && !taken() {
+                    prompt.request_focus(None);
+                }
+            });
         }
     });
+    held
+}
+
+/// Types `event` into the prompt when it is text that nothing took, so a
+/// button or a selection that holds the keyboard does not swallow it.
+fn type_in_prompt(state: &AppState, event: &KeyEvent) -> Handled {
+    let modifiers = event.modifiers;
+    let text = event.text.as_deref().unwrap_or_default();
+    if !event.pressed
+        || text.is_empty()
+        || text.contains(char::is_control)
+        || modifiers.control
+        || modifiers.meta
+        || modifiers.alt
+    {
+        return Handled::No;
+    }
+    let caret = state.draft.at_caret().1;
+    state.draft.splice(caret..caret, text);
+    state.composer_focus.request_focus(None);
+    Handled::Yes
 }
 
 /// Builds the conversation beside the docked workbench, which collapses
@@ -226,7 +274,6 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
     let package_dialog = state.package_dialog.clone();
     let share_offer = state.share_offer.clone();
     let picker_open = state.picker_open.clone();
-    let picker_focus = state.composer_focus.clone();
     let esc_armed = state.esc_armed.clone();
     let esc_store = Rc::clone(&state.store);
     let layer_open = {
@@ -238,6 +285,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
                 || state.search_open.get()
                 || state.rename_open.get()
                 || state.help_open.get()
+                || state.session_menu_open.get()
                 || state.picker_open.get().is_some()
                 || state.gauge_open.get()
                 || state.goal_dialog_open.get()
@@ -249,7 +297,29 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
                 || state.welcome_project_open.get()
         }
     };
+    let held = keep_prompt_focused(state, layer_open.clone());
     let capture_layer_open = layer_open.clone();
+    let submit_layer_open = layer_open.clone();
+    let submit = submit_handler(state);
+    let submit_state = Rc::clone(state);
+    let submit_unhandled = Rc::new(move |event: &KeyEvent| {
+        let modifiers = event.modifiers;
+        if event.pressed
+            && !event.repeat
+            && event.key == Key::Enter
+            && (modifiers.control || modifiers.meta)
+            && !modifiers.shift
+            && !modifiers.alt
+            && !submit_layer_open()
+            && !submit_state.welcome_open.get()
+        {
+            let steer = submit_state.store.borrow().prefs().enter_sends;
+            submit(steer);
+            return Handled::Yes;
+        }
+        Handled::No
+    });
+    let (unheld_submit, holds) = (Rc::clone(&submit_unhandled), held.clone());
     let key_state = Rc::clone(state);
     let capture = move |event: &KeyEvent| {
         if !event.pressed {
@@ -264,7 +334,6 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         }
         if escape && picker_open.get().is_some() {
             picker_open.set(None);
-            picker_focus.request_focus(None);
             return Handled::Yes;
         }
 
@@ -295,6 +364,10 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         }
 
         if escape && key_state.menu.close() {
+            return Handled::Yes;
+        }
+
+        if !holds.get() && unheld_submit(event) == Handled::Yes {
             return Handled::Yes;
         }
 
@@ -356,41 +429,25 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         let command = key_state
             .keys
             .read(|keys| keys.pressed(event).map(str::to_owned));
-        let Some(command) = command else {
-            return Handled::No;
-        };
-        keyboard::run(&key_state, &command);
+        match command {
+            Some(command) => keyboard::run(&key_state, &command),
+            None if !holds.get() => return type_in_prompt(&key_state, event),
+            None => return Handled::No,
+        }
         Handled::Yes
     };
 
-    let submit = submit_handler(state);
-    let submit_state = Rc::clone(state);
-    let submit_unhandled = move |event: &KeyEvent| {
-        let modifiers = event.modifiers;
-        if event.pressed
-            && !event.repeat
-            && event.key == Key::Enter
-            && (modifiers.control || modifiers.meta)
-            && !modifiers.shift
-            && !modifiers.alt
-            && !layer_open()
-            && !submit_state.welcome_open.get()
-        {
-            let steer = submit_state.store.borrow().prefs().enter_sends;
-            submit(steer);
-            return Handled::Yes;
-        }
-        Handled::No
-    };
-
+    let typing = Rc::clone(state);
     column()
         .width(pct(100.0))
         .height(pct(100.0))
         .background(kage_palette::KAGE_BG)
-        .focusable()
-        .autofocus()
+        .on_focus_within(move |within| held.set(within))
         .on_key_capture(capture)
-        .on_key(submit_unhandled)
+        .on_unhandled_key(move |event| match submit_unhandled(event) {
+            Handled::No if !layer_open() => type_in_prompt(&typing, event),
+            handled => handled,
+        })
         .child({
             let open = state.sidebar_open.clone();
             split(

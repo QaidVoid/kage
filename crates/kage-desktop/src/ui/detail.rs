@@ -27,7 +27,6 @@ use kage_client::{
 };
 use kage_core::permissions::RuleSet;
 use serde_json::Value;
-use smudge::core::element::FocusTarget;
 use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
 use smudge::markdown::{MarkdownSource, markdown_blocks};
@@ -239,8 +238,6 @@ pub struct DetailState {
     pub cursor: RwSignal<Option<usize>>,
     /// The workbench signals an agent card opens a member through.
     pub agent_jump: AgentJump,
-    /// The prompt box, which gets the keyboard back from the approval card.
-    prompt: FocusTarget,
 }
 
 /// What the user typed or picked for an approval without answering it yet.
@@ -354,7 +351,6 @@ impl DetailState {
                 tab: RwSignal::new(0),
                 agent: RwSignal::new(None),
             },
-            prompt: FocusTarget::default(),
         }
     }
 
@@ -368,12 +364,6 @@ impl DetailState {
             cursor,
             ..Self::new()
         }
-    }
-
-    /// Gives the keyboard to `prompt` once the last approval is answered.
-    #[must_use]
-    pub fn with_prompt(self, prompt: FocusTarget) -> Self {
-        Self { prompt, ..self }
     }
 
     /// Opens agent members in the app's own workbench.
@@ -1574,9 +1564,6 @@ impl OpenAsk {
             .borrow_mut()
             .reply_permission(&self.session, id, decision);
         self.view.typing.set(false);
-        if self.store.borrow().active_asks().is_empty() {
-            self.view.prompt.request_focus(None);
-        }
         refresh(&self.store, &self.rows, &self.lines);
     }
 

@@ -530,9 +530,7 @@ impl AppState {
             vim_command_open: RwSignal::new(false),
             vim_command: RwSignal::new(String::new()),
             vim: Rc::new(RefCell::new(Vim::new())),
-            detail: DetailState::with_cursor(vim_cursor)
-                .with_agent_jump(agent_jump)
-                .with_prompt(composer_focus.clone()),
+            detail: DetailState::with_cursor(vim_cursor).with_agent_jump(agent_jump),
             composer_focus,
             help_open: RwSignal::new(false),
             esc_armed: RwSignal::new(None),
@@ -1413,6 +1411,12 @@ impl AppState {
             folder_browser_open: self.folder_browser_open.clone(),
             folder_browser_path: self.folder_browser_path.clone(),
         }
+    }
+
+    /// Whether the keys belong to vim's normal mode and not to the prompt.
+    #[must_use]
+    pub fn vim_keys(&self) -> bool {
+        self.vim_enabled.get() && self.vim_mode.get() == vim::Mode::Normal
     }
 
     /// The handles the vim router needs.

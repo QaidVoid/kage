@@ -569,6 +569,7 @@ fn pill(child: impl IntoElement, accessible: &'static str) -> Element<Panel> {
         })
         .corner_radius(PILL_H / 2.0)
         .hover(|patch| patch.background(KAGE_HOVER))
+        .role(Role::Button)
         .accessible_label(accessible)
         .child(child)
 }
@@ -794,6 +795,12 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             }
             Handled::No
         });
+
+    let input = if state.vim_keys() {
+        input
+    } else {
+        input.autofocus()
+    };
 
     // The progress chip reads the newest todo list, or the session plan when
     // it has no todo call.
@@ -1055,6 +1062,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .corner_radius(SQUARE_BTN / 2.0)
                 .hover(|patch| patch.background(KAGE_HOVER))
                 .activate_on_keys()
+                .role(Role::Button)
                 .accessible_label("Attach")
                 .child(icon("plus", KAGE_MUTED, 16.0))
                 .cursor(Cursor::Pointer)
@@ -1084,6 +1092,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .corner_radius(PILL_H / 2.0)
                 .hover(|patch| patch.background(KAGE_HOVER))
                 .activate_on_keys()
+                .role(Role::Button)
                 .accessible_label("Permission mode")
                 .child(
                     for_each(
@@ -1137,6 +1146,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         store.borrow().active_session().is_none()
                     }
                 })
+                .role(Role::Button)
                 .accessible_label("Context")
                 .disabled({
                     let fuel = fuel_store.clone();
@@ -1291,7 +1301,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .child(super::queue::queue_view(
                     &state.store,
                     state.engine_tick.clone(),
-                    &state.composer_focus,
                     &state.reading,
                 ))
                 .child(state.draft.edit_view(&state.store, rows.clone()))
@@ -2005,6 +2014,7 @@ pub fn gauge_view(
         .border(1.0)
         .border_color(ColorToken::BORDER)
         .corner_radius(12.0)
+        .role(Role::Button)
         .accessible_label("Context")
         .child(
             row()
@@ -2080,10 +2090,4 @@ pub fn gauge_view(
                 )
                 .child(compact),
         )
-}
-
-/// The focus destination the vim `i` and `a` keys request.
-#[must_use]
-pub fn focus_target(state: &AppState) -> smudge::core::element::FocusTarget {
-    state.composer_focus.clone()
 }

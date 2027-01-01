@@ -759,7 +759,6 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     for item in attachment_rows() {
         let item_close = close.clone();
         let item_draft = state.composer_draft.clone();
-        let item_focus = state.composer_focus.clone();
         let seed = match item.label {
             "Mention" => Some("@"),
             "Commands" => Some("/"),
@@ -801,7 +800,6 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         if let Some(token) = seed {
             item_row = item_row.cursor(Cursor::Pointer).on_press(move || {
                 item_draft.append(token);
-                item_focus.request_focus(None);
                 item_close.set(false);
             });
         }
@@ -936,7 +934,6 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     let items_options = options.clone();
     let picked_store = Rc::clone(&store);
     let picked_close = close.clone();
-    let picked_focus = state.composer_focus.clone();
     let row_hovered = hovered.clone();
     let list = for_each(
         move || {
@@ -958,7 +955,6 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             let ink = mode_ink(&value);
             let picked = Rc::clone(&picked_store);
             let picked_close = picked_close.clone();
-            let picked_focus = picked_focus.clone();
             let icon_name = mode_icon_name(&value);
             let dots_mode = value.clone();
             let row_hover = row_hovered.clone();
@@ -1008,7 +1004,6 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 .on_press(move || {
                     picked.borrow_mut().set_permission(&value);
                     picked_close.set(false);
-                    picked_focus.request_focus(None);
                 })
         },
     )
@@ -1026,7 +1021,6 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     let key_hovered = hovered.clone();
     let key_store = Rc::clone(&store);
     let key_close = close.clone();
-    let key_focus = state.composer_focus.clone();
     let on_key = move |event: &KeyEvent| {
         if !event.pressed {
             return Handled::No;
@@ -1053,13 +1047,11 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 {
                     key_store.borrow_mut().set_permission(&row.value);
                     key_close.set(false);
-                    key_focus.request_focus(None);
                 }
                 Handled::Yes
             }
             Key::Escape => {
                 key_close.set(false);
-                key_focus.request_focus(None);
                 Handled::Yes
             }
             _ => Handled::No,
@@ -1278,7 +1270,6 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         let highlight = highlight.clone();
         let store = Rc::clone(&store);
         let close = close.clone();
-        let focus = state.composer_focus.clone();
         move |event: &KeyEvent| {
             if !event.pressed {
                 return Handled::No;
@@ -1294,12 +1285,10 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                     {
                         store.borrow_mut().set_option("model", &row.id);
                         close.set(false);
-                        focus.request_focus(None);
                     }
                 }
                 Key::Escape => {
                     close.set(false);
-                    focus.request_focus(None);
                 }
                 _ => return Handled::No,
             }
@@ -1310,7 +1299,6 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
     let choose_store = Rc::clone(&store);
     let rows_store = Rc::clone(&store);
     let rows_close = close.clone();
-    let rows_focus = state.composer_focus.clone();
     let empty_choices = model_choices.clone();
     let foot_choices = model_choices.clone();
     let line_store = Rc::clone(&store);
@@ -1366,7 +1354,6 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             let star_id = id.clone();
             let choose_store = Rc::clone(&choose_store);
             let choose_close = rows_close.clone();
-            let choose_focus = rows_focus.clone();
             let row_highlight = highlight.clone();
             let row_reveal = highlight.clone();
             let hover_highlight = highlight.clone();
@@ -1501,7 +1488,6 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .on_press(move || {
                     choose_store.borrow_mut().set_option("model", &id);
                     choose_close.set(false);
-                    choose_focus.request_focus(None);
                 });
             column()
                 .gap(Size {
@@ -1840,8 +1826,6 @@ pub struct PickerState {
     pub swarm_dialog_open: RwSignal<bool>,
     /// The composer draft, seeded by the Mention and Commands rows.
     pub composer_draft: ComposerDraft,
-    /// The composer's focus destination, so a seeded token lands in it.
-    pub composer_focus: smudge::core::element::FocusTarget,
     /// The settings dialog's visibility, opened by Manage providers.
     pub settings_open: RwSignal<bool>,
     /// The settings section it opens on.
@@ -1862,7 +1846,6 @@ impl PickerState {
             goal_dialog_open: state.goal_dialog_open.clone(),
             swarm_dialog_open: state.swarm_dialog_open.clone(),
             composer_draft: state.draft.clone(),
-            composer_focus: state.composer_focus.clone(),
             settings_open: state.settings_open.clone(),
             settings_section: state.settings_section.clone(),
             tick: state.engine_tick.clone(),

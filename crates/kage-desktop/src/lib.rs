@@ -33,6 +33,13 @@ pub mod vim;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+/// The allocator of the static Linux build. With the one of musl a typed
+/// letter took 1.5 ms in a session of 1,000 turns, and with this one 0.55 ms
+/// (`tests/speed.rs`).
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Reports a problem on stderr, or on the console of the browser, where
 /// stderr goes nowhere.
 pub(crate) fn warn(message: &str) {

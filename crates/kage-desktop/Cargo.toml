@@ -82,6 +82,10 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # Watches for the error `rfd` logs when no folder picker answers.
 log = "0.4"
 
+[target.'cfg(target_env = "musl")'.dependencies]
+# Frames take a third of the time they take with the allocator of musl.
+mimalloc.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Reads the desktop's light or dark preference from the settings
 # portal, which the windowing layer does not report on Linux.

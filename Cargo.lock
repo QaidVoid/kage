@@ -2530,6 +2530,7 @@ dependencies = [
  "kage-client",
  "kage-core",
  "log",
+ "mimalloc",
  "rfd",
  "serde",
  "serde_json",

@@ -158,25 +158,16 @@ pub(super) struct Attempt {
 pub(super) struct Ask {
     /// The engine request the ask came from.
     request_id: RequestId,
-    /// Whether answering means declining questions rather than denying
-    /// a permission.
-    question: bool,
     withdraw: CancelFlag,
     thread: std::thread::JoinHandle<()>,
 }
 
 impl Ask {
     /// Stops the ask and waits until its thread is done. A withdrawn ask
-    /// sends no decision. Returns the engine request it was for.
-    pub(super) fn stop(self) -> RequestId {
+    /// sends no decision.
+    pub(super) fn stop(self) {
         self.withdraw.cancel();
         let _ = self.thread.join();
-        self.request_id
-    }
-
-    /// Whether answering this ask means declining questions.
-    pub(super) fn is_question(&self) -> bool {
-        self.question
     }
 }
 
@@ -278,7 +269,6 @@ pub(super) fn spawn_ask(
     request_id: RequestId,
     kind: AskKind,
 ) {
-    let question = matches!(kind, AskKind::Questions { .. });
     let withdraw = CancelFlag::new();
     let flag = withdraw.clone();
     let peer = peer.clone();
@@ -352,7 +342,6 @@ pub(super) fn spawn_ask(
     });
     lock(asks).entry(session).or_default().push(Ask {
         request_id,
-        question,
         withdraw,
         thread,
     });

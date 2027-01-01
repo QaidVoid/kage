@@ -21,8 +21,9 @@ The host exits 10 minutes (`host.idle_timeout_secs`) after its last
 client leaves, once no turn is running and no permission or question
 is waiting. A running turn keeps it alive, so work started in an
 editor finishes even if the editor closes. A permission or question
-that turn asks while no client is connected waits for the next client
-that opens the session, and keeps the host running until then. If no
+that is open while no client is connected, such as during a lost
+connection, waits for the next client that opens the session, and
+keeps the host running until then. If no
 client comes within 12 hours of the last one leaving, the host declines
 it: a permission is denied and a question is answered with no answers,
 so the turn goes on, and the host can then go idle. SIGINT and SIGTERM

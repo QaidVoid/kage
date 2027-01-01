@@ -164,6 +164,10 @@ wins: the tool runs (or is refused) once, and the clients that did
 not answer get their dialogs dismissed. Answer twice and the second
 answer changes nothing.
 
+When the last client goes away while an approval or a question is open,
+it stays open, and whoever opens the session next is asked again. After
+12 hours without a client it is declined, so that the run can go on.
+
 ## one prompt at a time
 
 A session runs one prompt at a time. While a run is out, a prompt

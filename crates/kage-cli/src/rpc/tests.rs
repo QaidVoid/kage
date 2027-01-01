@@ -7294,7 +7294,7 @@ fn an_ask_opened_before_attach_is_re_asked_of_a_late_connection() {
 }
 
 #[test]
-fn an_ask_whose_last_client_drops_is_denied_and_the_run_goes_on() {
+fn an_ask_whose_last_client_drops_waits_for_the_next_one() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().display().to_string();
     let h = serve_paused(
@@ -7336,16 +7336,25 @@ fn an_ask_whose_last_client_drops_is_denied_and_the_run_goes_on() {
     until_ask(&h.inbox, &mut Vec::new());
 
     let PausedHarness {
+        host,
         client,
         inbox,
         paused,
+        id,
+        resume,
         ..
     } = h;
     drop(client);
     drop(inbox);
+    until(|| !host.held(id));
+
+    let back = connect(&host);
+    back.client.request("session/load", resume).unwrap();
+    let (ask, _) = until_ask(&back.inbox, &mut Vec::new());
+    allow(&back.client, &ask);
     until(|| lock(&paused.requests).len() >= 2);
     let request = lock(&paused.requests)[1].clone();
-    let denied = request
+    let refused = request
         .messages
         .iter()
         .flat_map(|m| &m.content)
@@ -7355,13 +7364,13 @@ fn an_ask_whose_last_client_drops_is_denied_and_the_run_goes_on() {
             } if *call_id == ToolCallId::new("call_1") => Some(*is_error),
             _ => None,
         });
-    assert_eq!(denied, Some(true), "the ask was answered with a deny");
+    assert_eq!(refused, Some(false), "the answer of the second client");
     let response = prompt_end.recv_timeout(WAIT).unwrap();
     assert!(response.is_err(), "the dropped client got an answer");
 }
 
 #[test]
-fn an_ask_whose_last_client_drops_answers_questions_with_no_answers() {
+fn questions_nobody_came_back_to_are_declined() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(
         vec![
@@ -7387,15 +7396,17 @@ fn an_ask_whose_last_client_drops_answers_questions_with_no_answers() {
     until_ask(&h.inbox, &mut Vec::new());
 
     let Harness {
+        host,
         client,
         inbox,
         mock,
+        id,
         ..
     } = h;
     drop(client);
     drop(inbox);
-    // The question ask is answered with no answers, so the tool
-    // reports a decline and the run goes on instead of waiting.
+    until(|| !host.held(id));
+    host.decline_expired_asks(Duration::ZERO);
     until(|| mock.requests().len() >= 2);
     let sent = mock.requests()[1].messages.clone();
     let declined = sent.iter().flat_map(|m| &m.content).any(|block| {

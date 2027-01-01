@@ -1102,6 +1102,9 @@ impl CliAcpAgent {
         Ok(CloseSessionResponse {})
     }
 
+    /// Ends what this connection held. Its open asks close without an
+    /// answer: they wait for a client that comes back, up to
+    /// [`host::ASK_HOLD`].
     fn detach(&self) {
         self.host.news.stop_listening(self.connection);
         lock(&self.ui_watch).stop.store(true, Ordering::SeqCst);
@@ -1110,37 +1113,16 @@ impl CliAcpAgent {
         self.host.release_prompts_of(self.connection);
         lock(&self.waiters).clear();
         lock(&self.deferred).clear();
-        let asks: Vec<(SessionId, Ask)> = lock(&self.asks)
+        let asks: Vec<Ask> = lock(&self.asks)
             .drain()
-            .flat_map(|(session, asks)| asks.into_iter().map(move |ask| (session, ask)))
+            .flat_map(|(_, asks)| asks)
             .collect();
-        let withdrawn: Vec<(SessionId, kage_core::protocol::RequestId, bool)> = asks
-            .into_iter()
-            .map(|(session, ask)| {
-                let question = ask.is_question();
-                (session, ask.stop(), question)
-            })
-            .collect();
+        for ask in asks {
+            ask.stop();
+        }
         let sessions: Vec<SessionId> = lock(&self.ids).by_engine.keys().copied().collect();
         for id in sessions {
             self.host.release(id, self.connection);
-        }
-        for (session, request_id, question) in withdrawn {
-            if self.host.held(session) {
-                continue;
-            }
-            let kind = if question {
-                CommandKind::AnswerQuestion {
-                    request_id,
-                    answers: None,
-                }
-            } else {
-                CommandKind::ResolvePermission {
-                    request_id,
-                    decision: kage_core::protocol::PermissionDecision::Deny,
-                }
-            };
-            self.host.engine.send(Command::to(session, kind));
         }
     }
 }

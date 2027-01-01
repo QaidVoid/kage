@@ -772,7 +772,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let shortcuts = state.shortcuts();
     let refresh_modes = rows.clone();
     let draft = state.draft.clone();
-    let menu = state.menu.clone();
+    let (menu, reading) = (state.menu.clone(), state.reading.clone());
     menu.ask(state);
     let input = text_area_document(text.clone())
         .selection(draft.caret.clone())
@@ -787,7 +787,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             if !event.pressed {
                 return Handled::No;
             }
-            if menu.key(event) == Handled::Yes {
+            if menu.key(event) == Handled::Yes || reading.page_key(event) == Handled::Yes {
                 return Handled::Yes;
             }
             let modifiers = event.modifiers;

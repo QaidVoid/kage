@@ -19,7 +19,6 @@ use kage_core::diff::{
 };
 use kage_core::display::{DiffLine, FileDiff, Hunk, LineChange};
 use serde_json::Value;
-use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::prelude::*;
@@ -31,6 +30,7 @@ use super::kage_palette::{
     KAGE_DEEP, KAGE_DIFF_ADD, KAGE_DIFF_ADD_BG, KAGE_DIFF_DEL, KAGE_DIFF_DEL_BG, KAGE_FAINT,
     KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_MUTED,
 };
+use super::reading::scroll_key;
 use super::syntax::{Highlighter, Part};
 use super::theme::{DIFF_ADD_WORD_KAGE, DIFF_DEL_WORD_KAGE};
 use super::tool_output::{DETAIL_LINE, DETAIL_PX, TAB_STOP, action, detail_style};
@@ -421,29 +421,8 @@ fn page_view(
         .height(move || px(extent.extent().clamp(DETAIL_LINE, max_height)))
         .role(Role::Group)
         .accessible_label(changes.name())
-        .on_key(move |event| scroll_key(&scroll, event))
+        .on_key(move |event| scroll_key(&scroll, DETAIL_LINE, event))
         .into_any()
-}
-
-/// Scrolls a focused diff by lines, by its height, or to an end.
-fn scroll_key(scroll: &ListScroll, event: &KeyEvent) -> Handled {
-    let (now, page, end) = (scroll.offset(), scroll.viewport(), scroll.extent());
-    let furthest = (end - page).max(0.0);
-    let target = match event.key {
-        Key::ArrowDown => now + DETAIL_LINE,
-        Key::ArrowUp => now - DETAIL_LINE,
-        Key::PageDown => now + page,
-        Key::PageUp => now - page,
-        Key::Home => 0.0,
-        Key::End => furthest,
-        _ => return Handled::No,
-    };
-    let target = target.clamp(0.0, furthest);
-    if (target - now).abs() < 0.5 {
-        return Handled::No;
-    }
-    scroll.seek(target);
-    Handled::Yes
 }
 
 /// The drawn lines of one hunk, with what is known about each.

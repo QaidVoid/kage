@@ -910,6 +910,10 @@ fn a_sent_prompt_shows_though_the_user_had_scrolled_up() {
     app.frame();
     app.frame();
     assert!(shows(&app, "look at this"));
+    key(&mut app, Key::PageUp);
+    app.frame();
+    app.frame();
+    assert!(!shows(&app, "look at this"), "a page up from the prompt");
 }
 
 #[test]

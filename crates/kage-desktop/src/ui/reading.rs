@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use kage_client::wire::{ContentBlock, PromptRef};
 use kage_client::{Session, TranscriptItem};
+use smudge::core::input::{Handled, Key, KeyEvent, Modifiers};
 use smudge::prelude::*;
+use smudge::widgets::ListScroll;
 
 /// A row of a session's transcript, named so that it is found again after
 /// the session let go of its transcript and loaded it anew.
@@ -68,26 +70,95 @@ fn prompt_text(session: &Session, index: usize) -> Option<&str> {
     content.iter().find_map(ContentBlock::as_text)
 }
 
+/// How far an arrow key scrolls the transcript.
+const LINE: f32 = 40.0;
+
+/// Scrolls `scroll` by `line` pixels, by its height or to an end, as the
+/// key says.
+pub(super) fn scroll_key(scroll: &ListScroll, line: f32, event: &KeyEvent) -> Handled {
+    if !event.pressed || event.modifiers != Modifiers::default() {
+        return Handled::No;
+    }
+    let (now, page) = (scroll.offset(), scroll.viewport());
+    let furthest = (scroll.extent() - page).max(0.0);
+    let target = match event.key {
+        Key::ArrowDown => now + line,
+        Key::ArrowUp => now - line,
+        Key::PageDown => now + page,
+        Key::PageUp => now - page,
+        Key::Home => 0.0,
+        Key::End => furthest,
+        _ => return Handled::No,
+    };
+    let target = target.clamp(0.0, furthest);
+    if (target - now).abs() < 0.5 {
+        return Handled::No;
+    }
+    scroll.seek(target);
+    Handled::Yes
+}
+
+/// The transcript on screen.
+#[derive(Clone)]
+pub(super) struct View {
+    /// Its scroll position.
+    pub(super) scroll: ListScroll,
+    /// Whether it follows its end.
+    pub(super) following: RwSignal<bool>,
+    /// The place it is brought back to, until it is there.
+    pub(super) returning: Rc<RefCell<Option<Place>>>,
+}
+
+impl View {
+    /// Brings the transcript to its end, which it then follows.
+    pub(super) fn show_end(&self) {
+        self.returning.take();
+        self.following.set(true);
+    }
+
+    /// Scrolls by the arrow, page, Home and End keys.
+    pub(super) fn key(&self, event: &KeyEvent) -> Handled {
+        if event.key == Key::End && event.pressed && event.modifiers == Modifiers::default() {
+            self.show_end();
+            return Handled::Yes;
+        }
+        let handled = scroll_key(&self.scroll, LINE, event);
+        if handled == Handled::Yes {
+            self.returning.take();
+        }
+        handled
+    }
+}
+
 /// Where each session is scrolled to. A session that follows its end has
 /// no place.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Reading {
     places: Rc<RefCell<HashMap<String, Place>>>,
-    /// Counts how often the transcript on screen was sent to its end.
-    pub(super) ends: RwSignal<u64>,
+    view: Rc<RefCell<Option<View>>>,
 }
 
 impl Reading {
-    pub(super) fn new() -> Self {
-        Self {
-            places: Rc::default(),
-            ends: RwSignal::new(0),
-        }
+    /// Makes `view` the transcript on screen.
+    pub(super) fn show(&self, view: View) {
+        self.view.replace(Some(view));
     }
 
     /// Brings the transcript on screen to its end, which it then follows.
     pub(super) fn show_end(&self) {
-        self.ends.update(|ends| *ends += 1);
+        let view = self.view.borrow().clone();
+        if let Some(view) = view {
+            view.show_end();
+        }
+    }
+
+    /// Scrolls the transcript on screen by a page, as the key says.
+    pub(super) fn page_key(&self, event: &KeyEvent) -> Handled {
+        let view = self.view.borrow().clone();
+        match view {
+            Some(view) if matches!(event.key, Key::PageUp | Key::PageDown) => view.key(event),
+            _ => Handled::No,
+        }
     }
 
     /// Where session `id` was scrolled to, or `None` when it followed its

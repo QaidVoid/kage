@@ -152,6 +152,9 @@ the command had.
 | Ctrl+, | Settings |
 | Ctrl+Q | Quit |
 
+Page Up and Page Down scroll the conversation, also while you type. After
+a click into it, Home, End and the up and down arrows do too.
+
 Plan mode, swarm mode, the goal, the agents, the changes, the theme and
 the commands of your packages can have a key too. A shortcut is one key
 press with Ctrl or Alt, or a function key. On a Mac, Command works like

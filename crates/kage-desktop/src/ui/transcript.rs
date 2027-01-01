@@ -44,7 +44,7 @@ use super::detail::{self, TodoState, todos_of_call};
 use super::draft::ComposerDraft;
 use super::images;
 use super::minimap::EntriesRef;
-use super::reading::Place;
+use super::reading::{Place, View};
 use super::reply::Reply;
 use super::tool_output::{self, ToolJumps};
 use crate::timing::SessionTimes;
@@ -277,10 +277,14 @@ fn session_rows(state: &AppState, session: Option<&str>) -> Element<Panel> {
     let rows = &state.transcript_rows;
     let detail = &state.detail;
     let (find_matches, find_current) = (&state.find_matches, &state.find_current);
-    let returning = Rc::new(RefCell::new(session.and_then(|id| state.reading.place(id))));
-    let following = RwSignal::new(returning.borrow().is_none());
-    let scroll = ListScroll::new();
-    let geometry = super::minimap::Geometry::new(ROW_ESTIMATE, scroll.clone());
+    let returning = session.and_then(|id| state.reading.place(id));
+    let view = View {
+        scroll: ListScroll::new(),
+        following: RwSignal::new(returning.is_none()),
+        returning: Rc::new(RefCell::new(returning)),
+    };
+    state.reading.show(view.clone());
+    let geometry = super::minimap::Geometry::new(ROW_ESTIMATE, view.scroll.clone());
     let openers = Openers {
         fold: detail.fold.clone(),
         cursor: detail.cursor.clone(),
@@ -390,37 +394,37 @@ fn session_rows(state: &AppState, session: Option<&str>) -> Element<Panel> {
         ROW_ESTIMATE,
         build,
         Some(reveal),
-        &scroll,
+        &view.scroll,
     )
-    .follow_end(following.clone())
+    .follow_end(view.following.clone())
     .width(pct(100.0))
     .height(pct(100.0));
-    let view = geometry.track_view(list);
+    let list = geometry.track_view(list);
     let places = Memo::new(move || {
         EntriesRef(entries.with(|entries| {
             let rows = entries.0.iter().map(|entry| (entry.key(), entry.item()));
             rows.collect()
         }))
     });
-    keep_place(state, session, &places, &geometry, &returning, &following);
+    keep_place(state, session, &places, &geometry, &view);
     let map = super::minimap::minimap(
         &geometry,
         places,
         &state.store,
         state.engine_tick.clone(),
-        following,
+        view.following.clone(),
     );
     panel()
         .width(pct(100.0))
         .grow(1.0)
         .min_height(px(0.0))
-        .child(view)
+        .on_key(move |event| view.key(event))
+        .child(list)
         .child(map)
 }
 
-/// Brings the list of `session` back to the place in `returning`, keeps
-/// where it is from then on, and brings it to its end when a prompt went
-/// out.
+/// Brings the list of `session` back to the place `view` returns to, and
+/// keeps where it is from then on.
 ///
 /// The row of the place is brought to the top of the view first. How far
 /// the view is into it counts only once the list knows the row's height,
@@ -430,19 +434,16 @@ fn keep_place(
     session: Option<&str>,
     rows: &Memo<EntriesRef>,
     geometry: &super::minimap::Geometry,
-    returning: &Rc<RefCell<Option<Place>>>,
-    following: &RwSignal<bool>,
+    view: &View,
 ) {
     let Some(id) = session.map(str::to_owned) else {
         return;
     };
-    let scroll = geometry.scroll.clone();
     {
-        let (rows, geometry, returning) = (rows.clone(), geometry.clone(), Rc::clone(returning));
-        let (following, scroll) = (following.clone(), scroll.clone());
+        let (rows, geometry, view) = (rows.clone(), geometry.clone(), view.clone());
         let (store, id) = (Rc::clone(&state.store), id.clone());
         RenderEffect::new(move || {
-            let Some(place) = returning.borrow().clone() else {
+            let Some(place) = view.returning.borrow().clone() else {
                 return;
             };
             rows.with(|rows| {
@@ -455,30 +456,26 @@ fn keep_place(
                     .index(session)
                     .and_then(|index| geometry.row_of(&rows.0, index));
                 match row {
-                    Some((top, false)) => scroll.seek(top),
+                    Some((top, false)) => view.scroll.seek(top),
                     Some((top, true)) => {
-                        returning.take();
-                        let scroll = scroll.clone();
+                        view.returning.take();
+                        let scroll = view.scroll.clone();
                         smudge::core::timer::after(Duration::ZERO, move || {
                             scroll.seek(top + place.hidden);
                         });
                     }
-                    None if place.is_older(session) => scroll.seek(0.0),
-                    None => {
-                        following.set(true);
-                        returning.take();
-                    }
+                    None if place.is_older(session) => view.scroll.seek(0.0),
+                    None => view.show_end(),
                 }
             });
         });
     }
     {
-        let (rows, geometry, returning) = (rows.clone(), geometry.clone(), Rc::clone(returning));
-        let (following, scroll) = (following.clone(), scroll.clone());
+        let (rows, geometry, view) = (rows.clone(), geometry.clone(), view.clone());
         let store = Rc::clone(&state.store);
         let reading = state.reading.clone();
         RenderEffect::new(move || {
-            let (offset, follows) = (scroll.offset(), following.get());
+            let (offset, follows) = (view.scroll.offset(), view.following.get());
             rows.with(|rows| {
                 geometry.prune(&rows.0);
                 let data = store.borrow();
@@ -486,7 +483,7 @@ fn keep_place(
                 let Some(session) = session.filter(|it| !it.items.is_empty()) else {
                     return;
                 };
-                if returning.borrow().is_some() {
+                if view.returning.borrow().is_some() {
                     return;
                 }
                 let top = geometry.item_at(&rows.0, offset).filter(|_| !follows);
@@ -495,16 +492,6 @@ fn keep_place(
             });
         });
     }
-    let ends = state.reading.ends.clone();
-    let (returning, following) = (Rc::clone(returning), following.clone());
-    let seen = Cell::new(ends.read(|ends| *ends));
-    RenderEffect::new(move || {
-        let now = ends.get();
-        if seen.replace(now) != now {
-            returning.take();
-            following.set(true);
-        }
-    });
 }
 
 /// Item `index`'s place in the load, which stays the same when `prepended`

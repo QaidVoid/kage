@@ -474,7 +474,7 @@ impl AppState {
             transcript_rows,
             transcript_prepended: Rc::new(Cell::new(0)),
             transcript_epoch: Cell::new(0),
-            reading: super::reading::Reading::new(),
+            reading: super::reading::Reading::default(),
             stream_lines: RwSignal::new(Vec::new()),
             workbench_tab,
             sidebar_ratio: RwSignal::new(DEFAULT_SIDEBAR_RATIO),

@@ -3570,19 +3570,21 @@ fn a_session_opened_again_says_why_its_run_stopped() {
     });
     again.client.request("session/load", params).unwrap();
     let replayed: Vec<_> = again.inbox.try_iter().collect();
-    let notice = replayed.iter().find_map(|inbound| match inbound {
-        Inbound::Notification { params, .. }
-            if params["update"]["sessionUpdate"] == "_kage/notice" =>
-        {
-            Some(params["update"].clone())
-        }
-        _ => None,
-    });
-    let notice = notice.expect("the error is part of the conversation");
+    let update = |kind: &str| {
+        replayed.iter().find_map(|inbound| match inbound {
+            Inbound::Notification { params, .. } if params["update"]["sessionUpdate"] == kind => {
+                Some(params["update"].clone())
+            }
+            _ => None,
+        })
+    };
+    let notice = update("_kage/notice").expect("the error is part of the conversation");
     assert!(
         notice.to_string().contains("the key was refused"),
         "{notice}"
     );
+    let end = update("_kage/turn").expect("the run closes, although nothing was answered");
+    assert!(end["tookMs"].is_u64(), "{end}");
 }
 
 #[test]

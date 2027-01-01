@@ -972,7 +972,8 @@ pub(super) fn replay_with<'a>(
             TimelineItem::RunStopped(stopped) => {
                 let kind = stopped.error.clone();
                 updates.extend(project(&mut seen, &LoopEvent::Error { kind }));
-                let end = run.and_then(|(start, last)| run_end(start, last?.id, stopped.at));
+                let end = run
+                    .and_then(|(start, last)| run_end(start, last.unwrap_or(start).id, stopped.at));
                 updates.extend(end);
                 run = None;
                 continue;

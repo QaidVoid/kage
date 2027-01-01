@@ -129,16 +129,25 @@ impl Shortcuts {
         &self.keys
     }
 
+    /// Whether a shortcut has the key that caps show as `label`.
+    #[must_use]
+    pub fn has(&self, label: &str) -> bool {
+        self.keys
+            .iter()
+            .any(|shortcut| key_label(shortcut.key) == label)
+    }
+
     fn holder(&self, key: Key) -> Option<&Shortcut> {
         self.keys.iter().find(|shortcut| shortcut.key == key)
     }
 
-    /// What giving `key` to `rhs` changes.
+    /// What giving `key` to `rhs` changes. `enter_sends` is whether Enter
+    /// alone sends the prompt.
     ///
     /// # Errors
     ///
     /// Why the key cannot be used.
-    pub fn check(&self, key: Key, rhs: &str) -> Result<String, String> {
+    pub fn check(&self, key: Key, rhs: &str, enter_sends: bool) -> Result<String, String> {
         let label = key_label(key);
         if key.edits_text() {
             return Err(format!(
@@ -146,18 +155,16 @@ impl Shortcuts {
             ));
         }
         let mut notes = Vec::new();
-        let editing = key.mods() == Mods::CTRL
-            && matches!(key.code(), KeyCode::Char('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
         match self.holder(key) {
             Some(held) if held.rhs == rhs => notes.push(format!("{label} runs this already.")),
             Some(held) => notes.push(format!(
                 "{label} is taken: {}. Saving replaces it.",
                 name_of(held)
             )),
-            None if editing => notes.push(format!(
-                "{label} edits text in the prompt. Saving replaces it."
-            )),
-            None => notes.push(format!("{label} is free.")),
+            None => notes.push(match in_prompt(key, enter_sends) {
+                Some(does) => format!("{label} {does}. Saving replaces it."),
+                None => format!("{label} is free."),
+            }),
         }
         let shared = !DESKTOP_ACTIONS
             .iter()
@@ -214,6 +221,27 @@ impl Shortcuts {
                 self.keys.push(shortcut);
             }
         }
+    }
+}
+
+/// What the prompt does with `key` while no shortcut has it, for a
+/// sentence that starts with the key.
+fn in_prompt(key: Key, enter_sends: bool) -> Option<&'static str> {
+    let ctrl = key.mods() == Mods::CTRL;
+    let shift = key.mods() == Mods::SHIFT;
+    match key.code() {
+        KeyCode::Enter if ctrl && enter_sends => Some("steers a running turn"),
+        KeyCode::Enter if ctrl => Some("sends the prompt"),
+        KeyCode::Tab if shift => Some("picks the next permission mode in the prompt"),
+        KeyCode::Char('a' | 'c' | 'v' | 'x' | 'y' | 'z') if ctrl => {
+            Some("edits text in the prompt")
+        }
+        KeyCode::Backspace | KeyCode::Delete if ctrl => Some("edits text in the prompt"),
+        KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End if ctrl || shift => {
+            Some("moves in the text of the prompt")
+        }
+        KeyCode::Up | KeyCode::Down if shift => Some("moves in the text of the prompt"),
+        _ => None,
     }
 }
 
@@ -365,20 +393,44 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            shortcuts.check(key("<C-b>"), "new").unwrap(),
+            shortcuts.check(key("<C-b>"), "new", true).unwrap(),
             "Ctrl B is taken: Toggle workbench. Saving replaces it. \
              The terminal shares this key and loses: Close every foldable block."
         );
         assert_eq!(
             shortcuts
-                .check(key("<C-b>"), "action:ToggleSidebar")
+                .check(key("<C-b>"), "action:ToggleSidebar", true)
                 .unwrap(),
             "Ctrl B is taken: Toggle workbench. Saving replaces it."
         );
         assert_eq!(
-            shortcuts.check(key("<C-j>"), "new").unwrap(),
+            shortcuts.check(key("<C-j>"), "new", true).unwrap(),
             "Ctrl J is free."
         );
-        assert!(shortcuts.check(key("x"), "new").is_err());
+        assert!(shortcuts.check(key("x"), "new", true).is_err());
+    }
+    #[test]
+    fn a_key_the_prompt_uses_is_not_called_free() {
+        let shortcuts = Shortcuts::default();
+        for (notation, enter_sends, said) in [
+            (
+                "<C-CR>",
+                false,
+                "Ctrl Enter sends the prompt. Saving replaces it.",
+            ),
+            (
+                "<C-CR>",
+                true,
+                "Ctrl Enter steers a running turn. Saving replaces it.",
+            ),
+            (
+                "<S-Tab>",
+                true,
+                "Shift Tab picks the next permission mode in the prompt. Saving replaces it.",
+            ),
+        ] {
+            let note = shortcuts.check(key(notation), "action:ToggleSidebar", enter_sends);
+            assert_eq!(note.unwrap(), said);
+        }
     }
 }

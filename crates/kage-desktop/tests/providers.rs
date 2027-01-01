@@ -919,6 +919,20 @@ fn the_connection_page_follows_the_connection() {
 }
 
 #[test]
+fn the_keyboard_page_follows_the_preferences() {
+    let (mut app, state) = mount_at(7);
+    assert!(find(&app, "Steer a running turn").is_some());
+    assert!(find(&app, "Vim mode (on)").is_none());
+    state.store.borrow_mut().update_prefs(|prefs| {
+        prefs.enter_sends = false;
+        prefs.vim = true;
+    });
+    sync(&mut app, &state);
+    assert!(find(&app, "Steer a running turn").is_none());
+    assert!(find(&app, "Vim mode (on)").is_some());
+}
+
+#[test]
 fn a_choice_of_the_settings_is_picked_with_the_keyboard() {
     let (mut app, state) = mount_at(0);
     let field = "System on a dark desktop";

@@ -36,6 +36,7 @@ use super::pickers::{
     PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
     toggle_picker,
 };
+use crate::shortcuts::Shortcuts;
 use crate::store::Store;
 use crate::transport::State;
 
@@ -233,6 +234,23 @@ pub fn hint_row(
         HintPart::Cap("Shift Enter"),
         HintPart::Word("newline"),
     ]
+}
+
+/// `parts` without the keys that a shortcut of `keys` runs instead of the
+/// prompt, and without the word after each of them.
+fn without_taken(parts: Vec<HintPart>, keys: &Shortcuts) -> Vec<HintPart> {
+    let mut taken = false;
+    parts
+        .into_iter()
+        .filter(|part| {
+            taken = match part {
+                HintPart::Cap(cap) => keys.has(cap),
+                HintPart::Word(_) => taken,
+                HintPart::Alert(_) => false,
+            };
+            !taken
+        })
+        .collect()
 }
 
 /// One key cap of the hint row: a 16px bordered chip around mono text, as
@@ -1523,6 +1541,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let hint_armed = state.esc_armed.clone();
     let hint_flash = state.flash.clone();
     let hint_connect = state.connect.clone();
+    let hint_keys = state.keys.clone();
     let hint_parts = move || {
         if hint_flash.get().is_some() {
             return Vec::new();
@@ -1538,7 +1557,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         let steer_available = data.state().steer_available();
         let enter_sends = data.prefs().enter_sends;
         let armed = hint_armed.get().is_some_and(|at| at.elapsed() < ESC_WINDOW);
-        hint_row(enter_sends, running, steer_available, armed)
+        let parts = hint_row(enter_sends, running, steer_available, armed);
+        hint_keys.with(|keys| without_taken(parts, keys))
     };
 
     column()

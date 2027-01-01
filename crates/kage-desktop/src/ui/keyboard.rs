@@ -123,7 +123,7 @@ fn save(
     rhs: &str,
 ) {
     let now = keys.get();
-    if now.check(key, rhs).is_err() {
+    if now.check(key, rhs, true).is_err() {
         return;
     }
     recording.set(None);
@@ -189,10 +189,6 @@ pub(super) fn page(
     tick: &RwSignal<u64>,
 ) -> AnyElement {
     recording.set(None);
-    let (enter_sends, vim) = {
-        let store = store.borrow();
-        (store.prefs().enter_sends, store.prefs().vim)
-    };
     let table = {
         let (watched, watched_store) = (keys.clone(), Rc::clone(store));
         let watched_recording = recording.clone();
@@ -218,28 +214,29 @@ pub(super) fn page(
             move || shortcut_table(&store, &keys, &recording).into_any(),
         )
     };
-    let composer = [
-        SettingRow {
-            label: "Send",
-            keys: if enter_sends { "Enter" } else { "Ctrl Enter" },
+    let prefs = {
+        let (store, tick) = (Rc::clone(store), tick.clone());
+        move || {
+            tick.get();
+            let store = store.borrow();
+            (store.prefs().enter_sends, store.prefs().vim)
+        }
+    };
+    let (key, watched) = (prefs.clone(), keys.clone());
+    let fixed = rebuild_on(
+        move || {
+            let taken = ["Ctrl Enter", "Shift Enter", "Shift Tab"]
+                .map(|label| watched.with(|keys| keys.has(label)));
+            format!("{:?}|{taken:?}", key())
         },
-        SettingRow {
-            label: "New line",
-            keys: if enter_sends { "Shift Enter" } else { "Enter" },
+        {
+            let keys = keys.clone();
+            move || {
+                let (enter_sends, vim) = prefs();
+                keys.with(|keys| fixed_tables(enter_sends, vim, keys))
+            }
         },
-        SettingRow {
-            label: "Next permission mode",
-            keys: "Shift Tab",
-        },
-        SettingRow {
-            label: "Stop the running turn",
-            keys: "Esc Esc",
-        },
-        SettingRow {
-            label: "Answer an approval",
-            keys: "1 2 3",
-        },
-    ];
+    );
     column()
         .child(settings_group(
             "Shortcuts",
@@ -258,7 +255,45 @@ pub(super) fn page(
                 )
                 .child(table),
         ))
-        .child(settings_group("Prompt", fixed_rows(&composer)))
+        .child(fixed)
+        .into_any()
+}
+
+/// The keys that stay: those of the prompt and of vim mode. A key of the
+/// prompt that a shortcut of `keys` took is not listed.
+fn fixed_tables(enter_sends: bool, vim: bool, keys: &Shortcuts) -> AnyElement {
+    let prompt = [
+        SettingRow {
+            label: "Send",
+            keys: if enter_sends { "Enter" } else { "Ctrl Enter" },
+        },
+        SettingRow {
+            label: "Steer a running turn",
+            keys: if enter_sends { "Ctrl Enter" } else { "" },
+        },
+        SettingRow {
+            label: "New line",
+            keys: if enter_sends { "Shift Enter" } else { "Enter" },
+        },
+        SettingRow {
+            label: "Next permission mode",
+            keys: "Shift Tab",
+        },
+        SettingRow {
+            label: "Stop the running turn",
+            keys: "Esc Esc",
+        },
+        SettingRow {
+            label: "Answer the approval in focus",
+            keys: "1 2 3 Y S A N",
+        },
+    ];
+    let kept: Vec<SettingRow> = prompt
+        .into_iter()
+        .filter(|row| !row.keys.is_empty() && !keys.has(row.keys))
+        .collect();
+    column()
+        .child(settings_group("Prompt", fixed_rows(&kept)))
         .child(settings_group(
             if vim {
                 "Vim mode (on)"
@@ -414,9 +449,13 @@ fn recording_row(
     name: &str,
     waiting: &Recording,
 ) -> Element<Panel> {
-    let checked = waiting
-        .key
-        .map(|key| (key, keys.with(|keys| keys.check(key, &waiting.rhs))));
+    let enter_sends = store.borrow().prefs().enter_sends;
+    let checked = waiting.key.map(|key| {
+        (
+            key,
+            keys.with(|keys| keys.check(key, &waiting.rhs, enter_sends)),
+        )
+    });
     let (note, tone) = match &checked {
         None => ("Esc cancels.".to_owned(), ColorValue::from(KAGE_MUTED)),
         Some((_, Ok(note))) => (note.clone(), ColorValue::from(KAGE_INK)),

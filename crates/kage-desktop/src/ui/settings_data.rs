@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+/// The settings of one config entry, such as a provider.
+pub type Entry = serde_json::Map<String, serde_json::Value>;
+
 /// The whole snapshot, parsed from the store's config document.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
@@ -61,12 +64,6 @@ impl Snapshot {
         self.key_state(id)
             .and_then(|key| key.name.clone())
             .unwrap_or_else(|| id.to_owned())
-    }
-
-    /// The ACP agent configured as `name`.
-    #[must_use]
-    pub fn acp_agent(&self, name: &str) -> Option<&AcpAgent> {
-        self.acp.agents.get(name)
     }
 
     /// The MCP server configured as `name`.
@@ -150,7 +147,7 @@ pub struct SnapshotMcp {
     pub servers: BTreeMap<String, McpServer>,
 }
 
-/// One `mcp.servers.<name>` entry.
+/// What the form of a `mcp.servers.<name>` entry shows.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct McpServer {
@@ -236,8 +233,6 @@ pub struct AcpAgent {
     pub args: Vec<String>,
     /// Extra environment variables.
     pub env: BTreeMap<String, String>,
-    /// What it may do as a model, kept as it is when the entry is saved.
-    pub permissions: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The capabilities `plugins.capabilities` may grant to any plugin, as
@@ -550,17 +545,37 @@ pub fn provider_path(id: &str, registered: bool) -> Vec<String> {
     }
 }
 
-/// The tool rule written back to config: its default and its globs.
+/// The entry at `path` of `config`, for a form to change.
+///
+/// A form writes the whole entry back. It starts from this one, so the
+/// settings it does not show stay as they are.
 #[must_use]
-pub fn rule_json(rule: &ToolRules) -> serde_json::Value {
-    let mut json = serde_json::json!({
-        "allow": rule.allow,
-        "deny": rule.deny,
-    });
-    if !rule.default.is_empty() {
-        json["default"] = serde_json::json!(rule.default);
-    }
-    json
+pub fn saved_entry(config: Option<&serde_json::Value>, path: &[&str]) -> Option<Entry> {
+    path.iter()
+        .try_fold(config?, |at, part| at.get(part))?
+        .as_object()
+        .cloned()
+}
+
+/// Sets `name` of `entry` to `value`, or removes it when there is none.
+pub fn put(entry: &mut Entry, name: &str, value: Option<serde_json::Value>) {
+    match value {
+        Some(value) => entry.insert(name.to_owned(), value),
+        None => entry.remove(name),
+    };
+}
+
+/// `value` for [`put`], or nothing when it is empty.
+#[must_use]
+pub fn unless_empty<T: serde::Serialize>(value: T) -> Option<serde_json::Value> {
+    let value = serde_json::json!(value);
+    let empty = match &value {
+        serde_json::Value::String(text) => text.is_empty(),
+        serde_json::Value::Array(items) => items.is_empty(),
+        serde_json::Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    };
+    (!empty).then_some(value)
 }
 
 /// The disabled list after plugin `name` is switched to `on`.

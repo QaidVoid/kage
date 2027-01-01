@@ -1,5 +1,5 @@
-//! The Model Providers page, driven through the mounted shell: what it
-//! lists, what the chooser offers, and an import from a directory.
+//! The settings pages that write config entries, driven through the
+//! mounted shell: providers, external agents and MCP servers.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -45,7 +45,15 @@ thread_local! {
             "tool_use": true,
             "models": [{"id": "m1", "name": "One", "max_output": 8000, "cost": {"input": 1.0, "output": 2.0}}]
         }}},
-        "acp": {"agents": {"codex": {"command": "sh", "args": ["-c", "read line; printf ok"]}}}
+        "acp": {"agents": {"codex": {"command": "sh", "args": ["-c", "read line; printf ok"]}}},
+        "mcp": {"servers": {"web": {
+            "command": "npx",
+            "args": ["web"],
+            "disabled": false,
+            "disabled_tools": ["post"],
+            "startup_timeout_secs": 60,
+            "a_later_setting": {"kept": true}
+        }}}
     }));
 }
 
@@ -140,7 +148,13 @@ fn answer(store: &mut Store) -> Vec<Value> {
 const TEST_FAILURE: &str =
     "no key: ZAI_CODING_API_KEY is not set and no key is saved for zai-coding-plan";
 
+/// Opens the settings on Model Providers.
 fn mount() -> (App, Rc<AppState>) {
+    mount_at(2)
+}
+
+/// Opens the settings on page `section`, counted from the top.
+fn mount_at(section: usize) -> (App, Rc<AppState>) {
     TextSystem::bundled_only().install();
     let mut store = Store::new("/w", false);
     store.set_connect(State::Connected);
@@ -166,7 +180,7 @@ fn mount() -> (App, Rc<AppState>) {
     );
     theme_for(true).install(&mut app);
     state.settings_open.set(true);
-    state.settings_section.set(2);
+    state.settings_section.set(section);
     state.open_settings();
     sync(&mut app, &state);
     (app, state)
@@ -175,7 +189,7 @@ fn mount() -> (App, Rc<AppState>) {
 /// Lets the engine answer, then settles the frames that follow.
 fn sync(app: &mut App, state: &AppState) -> Vec<Value> {
     let writes = answer(&mut state.store.borrow_mut());
-    state.refresh();
+    state.refresh_all();
     for _ in 0..4 {
         app.frame();
     }
@@ -504,4 +518,44 @@ fn a_registered_provider_is_not_offered_the_models_its_test_found() {
         "the test passed"
     );
     assert!(find(&app, "Use the 2 models it serves").is_none());
+}
+
+/// The value the one write to `path` in `writes` carries.
+fn written<'a>(writes: &'a [Value], path: &Value) -> &'a Value {
+    &writes
+        .iter()
+        .find(|write| write["path"] == *path)
+        .unwrap_or_else(|| panic!("{path} is written: {writes:?}"))["value"]
+}
+
+#[test]
+fn saving_an_mcp_server_keeps_what_its_form_does_not_show() {
+    let (mut app, state) = mount_at(3);
+    click(&mut app, &state, "web");
+    let writes = click(&mut app, &state, "Save");
+    assert_eq!(
+        written(&writes, &json!(["mcp", "servers", "web"])),
+        &json!({
+            "command": "npx",
+            "args": ["web"],
+            "disabled_tools": ["post"],
+            "startup_timeout_secs": 60,
+            "a_later_setting": {"kept": true}
+        })
+    );
+
+    click(&mut app, &state, "web");
+    click(&mut app, &state, "http");
+    type_over(&mut app, &state, "https://", "https://web/mcp");
+    let writes = click(&mut app, &state, "Save");
+    assert_eq!(
+        written(&writes, &json!(["mcp", "servers", "web"])),
+        &json!({
+            "url": "https://web/mcp",
+            "disabled_tools": ["post"],
+            "startup_timeout_secs": 60,
+            "a_later_setting": {"kept": true}
+        }),
+        "another transport takes only its own fields"
+    );
 }

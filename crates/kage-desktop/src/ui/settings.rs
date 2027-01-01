@@ -45,6 +45,7 @@ use super::brand;
 use super::bridge::{AppState, McpRow, OptionRow, PluginRow, ProviderRow, ToolRuleRow};
 #[cfg(not(target_arch = "wasm32"))]
 use super::images;
+use super::settings_data::{put, saved_entry, unless_empty};
 
 /// One provider logo slot: loading, fetched, or known missing.
 #[derive(Clone)]
@@ -2636,12 +2637,8 @@ impl ProviderPanel {
             return;
         }
         let path = super::settings_data::provider_path(&id, registered);
-        let saved = self
-            .store
-            .borrow()
-            .config()
-            .and_then(|config| path.iter().try_fold(config, |at, part| at.get(part)))
-            .and_then(|existing| existing.as_object().cloned());
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        let saved = saved_entry(self.store.borrow().config(), &path);
         let fresh = self.fresh.get();
         if fresh && !registered && saved.is_some() {
             self.error.set(Some(format!(
@@ -2667,25 +2664,7 @@ impl ProviderPanel {
         } else {
             saved.unwrap_or_default()
         };
-        fn put(
-            entry: &mut serde_json::Map<String, serde_json::Value>,
-            name: &str,
-            value: Option<serde_json::Value>,
-        ) {
-            match value {
-                Some(value) => {
-                    entry.insert(name.to_owned(), value);
-                }
-                None => {
-                    entry.remove(name);
-                }
-            }
-        }
-        put(
-            &mut entry,
-            "base_url",
-            (!url.is_empty()).then(|| serde_json::json!(url)),
-        );
+        put(&mut entry, "base_url", unless_empty(url));
         let env = self.key_env.get();
         put(
             &mut entry,
@@ -2696,12 +2675,7 @@ impl ProviderPanel {
                 _ => None,
             },
         );
-        let header_map = self.parsed_headers();
-        put(
-            &mut entry,
-            "headers",
-            (!header_map.is_empty()).then(|| serde_json::json!(header_map)),
-        );
+        put(&mut entry, "headers", unless_empty(self.parsed_headers()));
         if !registered {
             put(&mut entry, "kind", Some(serde_json::json!(self.kind.get())));
             let parsed = super::settings_data::model_entries(
@@ -2719,8 +2693,7 @@ impl ProviderPanel {
         } else {
             Some(serde_json::Value::Object(entry))
         };
-        let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        let request = self.store.borrow_mut().config_set(&path_refs, value);
+        let request = self.store.borrow_mut().config_set(&path, value);
         let pasted = self.key.get();
         if !pasted.trim().is_empty() {
             self.store.borrow_mut().save_key(&id, Some(pasted));
@@ -3592,8 +3565,9 @@ impl ProviderPanel {
                 .set(Some("Set the command that starts the agent.".to_owned()));
             return;
         }
-        let mut entry = serde_json::Map::new();
-        entry.insert("command".to_owned(), serde_json::json!(command));
+        let path = ["acp", "agents", &name];
+        let mut entry = saved_entry(self.store.borrow().config(), &path).unwrap_or_default();
+        put(&mut entry, "command", Some(serde_json::json!(command)));
         let args: Vec<String> = self
             .acp_args
             .get()
@@ -3602,9 +3576,7 @@ impl ProviderPanel {
             .filter(|arg| !arg.is_empty())
             .map(str::to_owned)
             .collect();
-        if !args.is_empty() {
-            entry.insert("args".to_owned(), serde_json::json!(args));
-        }
+        put(&mut entry, "args", unless_empty(args));
         let env: std::collections::BTreeMap<String, String> = self
             .acp_env
             .get()
@@ -3613,20 +3585,12 @@ impl ProviderPanel {
             .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
             .filter(|(key, _)| !key.is_empty())
             .collect();
-        if !env.is_empty() {
-            entry.insert("env".to_owned(), serde_json::json!(env));
-        }
-        let snapshot = self.snapshot();
-        if let Some(rules) = snapshot.acp_agent(&name).map(|agent| &agent.permissions)
-            && !rules.is_empty()
-        {
-            entry.insert("permissions".to_owned(), serde_json::json!(rules));
-        }
+        put(&mut entry, "env", unless_empty(env));
         self.acp_error.set(None);
-        let request = self.store.borrow_mut().config_set(
-            &["acp", "agents", &name],
-            Some(serde_json::Value::Object(entry)),
-        );
+        let request = self
+            .store
+            .borrow_mut()
+            .config_set(&path, Some(serde_json::Value::Object(entry)));
         self.acp_save.set(Some(request));
     }
 
@@ -4284,9 +4248,11 @@ impl McpPanel {
                 if name.trim().is_empty() {
                     return;
                 }
-                let mut entry = serde_json::Map::new();
-                if this.transport.get() == "http" {
-                    entry.insert("url".to_owned(), serde_json::json!(this.url.get()));
+                let path = ["mcp", "servers", &name];
+                let mut entry =
+                    saved_entry(this.store.borrow().config(), &path).unwrap_or_default();
+                let http = this.transport.get() == "http";
+                let (command, args, env, url, headers) = if http {
                     let headers: std::collections::BTreeMap<String, String> = this
                         .headers
                         .get()
@@ -4294,20 +4260,22 @@ impl McpPanel {
                         .filter_map(|line| line.split_once(':'))
                         .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
                         .collect();
-                    if !headers.is_empty() {
-                        entry.insert("headers".to_owned(), serde_json::json!(headers));
-                    }
+                    (
+                        None,
+                        None,
+                        None,
+                        Some(serde_json::json!(this.url.get())),
+                        unless_empty(headers),
+                    )
                 } else {
-                    entry.insert("command".to_owned(), serde_json::json!(this.command.get()));
-                    let args_text = this.args.get();
-                    let args: Vec<&str> = args_text
+                    let args: Vec<String> = this
+                        .args
+                        .get()
                         .lines()
                         .map(str::trim)
                         .filter(|arg| !arg.is_empty())
+                        .map(str::to_owned)
                         .collect();
-                    if !args.is_empty() {
-                        entry.insert("args".to_owned(), serde_json::json!(args));
-                    }
                     let env: std::collections::BTreeMap<String, String> = this
                         .env
                         .get()
@@ -4315,17 +4283,28 @@ impl McpPanel {
                         .filter_map(|line| line.split_once('='))
                         .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
                         .collect();
-                    if !env.is_empty() {
-                        entry.insert("env".to_owned(), serde_json::json!(env));
-                    }
-                }
-                if this.disabled.get() {
-                    entry.insert("disabled".to_owned(), serde_json::json!(true));
-                }
-                let request = this.store.borrow_mut().config_set(
-                    &["mcp", "servers", &name],
-                    Some(serde_json::Value::Object(entry)),
+                    (
+                        Some(serde_json::json!(this.command.get())),
+                        unless_empty(args),
+                        unless_empty(env),
+                        None,
+                        None,
+                    )
+                };
+                put(&mut entry, "command", command);
+                put(&mut entry, "args", args);
+                put(&mut entry, "env", env);
+                put(&mut entry, "url", url);
+                put(&mut entry, "headers", headers);
+                put(
+                    &mut entry,
+                    "disabled",
+                    this.disabled.get().then(|| serde_json::json!(true)),
                 );
+                let request = this
+                    .store
+                    .borrow_mut()
+                    .config_set(&path, Some(serde_json::Value::Object(entry)));
                 this.save.set(Some(request));
             }
         };
@@ -5341,15 +5320,14 @@ fn server_rule_row(store: &Rc<StoreCell>, server: &str, action: &str) -> AnyElem
 
 /// Writes `rule` back under permissions.tools.<tool>.
 fn write_rule(store: &Rc<StoreCell>, tool: &str, rule: &ToolRuleRow) {
-    let data = super::settings_data::ToolRules {
-        default: rule.default.clone(),
-        allow: rule.allow.clone(),
-        deny: rule.deny.clone(),
-    };
-    store.borrow_mut().config_set(
-        &["permissions", "tools", tool],
-        Some(super::settings_data::rule_json(&data)),
-    );
+    let path = ["permissions", "tools", tool];
+    let mut entry = saved_entry(store.borrow().config(), &path).unwrap_or_default();
+    put(&mut entry, "default", unless_empty(&rule.default));
+    put(&mut entry, "allow", Some(serde_json::json!(rule.allow)));
+    put(&mut entry, "deny", Some(serde_json::json!(rule.deny)));
+    store
+        .borrow_mut()
+        .config_set(&path, Some(serde_json::Value::Object(entry)));
 }
 
 /// The config option with `id`, when the store has one.

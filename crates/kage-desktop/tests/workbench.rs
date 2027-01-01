@@ -839,6 +839,23 @@ mod pointer {
         visible(&app, "explorer");
     }
 
+    /// The command of a call follows the call itself, which still waits.
+    #[test]
+    fn terminal_shows_a_command_that_waits_for_approval() {
+        let (mut app, state) = mount();
+        press(&mut app, "Terminal");
+        let mut call = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "shell", "title": "shell",
+            "kind": "execute", "status": "pending", "rawInput": {}
+        });
+        update(&mut app, &state, "parent", call.clone());
+        call["sessionUpdate"] = json!("tool_call_update");
+        call["title"] = json!("cargo publish");
+        call["rawInput"] = json!({"command": "cargo publish"});
+        update(&mut app, &state, "parent", call);
+        visible(&app, "cargo publish");
+    }
+
     #[test]
     fn terminal_includes_child_runs_and_the_latest_run_can_close() {
         let (mut app, state) = mount();

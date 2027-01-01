@@ -1540,7 +1540,7 @@ fn keep_listing_fresh(state: &WorkbenchHandles) {
 }
 
 /// A number that changes with the calls of `session` and its agents: when
-/// one comes, goes, moves on or gets output. Text an agent writes leaves it
+/// one comes, goes or moves on, or an open one changes at all. Text an agent writes leaves it
 /// as it is, so a pane of calls does not draw again for each word.
 fn calls_mark(store: &Store, session: &Session) -> u64 {
     let mut mark = DefaultHasher::new();
@@ -1548,7 +1548,10 @@ fn calls_mark(store: &Store, session: &Session) -> u64 {
     let children = children.filter_map(|id| store.state().session(id));
     for session in std::iter::once(session).chain(children) {
         session.id.hash(&mut mark);
-        for call in tools(&session.items) {
+        for (index, item) in session.items.iter().enumerate() {
+            let TranscriptItem::ToolCall(call) = item else {
+                continue;
+            };
             let id = &call.tool_call_id;
             (id, store.was_put_back(id)).hash(&mut mark);
             std::mem::discriminant(&call.status).hash(&mut mark);
@@ -1556,7 +1559,7 @@ fn calls_mark(store: &Store, session: &Session) -> u64 {
                 call.status,
                 ToolCallStatus::Pending | ToolCallStatus::InProgress
             ) {
-                call.text().hash(&mut mark);
+                session.items.revision(index).hash(&mut mark);
             }
         }
     }

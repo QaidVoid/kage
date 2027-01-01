@@ -4789,16 +4789,7 @@ fn permissions(
     let table_key = {
         let rules = rules.clone();
         let store = Rc::clone(store);
-        move || {
-            let mcp = store
-                .borrow()
-                .config()
-                .and_then(|config| config.get("permissions"))
-                .and_then(|permissions| permissions.get("mcp"))
-                .map(serde_json::Value::to_string)
-                .unwrap_or_default();
-            format!("{:?}|{mcp}", rules.get())
-        }
+        move || format!("{:?}|{:?}", rules.get(), rules_of(&store, "mcp"))
     };
     for set in RuleSet::ALL {
         content = content.child(rule_set_group(store, rules, set));
@@ -4870,18 +4861,31 @@ fn starting_mode_row(
     )
 }
 
-/// The rules of one kind that the config snapshot holds.
-fn rules_of(store: &Rc<StoreCell>, set: RuleSet) -> Vec<(String, String)> {
+/// A rule with its action.
+#[derive(Debug)]
+struct ActionRule {
+    name: String,
+    action: String,
+    /// Whether the project of the session sets the action.
+    of_project: bool,
+}
+
+/// The rules of `permissions.<table>` that the config snapshot holds.
+fn rules_of(store: &Rc<StoreCell>, table: &str) -> Vec<ActionRule> {
     let store = store.borrow();
-    let rules = store
-        .config()
-        .and_then(|config| config.get("permissions")?.get(set.key())?.as_object());
+    let Some(config) = store.config() else {
+        return Vec::new();
+    };
+    let rules = config
+        .get("permissions")
+        .and_then(|permissions| permissions.get(table)?.as_object());
     rules
         .into_iter()
         .flatten()
-        .map(|(rule, action)| {
-            let action = action.as_str().unwrap_or_default();
-            (rule.clone(), action.to_owned())
+        .map(|(name, action)| ActionRule {
+            name: name.clone(),
+            action: action.as_str().unwrap_or_default().to_owned(),
+            of_project: super::settings_data::is_project_rule(config, table, name),
         })
         .collect()
 }
@@ -4915,7 +4919,7 @@ fn rule_set_group(
         let (store, refreshed) = (Rc::clone(store), refreshed.clone());
         move || {
             refreshed.with(|_| ());
-            format!("{:?}", rules_of(&store, set))
+            format!("{:?}", rules_of(&store, set.key()))
         }
     };
     let (add_store, rows_store) = (Rc::clone(store), Rc::clone(store));
@@ -4925,9 +4929,9 @@ fn rule_set_group(
         example,
         move |rule| {
             set.check(rule, PermissionAction::Ask)?;
-            if rules_of(&add_store, set)
+            if rules_of(&add_store, set.key())
                 .iter()
-                .any(|(saved, _)| saved == rule)
+                .any(|saved| saved.name == rule)
             {
                 return Err(rule_exists(rule));
             }
@@ -4938,20 +4942,18 @@ fn rule_set_group(
             Ok(())
         },
         rebuild_on(key, move || {
-            let rules = rules_of(&rows_store, set);
+            let rules = rules_of(&rows_store, set.key());
             if rules.is_empty() {
                 return column().into_any();
             }
             let mut table = settings_box();
-            for (rule, action) in rules {
-                let table_name = set.key();
-                table = table.child(
-                    rule_frame()
-                        .wrap(true)
-                        .child(rule_name(rule.clone()))
-                        .child(action_chips(&rows_store, table_name, &rule, &action))
-                        .child(remove_rule_button(&rows_store, table_name, &rule)),
-                );
+            for rule in rules {
+                table = table.child(action_rule_row(
+                    &rows_store,
+                    set.key(),
+                    rule.name.clone(),
+                    &rule,
+                ));
             }
             table.into_any()
         }),
@@ -5058,25 +5060,44 @@ fn rule_frame() -> Element<Panel> {
         .border_color(KAGE_SUBTLE)
 }
 
-/// The chips that set `permissions.<table>.<rule>`, which is `action` now.
-fn action_chips(
+/// The row of `rule` of `permissions.<table>`, called `title`.
+fn action_rule_row(
     store: &Rc<StoreCell>,
     table: &'static str,
-    rule: &str,
-    action: &str,
+    title: String,
+    rule: &ActionRule,
 ) -> Element<Panel> {
+    let path = ["permissions", table, &rule.name];
+    rule_frame()
+        .wrap(true)
+        .child(rule_name(title, rule.of_project))
+        .child(action_chips(store, &path, &rule.action, rule.of_project))
+        .children((!rule.of_project).then(|| remove_rule_button(store, table, &rule.name)))
+}
+
+/// The chips that set the action at `path`, which is `action` now. Over an
+/// action `of_project` the user can only put a denial.
+fn action_chips(
+    store: &Rc<StoreCell>,
+    path: &[&str],
+    action: &str,
+    of_project: bool,
+) -> Element<Panel> {
+    let path: Rc<[String]> = path.iter().map(|&key| key.to_owned()).collect();
     let mut chips = row().gap(Size {
         width: 2.0,
         height: 0.0,
     });
     for choice in super::settings_data::RULE_ACTIONS {
-        let store = Rc::clone(store);
-        let rule = rule.to_owned();
+        if of_project && choice != action && choice != "deny" {
+            continue;
+        }
+        let (store, path) = (Rc::clone(store), Rc::clone(&path));
         chips = chips.child(action_chip(choice, action == choice, move || {
-            store.borrow_mut().config_set(
-                &["permissions", table, &rule],
-                Some(serde_json::json!(choice)),
-            );
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            store
+                .borrow_mut()
+                .config_set(&path, Some(serde_json::json!(choice)));
         }));
     }
     chips
@@ -5096,37 +5117,21 @@ fn remove_rule_button(store: &Rc<StoreCell>, table: &'static str, rule: &str) ->
 /// The rule table: one row per tool or server rule.
 fn rules_table(store: &Rc<StoreCell>, rules: &RwSignal<Vec<ToolRuleRow>>) -> AnyElement {
     let list = rules.read(|rules| rules.clone());
-    // MCP rules sit beside the tool rules in the same snapshot; the bridge's
-    // tool rows carry only tools, so the config is read here for the
-    // permissions.mcp entries.
-    let entries: Vec<(String, String)> = {
-        let config = store.borrow();
-        config
-            .config()
-            .and_then(|config| config.get("permissions"))
-            .and_then(|permissions| permissions.get("mcp"))
-            .and_then(serde_json::Value::as_object)
-            .map(|mcp| {
-                mcp.iter()
-                    .map(|(server, action)| {
-                        (
-                            server.clone(),
-                            action.as_str().unwrap_or_default().to_owned(),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    if list.is_empty() && entries.is_empty() {
+    let servers = rules_of(store, "mcp");
+    if list.is_empty() && servers.is_empty() {
         return column().into_any();
     }
     let mut table = settings_box();
     for rule in list {
         table = table.child(rule_row(store, &rule));
     }
-    for (server, action) in entries {
-        table = table.child(server_rule_row(store, &server, &action));
+    for rule in servers {
+        let title = if rule.name == "*" {
+            "Every MCP server".to_owned()
+        } else {
+            format!("MCP server {}", rule.name)
+        };
+        table = table.child(action_rule_row(store, "mcp", title, &rule));
     }
     table.into_any()
 }
@@ -5341,8 +5346,9 @@ fn trash_button(name: &str, on_press: impl Fn() + 'static) -> Element<Panel> {
     )
 }
 
-/// What a rule is for, in the column that takes the free width of its row.
-fn rule_name(name: impl Into<String>) -> Element<Panel> {
+/// What a rule is for, in the column that takes the free width of its row,
+/// and that it is `of_project`.
+fn rule_name(name: impl Into<String>, of_project: bool) -> Element<Panel> {
     column()
         .basis(px(160.0))
         .grow(1.0)
@@ -5352,24 +5358,17 @@ fn rule_name(name: impl Into<String>) -> Element<Panel> {
                 .text_color(KAGE_INK)
                 .max_lines(Some(1)),
         )
+        .children(of_project.then(|| {
+            label("Set by the project of this session")
+                .font_size(12.0)
+                .text_color(KAGE_MUTED)
+        }))
 }
 
 /// One tool rule row: its name, the default chips and a remove button, over
 /// its allow and deny patterns.
 fn rule_row(store: &Rc<StoreCell>, rule: &ToolRuleRow) -> AnyElement {
-    let mut defaults = row().gap(Size {
-        width: 2.0,
-        height: 0.0,
-    });
-    for action in super::settings_data::RULE_ACTIONS {
-        let (store, tool) = (Rc::clone(store), rule.tool.clone());
-        defaults = defaults.child(action_chip(action, rule.default == action, move || {
-            store.borrow_mut().config_set(
-                &["permissions", "tools", &tool, "default"],
-                Some(serde_json::json!(action)),
-            );
-        }));
-    }
+    let path = ["permissions", "tools", &rule.tool, "default"];
     let mut patterns = row().width(pct(100.0)).wrap(true).gap(Size {
         width: 24.0,
         height: 6.0,
@@ -5378,17 +5377,11 @@ fn rule_row(store: &Rc<StoreCell>, rule: &ToolRuleRow) -> AnyElement {
         patterns = patterns.child(rule_patterns(store, rule, false));
     }
     patterns = patterns.child(rule_patterns(store, rule, true));
-    let remove_store = Rc::clone(store);
-    let tool = rule.tool.clone();
     rule_frame()
         .wrap(true)
-        .child(rule_name(rule.tool.clone()))
-        .child(defaults)
-        .child(trash_button(&rule.tool, move || {
-            remove_store
-                .borrow_mut()
-                .config_set(&["permissions", "tools", &tool], None);
-        }))
+        .child(rule_name(rule.tool.clone(), rule.of_project))
+        .child(action_chips(store, &path, &rule.default, rule.of_project))
+        .children((!rule.of_project).then(|| remove_rule_button(store, "tools", &rule.tool)))
         .child(patterns)
         .into_any()
 }
@@ -5481,22 +5474,6 @@ fn rule_patterns(store: &Rc<StoreCell>, rule: &ToolRuleRow, deny: bool) -> Eleme
                     ))
             },
         ))
-}
-
-/// One MCP server's fallback rule row: its default chips and a remove
-/// button, in the table the tool rules use.
-fn server_rule_row(store: &Rc<StoreCell>, server: &str, action: &str) -> AnyElement {
-    let name = if server == "*" {
-        "Every MCP server".to_owned()
-    } else {
-        format!("MCP server {server}")
-    };
-    rule_frame()
-        .wrap(true)
-        .child(rule_name(name))
-        .child(action_chips(store, "mcp", server, action))
-        .child(remove_rule_button(store, "mcp", server))
-        .into_any()
 }
 
 /// The config option with `id`, when the store has one.

@@ -166,6 +166,8 @@ pub struct ToolRuleRow {
     pub allow: Vec<String>,
     /// The globs the rule denies.
     pub deny: Vec<String>,
+    /// Whether the project of the session sets the default action.
+    pub of_project: bool,
 }
 
 /// One row of the transcript view.
@@ -706,6 +708,9 @@ impl AppState {
                                 .to_owned(),
                             allow: string_list(rule.get("allow")),
                             deny: string_list(rule.get("deny")),
+                            of_project: super::settings_data::is_project_rule(
+                                config, "tools", tool,
+                            ),
                         })
                         .collect()
                 })

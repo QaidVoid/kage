@@ -12,6 +12,7 @@ use std::path::Path;
 use kage_acp::acp::ProjectServer;
 use kage_core::config::{Config, McpServer, files};
 use kage_core::keymap::Rhs;
+use kage_core::permissions::{PermissionAction, PermissionsConfig, RuleSet};
 use kage_jsonrpc::RpcError;
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -210,6 +211,42 @@ pub(super) fn project_servers(mut own: Config, merged: &Config) -> BTreeMap<Stri
         .collect()
 }
 
+/// The rules of `merged`, the permissions in effect in a project, whose
+/// action is not the one of the user's `own` rule, by table and name.
+/// Changing or removing the own rule would change nothing there, unless it
+/// denies.
+pub(super) fn project_rules(
+    own: &PermissionsConfig,
+    merged: &PermissionsConfig,
+) -> BTreeMap<String, Vec<String>> {
+    let mut found = BTreeMap::new();
+    let mut add = |table: &str, names: Vec<String>| {
+        if !names.is_empty() {
+            found.insert(table.to_owned(), names);
+        }
+    };
+    for set in RuleSet::ALL {
+        add(set.key(), changed_rules(own.rules(set), merged.rules(set)));
+    }
+    add("mcp", changed_rules(&own.mcp, &merged.mcp));
+    let defaults = |rules: &PermissionsConfig| -> BTreeMap<String, Option<PermissionAction>> {
+        let rules = rules.tools.iter();
+        rules.map(|(tool, it)| (tool.clone(), it.default)).collect()
+    };
+    add("tools", changed_rules(&defaults(own), &defaults(merged)));
+    found
+}
+
+fn changed_rules<T: PartialEq>(
+    own: &BTreeMap<String, T>,
+    merged: &BTreeMap<String, T>,
+) -> Vec<String> {
+    let changed = merged
+        .iter()
+        .filter(|(name, rule)| own.get(*name) != Some(*rule));
+    changed.map(|(name, _)| name.clone()).collect()
+}
+
 /// The names of the settings in which `before` and `after` differ.
 fn changed_fields(before: &McpServer, after: &McpServer) -> Vec<String> {
     let [before, after] = [before, after].map(|server| serde_json::json!(server));
@@ -304,6 +341,21 @@ mod tests {
         let own = servers["web"].own.as_ref().unwrap();
         assert!(own.args.is_empty());
         assert_eq!(own.env["TOKEN"], REDACTED);
+    }
+
+    #[test]
+    fn rules_whose_action_comes_from_the_project_are_named() {
+        let own = "permissions.commands = { \"cargo test\" = \"ask\", \"rm\" = \"deny\" }\n\
+                   permissions.tools.grep = { default = \"ask\" }\n";
+        let merged = "permissions.commands = { \"cargo test\" = \"allow\", \"rm\" = \"deny\" }\n\
+                      permissions.tools.grep = { default = \"ask\", deny = [\"*.key\"] }\n\
+                      permissions.mcp.docs = \"allow\"\n";
+        let parse = |text: &str| Config::parse(text).unwrap().permissions;
+        let found = project_rules(&parse(own), &parse(merged));
+        assert_eq!(
+            json!(found),
+            json!({"commands": ["cargo test"], "mcp": ["docs"]})
+        );
     }
 
     #[test]

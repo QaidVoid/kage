@@ -975,6 +975,30 @@ fn adding_a_rule_that_exists_keeps_it_and_says_so() {
     }
 }
 
+/// Over a rule of the project only a denial of the user counts, so nothing
+/// else is offered.
+#[test]
+fn a_rule_of_the_project_says_so_and_can_only_be_denied() {
+    let (mut app, state) = mount_at(4);
+    assert!(find(&app, "Remove the rule for echo").is_some());
+    CONFIG.with(|config| {
+        config.borrow_mut()["projectRules"] = json!({"commands": ["echo"], "tools": ["grep"]});
+        config.borrow_mut()["permissions"]["commands"]["echo"] = json!("allow");
+    });
+    state.store.borrow_mut().ask_config();
+    sync(&mut app, &state);
+    assert!(find(&app, "Set by the project of this session").is_some());
+    for rule in ["echo", "grep"] {
+        assert!(find(&app, &format!("Remove the rule for {rule}")).is_none());
+    }
+    let asks = app.semantics_nodes();
+    let asks = asks.iter().filter(|it| it.label.as_deref() == Some("Ask"));
+    assert_eq!(asks.count(), 1, "only the chip of grep, which asks now");
+    let writes = click(&mut app, &state, "Deny");
+    let path = json!(["permissions", "commands", "echo"]);
+    assert_eq!(writes, [json!({"path": path, "value": "deny"})]);
+}
+
 #[test]
 fn the_plugins_page_names_the_folder_of_the_host() {
     let (app, _) = mount_at(5);

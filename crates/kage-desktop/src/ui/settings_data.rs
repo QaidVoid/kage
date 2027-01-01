@@ -93,6 +93,16 @@ impl Snapshot {
     }
 }
 
+/// Whether `permissions.<table>.<rule>` of the config snapshot `config` is
+/// as the project of the session sets it, and not as the user does.
+#[must_use]
+pub fn is_project_rule(config: &serde_json::Value, table: &str, rule: &str) -> bool {
+    config
+        .get("projectRules")
+        .and_then(|tables| tables.get(table)?.as_array())
+        .is_some_and(|rules| rules.iter().any(|name| name == rule))
+}
+
 /// The providers section.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]

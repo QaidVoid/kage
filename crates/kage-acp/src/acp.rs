@@ -83,6 +83,10 @@ pub struct ConfigGetResult {
     pub project_servers: BTreeMap<String, ProjectServer>,
     /// Tool permission rules.
     pub permissions: PermissionsConfig,
+    /// The rules of each table of `permissions` that are as the project
+    /// sets them and not as the user does, by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_rules: BTreeMap<String, Vec<String>>,
     /// Plugin loader settings.
     pub plugins: PluginsConfig,
     /// User interface settings.

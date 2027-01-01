@@ -464,7 +464,8 @@ mod tests {
             content: Vec::new(),
             steered: false,
         };
-        session.items = vec![prompt, call("c1", ToolCallStatus::InProgress)];
+        session.items =
+            kage_client::Items::from(vec![prompt, call("c1", ToolCallStatus::InProgress)]);
         times.observe(&session, start, 100);
         if let TranscriptItem::ToolCall(call) = &mut session.items[1] {
             call.took_ms = gone;
@@ -488,7 +489,7 @@ mod tests {
     #[test]
     fn a_history_without_records_is_not_timed() {
         let mut session = Session::new("s1");
-        session.items = vec![
+        session.items = kage_client::Items::from(vec![
             TranscriptItem::Thinking {
                 text: "old".into(),
                 took_ms: None,
@@ -501,7 +502,7 @@ mod tests {
                 fields: Vec::new(),
                 turn: None,
             },
-        ];
+        ]);
         let mut times = SessionTimes::default();
         times.observe(&session, Instant::now(), 100);
         assert_eq!(times.thinking(0), None);
@@ -512,13 +513,13 @@ mod tests {
     #[test]
     fn the_end_of_the_last_run_outlives_the_transcript() {
         let mut session = Session::new("s1");
-        session.items = vec![TranscriptItem::TurnEnd {
+        session.items = kage_client::Items::from(vec![TranscriptItem::TurnEnd {
             reason: Some(TurnReason::NoToolCalls),
             at: Some(90),
             took_ms: Some(6_000),
             fields: Vec::new(),
             turn: None,
-        }];
+        }]);
         let mut timings = Timings::default();
         timings.observe(&session);
         timings.forget("s1");
@@ -534,7 +535,7 @@ mod tests {
         if let TranscriptItem::ToolCall(call) = &mut done {
             call.took_ms = Some(2_000);
         }
-        session.items = vec![
+        session.items = kage_client::Items::from(vec![
             TranscriptItem::Thinking {
                 text: "old".into(),
                 took_ms: Some(2_400),
@@ -547,7 +548,7 @@ mod tests {
                 fields: Vec::new(),
                 turn: None,
             },
-        ];
+        ]);
         let mut times = SessionTimes::default();
         times.observe(&session, Instant::now(), 100);
         assert_eq!(times.thinking(0), Some(Duration::from_millis(2_400)));
@@ -656,7 +657,7 @@ mod tests {
     fn remapping_preserves_thinking_and_run_end_spans_after_removed_indices() {
         let start = Instant::now();
         let mut session = Session::new("s1");
-        session.items = vec![
+        session.items = kage_client::Items::from(vec![
             call("removed", ToolCallStatus::Pending),
             TranscriptItem::Thinking {
                 text: "retained".into(),
@@ -670,7 +671,7 @@ mod tests {
                 fields: Vec::new(),
                 turn: None,
             },
-        ];
+        ]);
         let mut times = SessionTimes::default();
         times.observe(&session, start, 100);
         let end = times.run_end(3);
@@ -685,10 +686,10 @@ mod tests {
     #[test]
     fn a_forgotten_session_leaves_nothing_and_can_be_watched_again() {
         let mut session = Session::new("s1");
-        session.items = vec![TranscriptItem::Thinking {
+        session.items = kage_client::Items::from(vec![TranscriptItem::Thinking {
             text: "hm".into(),
             took_ms: Some(10),
-        }];
+        }]);
         let mut timings = super::Timings::default();
         timings.observe(&session);
         assert!(timings.session("s1").is_some());

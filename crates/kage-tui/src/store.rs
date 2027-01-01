@@ -955,7 +955,7 @@ mod tests {
                 let buffer = store.shared_buffer("s1");
                 assert_eq!(kinds(&lock(&buffer)), [block_kind]);
                 assert!(matches!(
-                    store.state().session("s1").unwrap().items.as_slice(),
+                    &store.state().session("s1").unwrap().items[..],
                     [kage_client::TranscriptItem::Notice { text, .. }] if text == "contextual detail"
                 ));
                 assert!(lock(&notifications).history.is_empty());

@@ -1341,7 +1341,7 @@ impl Client {
     pub fn drop_items(&mut self, session_id: &str) {
         self.attempts.remove(session_id);
         if let Some(session) = self.state.sessions.get_mut(session_id) {
-            session.items = Vec::new();
+            session.items = crate::Items::default();
         }
     }
 
@@ -1539,7 +1539,7 @@ impl Client {
         if !idle || (session.unloaded && session.items.is_empty()) {
             return false;
         }
-        session.items = Vec::new();
+        session.items = crate::Items::default();
         session.older = None;
         session.prepended = 0;
         session.unloaded = true;
@@ -2967,7 +2967,7 @@ impl Client {
                 apply_item(&mut older, update, true);
             }
             let count = older.items.len();
-            session.items.splice(0..0, older.items);
+            session.items.prepend(older.items);
             session.older = page.cursor;
             session.prepended += count;
             if let Some(attempt) = self.attempts.get_mut(&session_id) {
@@ -3062,11 +3062,7 @@ impl Client {
             gone.insert(ix);
         }
         if !gone.is_empty() {
-            let mut ix = 0;
-            session.items.retain(|_| {
-                ix += 1;
-                !gone.contains(&(ix - 1))
-            });
+            session.items.retain(|ix| !gone.contains(&ix));
             changes.push(Change::AttemptDiscarded {
                 id: session_id.into(),
                 removed: gone.into_iter().collect(),
@@ -3319,16 +3315,19 @@ fn apply_item(session: &mut Session, update: SessionUpdate, merge: bool) -> bool
                 content: vec![content],
                 steered: false,
             };
-            match (chunk.content.as_text(), session.items.last_mut()) {
-                (Some(text), _) => {
-                    let parts = user_text::split(text).into_iter();
-                    session.items.extend(parts.map(|part| match part {
-                        UserText::Typed(words) => prompt(ContentBlock::text(words)),
-                        UserText::Injected(part) => TranscriptItem::Injected(part),
-                    }));
-                }
-                (None, Some(TranscriptItem::User { content, .. })) => content.push(chunk.content),
-                (None, _) => session.items.push(prompt(chunk.content)),
+            if let Some(text) = chunk.content.as_text() {
+                let parts = user_text::split(text).into_iter();
+                session.items.extend(parts.map(|part| match part {
+                    UserText::Typed(words) => prompt(ContentBlock::text(words)),
+                    UserText::Injected(part) => TranscriptItem::Injected(part),
+                }));
+            } else if matches!(session.items.last(), Some(TranscriptItem::User { .. }))
+                && let Some(TranscriptItem::User { content, .. }) =
+                    session.items.last_mut_where(|_| true)
+            {
+                content.push(chunk.content);
+            } else {
+                session.items.push(prompt(chunk.content));
             }
             true
         }
@@ -3341,7 +3340,8 @@ fn apply_item(session: &mut Session, update: SessionUpdate, merge: bool) -> bool
             session.receive_text(&chunk.content);
             session.append_chunk(&chunk.content, false, merge);
             if let Some(ms) = chunk.meta.and_then(|meta| meta.kage.duration_ms)
-                && let Some(TranscriptItem::Thinking { took_ms, .. }) = session.items.last_mut()
+                && let Some(TranscriptItem::Thinking { took_ms, .. }) =
+                    session.items.last_mut_where(|_| true)
             {
                 *took_ms = Some(ms);
             }
@@ -3372,18 +3372,14 @@ fn apply_item(session: &mut Session, update: SessionUpdate, merge: bool) -> bool
             if let (Some(received), Some(input)) = (&mut session.incoming, &update.raw_input) {
                 received.grow_call(&call_id, input);
             }
-            session
-                .items
-                .iter_mut()
-                .rev()
-                .find_map(|item| match item {
-                    TranscriptItem::ToolCall(call) if call.tool_call_id == call_id => Some(call),
-                    _ => None,
-                })
-                .is_some_and(|call| {
-                    call.merge(&update);
-                    true
-                })
+            let call = session.items.last_mut_where(
+                |item| matches!(item, TranscriptItem::ToolCall(call) if call.tool_call_id == call_id),
+            );
+            let Some(TranscriptItem::ToolCall(call)) = call else {
+                return false;
+            };
+            call.merge(&update);
+            true
         }
         SessionUpdate::Plan(plan) => {
             session.set_plan(plan.entries);

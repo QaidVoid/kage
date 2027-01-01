@@ -135,7 +135,7 @@ pub fn rewind_plan<F>(
     child_items: F,
 ) -> (RewindCounts, Vec<ChangeEntry>)
 where
-    F: Fn(&str) -> Option<Vec<TranscriptItem>>,
+    F: Fn(&str) -> Option<kage_client::Items>,
 {
     let Some(gone) = items.get(prompt..) else {
         return (RewindCounts::default(), Vec::new());

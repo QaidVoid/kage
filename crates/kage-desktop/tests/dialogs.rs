@@ -215,7 +215,7 @@ fn rewind_plan_counts_only_real_subagents_and_folds_their_files() {
     );
     let child = vec![TranscriptItem::ToolCall(call("k1", ToolKind::Edit))];
     let (counts, files) = rewind_plan(&items, 0, &agents, |id| {
-        (id == "child-1").then(|| child.clone())
+        (id == "child-1").then(|| child.clone().into())
     });
     assert_eq!(
         counts.agents, 1,

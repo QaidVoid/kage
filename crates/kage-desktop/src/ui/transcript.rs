@@ -924,11 +924,9 @@ fn centered(child: impl IntoElement) -> Element<Panel> {
         )
 }
 
-/// Exact item comparison avoids serializing the entire transcript for a key.
-/// In the headless probe, formatting a 2 MiB media row on each text update
-/// added tens of milliseconds to reconciliation in a debug build. The
-/// versions move with the rows when an older page lands before them, so a
-/// row keeps its key and the list keeps its place.
+/// The version each row was last drawn in. They move with the rows when an
+/// older page lands before them, so a row keeps its key and the list keeps
+/// its place.
 #[derive(Default)]
 struct RowVersions {
     session: Option<String>,
@@ -974,7 +972,7 @@ impl RowVersions {
             _ => None,
         };
         if let Some(Some((shown, key))) = self.items.get(index)
-            && shown.matches(row, item, thinking)
+            && shown.matches(row, session.items.revision(index), thinking)
         {
             return *key;
         }
@@ -982,7 +980,7 @@ impl RowVersions {
         let shape = match (row, thinking) {
             (_, Some(status)) => RowShape::Thinking(status),
             (TranscriptRow::Markdown(source), _) => RowShape::Markdown(Rc::clone(source)),
-            (TranscriptRow::Plain, _) => RowShape::Item(Box::new(item.clone())),
+            (TranscriptRow::Plain, _) => RowShape::Item(session.items.revision(index)),
         };
         let entry = Some((shape, self.next));
         if let Some(slot) = self.items.get_mut(index) {
@@ -995,9 +993,10 @@ impl RowVersions {
     }
 }
 
-/// A plain row captures its item at mount; a Markdown row follows its source.
+/// A plain row captures its item at mount, in the revision held here. A
+/// Markdown row follows its source.
 enum RowShape {
-    Item(Box<TranscriptItem>),
+    Item(Option<u64>),
     Markdown(Rc<Reply>),
     Thinking(ThinkingStatus),
 }
@@ -1006,13 +1005,13 @@ impl RowShape {
     fn matches(
         &self,
         row: &TranscriptRow,
-        item: &TranscriptItem,
+        revision: Option<u64>,
         thinking: Option<ThinkingStatus>,
     ) -> bool {
         match (self, row) {
             (Self::Thinking(shown), _) => Some(*shown) == thinking,
             (Self::Markdown(shown), TranscriptRow::Markdown(next)) => Rc::ptr_eq(shown, next),
-            (Self::Item(shown), TranscriptRow::Plain) => shown.as_ref() == item,
+            (Self::Item(shown), TranscriptRow::Plain) => *shown == revision,
             _ => false,
         }
     }
@@ -2516,7 +2515,7 @@ mod tests {
     fn running(items: Vec<TranscriptItem>) -> Session {
         Session {
             running: true,
-            items,
+            items: items.into(),
             ..Session::default()
         }
     }

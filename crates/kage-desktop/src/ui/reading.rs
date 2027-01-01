@@ -195,7 +195,7 @@ mod tests {
             }
         });
         Session {
-            items: items.collect(),
+            items: items.collect::<Vec<_>>().into(),
             older,
             ..Session::default()
         }

@@ -24,6 +24,7 @@ mod client;
 pub mod display;
 pub mod explore;
 mod frame;
+mod items;
 pub mod paste;
 pub mod reply;
 mod state;
@@ -32,6 +33,7 @@ pub mod tool_label;
 pub use change::Change;
 pub use client::{Client, PermissionDecision, PromptOutcome, SteerError};
 pub use frame::{Frame, RequestId, RpcError};
+pub use items::Items;
 pub use kage_core::fsutil::unquote_and_trim;
 pub use state::{
     DialogAsk, Draft, MAX_IMAGE_BYTES, MAX_PROMPT_BYTES, PermissionAsk, PluginUi, QueuedPrompt,

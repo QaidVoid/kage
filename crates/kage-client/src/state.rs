@@ -229,7 +229,7 @@ pub struct Session {
     /// ISO 8601 time of the last activity, as the agent reported it.
     pub updated_at: Option<String>,
     /// The grouped transcript so far, oldest first.
-    pub items: Vec<TranscriptItem>,
+    pub items: crate::Items,
     /// Context fill and cost, as `usage_update` last reported it.
     pub usage: Usage,
     /// The active mode id, as `current_mode_update` or the mode config
@@ -332,34 +332,31 @@ impl Session {
     /// Sets or removes a field of a turn. Returns whether the transcript
     /// has that turn.
     pub(crate) fn set_turn_field(&mut self, update: TurnFieldUpdate) -> bool {
-        let fields = self.items.iter_mut().rev().find_map(|item| match item {
-            TranscriptItem::TurnEnd {
-                turn: Some(name),
-                fields,
-                ..
-            } if *name == update.turn => Some(fields),
-            _ => None,
-        });
+        let named = Some(update.turn);
+        let end = self.items.last_mut_where(
+            |item| matches!(item, TranscriptItem::TurnEnd { turn, .. } if *turn == named),
+        );
+        let Some(TranscriptItem::TurnEnd { fields, .. }) = end else {
+            return false;
+        };
         let field = TurnField {
             package: update.package,
             name: update.name,
             text: update.text,
         };
-        fields.map(|fields| field.put(fields)).is_some()
+        field.put(fields);
+        true
     }
 
     /// Ends the calls that are still open once nothing works on the session,
     /// because a call that was stopped in the middle gets no result.
     pub(crate) fn end_calls(&mut self) {
-        for item in &mut self.items {
-            if let TranscriptItem::ToolCall(call) = item
-                && matches!(
-                    call.status,
-                    ToolCallStatus::Pending | ToolCallStatus::InProgress
-                )
-            {
-                call.status = ToolCallStatus::Failed;
-            }
+        let open = |item: &TranscriptItem| {
+            matches!(item, TranscriptItem::ToolCall(call)
+                if matches!(call.status, ToolCallStatus::Pending | ToolCallStatus::InProgress))
+        };
+        while let Some(TranscriptItem::ToolCall(call)) = self.items.last_mut_where(open) {
+            call.status = ToolCallStatus::Failed;
         }
     }
 
@@ -374,29 +371,31 @@ impl Session {
             self.end_calls();
         }
         if run.turn.is_some() {
-            let since_prompt = self.items.iter_mut().rev();
-            let end = since_prompt
-                .take_while(|item| !matches!(item, TranscriptItem::User { .. }))
-                .find(|item| matches!(item, TranscriptItem::TurnEnd { .. }));
-            match end {
-                Some(TranscriptItem::TurnEnd {
-                    reason,
-                    at,
-                    took_ms,
-                    turn,
-                    ..
-                }) if *reason != Some(TurnReason::ToolCalls) => {
-                    *at = run.at;
-                    *took_ms = run.took_ms;
-                    *turn = run.turn;
-                }
-                _ => self.items.push(TranscriptItem::TurnEnd {
+            let last = self.items.iter().rposition(|item| {
+                matches!(
+                    item,
+                    TranscriptItem::User { .. } | TranscriptItem::TurnEnd { .. }
+                )
+            });
+            let closing = last.filter(|&last| {
+                matches!(&self.items[last], TranscriptItem::TurnEnd { reason, .. }
+                    if *reason != Some(TurnReason::ToolCalls))
+            });
+            if let Some(TranscriptItem::TurnEnd {
+                at, took_ms, turn, ..
+            }) = closing.and_then(|closing| self.items.get_mut(closing))
+            {
+                *at = run.at;
+                *took_ms = run.took_ms;
+                *turn = run.turn;
+            } else {
+                self.items.push(TranscriptItem::TurnEnd {
                     reason: None,
                     at: run.at,
                     took_ms: run.took_ms,
                     turn: run.turn,
                     fields: Vec::new(),
-                }),
+                });
             }
         }
         let output = self.usage.tokens.map(|tokens| tokens.output);
@@ -460,12 +459,11 @@ impl Session {
     /// it, so an update does not add a second plan.
     pub(crate) fn set_plan(&mut self, entries: Vec<Value>) {
         self.plan = Some(entries.clone());
-        match self.items.iter_mut().rev().find_map(|item| match item {
-            TranscriptItem::Plan { entries } => Some(entries),
-            _ => None,
-        }) {
-            Some(existing) => *existing = entries,
-            None => self.items.push(TranscriptItem::Plan { entries }),
+        let plan = TranscriptItem::Plan { entries };
+        let held = |item: &TranscriptItem| matches!(item, TranscriptItem::Plan { .. });
+        match self.items.last_mut_where(held) {
+            Some(existing) => *existing = plan,
+            None => self.items.push(plan),
         }
     }
 
@@ -549,7 +547,7 @@ impl Session {
             if let Some(
                 TranscriptItem::Assistant { text: held }
                 | TranscriptItem::Thinking { text: held, .. },
-            ) = self.items.last_mut()
+            ) = self.items.last_mut_where(|_| true)
             {
                 held.push_str(text);
             }
@@ -1305,8 +1303,8 @@ mod tests {
         session.append_chunk(&ContentBlock::text(" more"), false, true);
         session.append_chunk(&ContentBlock::text("again"), true, true);
         assert_eq!(
-            session.items,
-            vec![
+            session.items[..],
+            [
                 TranscriptItem::Assistant {
                     text: "Hello".into()
                 },
@@ -1334,8 +1332,8 @@ mod tests {
         session.append_chunk(&ContentBlock::text("done"), true, true);
         session.append_chunk(&image, false, true);
         assert_eq!(
-            session.items,
-            vec![
+            session.items[..],
+            [
                 TranscriptItem::Assistant {
                     text: "here".into()
                 },

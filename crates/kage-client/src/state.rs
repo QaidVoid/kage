@@ -6,7 +6,6 @@
 //! view rendering this state shows exactly what the agent said and
 //! nothing it did not.
 
-use kage_core::protocol::FileChange;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -19,7 +18,7 @@ use kage_acp_wire::{
     ToolKind, TurnFieldUpdate, TurnReason, UsageTokens,
 };
 use kage_core::display::Display;
-use kage_core::protocol::TurnField;
+use kage_core::protocol::{EXIT_PLAN_TOOL, FileChange, TurnField};
 use kage_core::user_text::Injected;
 
 use crate::display::decode;
@@ -265,9 +264,6 @@ pub struct Session {
     /// What the run in flight received from the model so far, which
     /// [`Self::received`] counts in tokens.
     pub incoming: Option<Received>,
-    /// The end of the last run, when it ended before any reply. It joins
-    /// the transcript with the first field a package sets on it.
-    pub unanswered: Option<TranscriptItem>,
     /// Whether the agent is summarizing older turns right now: a
     /// `_kage/compaction_started` opened and no `_kage/compaction`
     /// has closed it yet.
@@ -334,10 +330,6 @@ impl Session {
     /// Sets or removes a field of a turn. Returns whether the transcript
     /// has that turn.
     pub(crate) fn set_turn_field(&mut self, update: TurnFieldUpdate) -> bool {
-        let unanswered = self.unanswered.take_if(|end| {
-            matches!(end, TranscriptItem::TurnEnd { turn: Some(name), .. } if *name == update.turn)
-        });
-        self.items.extend(unanswered);
         let fields = self.items.iter_mut().rev().find_map(|item| match item {
             TranscriptItem::TurnEnd {
                 turn: Some(name),
@@ -370,12 +362,12 @@ impl Session {
     }
 
     /// Marks a `_kage/run` started or ended, which starts the count of
-    /// what it received anew. An end names the turn it closes.
+    /// what it received anew. An end names the turn it closes, and closes
+    /// the transcript of a run that was stopped before its reply ended.
     pub(crate) fn mark_run(&mut self, run: RunUpdate) {
         let started = run.phase == RunPhase::Start;
         self.in_run = started;
         self.run_gone_ms = run.took_ms.filter(|_| started);
-        self.unanswered = None;
         if !started {
             self.end_calls();
         }
@@ -386,21 +378,23 @@ impl Session {
                 .find(|item| matches!(item, TranscriptItem::TurnEnd { .. }));
             match end {
                 Some(TranscriptItem::TurnEnd {
-                    at, took_ms, turn, ..
-                }) => {
+                    reason,
+                    at,
+                    took_ms,
+                    turn,
+                    ..
+                }) if *reason != Some(TurnReason::ToolCalls) => {
                     *at = run.at;
                     *took_ms = run.took_ms;
                     *turn = run.turn;
                 }
-                _ => {
-                    self.unanswered = Some(TranscriptItem::TurnEnd {
-                        reason: None,
-                        at: run.at,
-                        took_ms: run.took_ms,
-                        turn: run.turn,
-                        fields: Vec::new(),
-                    });
-                }
+                _ => self.items.push(TranscriptItem::TurnEnd {
+                    reason: None,
+                    at: run.at,
+                    took_ms: run.took_ms,
+                    turn: run.turn,
+                    fields: Vec::new(),
+                }),
             }
         }
         let output = self.usage.tokens.map(|tokens| tokens.output);
@@ -716,9 +710,13 @@ pub const SUBJECT_KEYS: [&str; 5] = ["command", "path", "pattern", "url", "descr
 
 impl PermissionAsk {
     /// What the ask is about: the primary argument of the tool input,
-    /// else the tool title, else the call id.
+    /// else the tool title, else the call id. The review of a plan is
+    /// about the plan.
     #[must_use]
     pub fn subject(&self) -> String {
+        if self.tool_call.title.as_deref() == Some(EXIT_PLAN_TOOL) {
+            return "Plan".to_owned();
+        }
         let input = self.tool_call.raw_input.as_ref();
         SUBJECT_KEYS
             .iter()

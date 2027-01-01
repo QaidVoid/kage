@@ -405,6 +405,7 @@ impl Assembler {
             id: self.message_id,
             parent: self.parent,
             ts: chrono::Utc::now(),
+            took_ms: None,
         })
     }
 
@@ -456,6 +457,7 @@ impl Assembler {
                 id: self.message_id,
                 parent: self.parent,
                 ts: chrono::Utc::now(),
+                took_ms: None,
             },
             tool_calls: std::mem::take(&mut self.tool_calls),
             usage,

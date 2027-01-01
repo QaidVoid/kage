@@ -1884,6 +1884,35 @@ fn an_unloaded_session_collects_a_run_until_it_is_over() {
 }
 
 #[test]
+fn a_run_that_was_stopped_says_when_it_ended() {
+    let mut client = opened();
+    for value in [
+        json!({"sessionUpdate": "_kage/run", "phase": "start"}),
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "go"}}),
+        json!({"sessionUpdate": "_kage/turn", "phase": "end", "reason": "tool_calls"}),
+        json!({
+            "sessionUpdate": "_kage/run", "phase": "end", "stopReason": "cancelled",
+            "turn": "01J00000000000000000000000", "at": 1_700_000_000, "tookMs": 2_500,
+        }),
+    ] {
+        client.handle(update("s1", &value));
+    }
+    let items = &client.state().session("s1").unwrap().items;
+    assert!(
+        matches!(
+            items.last(),
+            Some(TranscriptItem::TurnEnd {
+                reason: None,
+                at: Some(1_700_000_000),
+                took_ms: Some(2_500),
+                ..
+            })
+        ),
+        "{items:?}"
+    );
+}
+
+#[test]
 fn a_call_no_run_works_on_any_more_is_over() {
     let status = |client: &Client, id: &str| {
         let items = &client.state().session(id).unwrap().items;
@@ -1972,7 +2001,6 @@ fn a_field_shows_a_turn_that_ended_before_any_reply() {
     ] {
         client.handle(update("s", &sent));
     }
-    assert_eq!(client.state().sessions["s"].items.len(), 1);
     let field = json!({
         "sessionUpdate": "_kage/turn_field", "turn": "t1",
         "package": "demo", "name": "speed", "text": "0 t/s",
@@ -2015,5 +2043,8 @@ fn what_kage_told_the_model_is_not_shown_as_a_prompt() {
             other => panic!("unexpected {other:?}"),
         })
         .collect();
-    assert_eq!(shown, ["Plan mode on", "and then this", "all done", "a.rs"]);
+    assert_eq!(
+        shown,
+        ["Plan mode is on.", "and then this", "all done", "a.rs"]
+    );
 }

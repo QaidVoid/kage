@@ -106,9 +106,7 @@ mod tests {
 
     use super::super::Buffer;
     use super::*;
-    use crate::events::{
-        ToolDurations, finish_shell, populate_from_history, push_user_text, show_running_shell,
-    };
+    use crate::events::{finish_shell, populate_from_history, push_user_text, show_running_shell};
 
     const REPORT: &str = "<agent name=\"explore\" session=\"01K62W8Q3T9V5M2C7X4B1N0R6S\" \
                           state=\"completed\">\nFound it.\n</agent>";
@@ -187,7 +185,7 @@ mod tests {
     #[test]
     fn every_replayed_block_shows_the_text_it_copies() {
         let mut buffer = Buffer::new();
-        populate_from_history(&mut buffer, &recorded(), &ToolDurations::default());
+        populate_from_history(&mut buffer, &recorded());
         let shown: Vec<Display> = buffer
             .blocks()
             .iter()

@@ -212,8 +212,7 @@ impl AgentTree {
     /// from a `swarm` call whose aggregate wraps one child per
     /// `<swarm>` element. Usage, tool counts and run time come from
     /// the wrapper's recorded stats; without a recorded time, an
-    /// `agent` call falls back to the gap between the call and its
-    /// result. An agent run again under a later call takes that call's
+    /// `agent` call falls back to the time its tool worked. An agent run again under a later call takes that call's
     /// result, which holds its totals so far. Sessions known live are
     /// skipped.
     pub fn restore<'a>(
@@ -221,8 +220,8 @@ impl AgentTree {
         parent: SessionId,
         messages: impl IntoIterator<Item = &'a Message>,
     ) {
-        // Recorded calls: the task text, the call time and whether the
-        // call was a `swarm` batch.
+        // Recorded calls: the task text and whether the call was a `swarm`
+        // batch.
         let mut calls = HashMap::new();
         for message in messages {
             for block in &message.content {
@@ -231,17 +230,13 @@ impl AgentTree {
                         let description = input.get("description").and_then(|d| d.as_str());
                         calls.insert(
                             id.clone(),
-                            (
-                                description.unwrap_or("").to_owned(),
-                                message.ts,
-                                name == "swarm",
-                            ),
+                            (description.unwrap_or("").to_owned(), name == "swarm"),
                         );
                     }
                     Content::ToolResultBlock {
                         call_id, output, ..
                     } => {
-                        let Some((description, called, swarm)) = calls.remove(call_id) else {
+                        let Some((description, swarm)) = calls.remove(call_id) else {
                             continue;
                         };
                         let wrapped = wrapped_agents(output);
@@ -253,15 +248,8 @@ impl AgentTree {
                             .collect();
                         for (index, (agent, item)) in wrapped.into_iter().enumerate() {
                             let index = u32::try_from(index).unwrap_or(u32::MAX);
-                            // A recorded run time is the truth; the gap
-                            // between call and result is the fallback
-                            // for older transcripts, and a batch child
-                            // of one has no own time at all.
-                            let took = match agent.run_ms {
-                                Some(ms) => Some(Duration::from_millis(ms)),
-                                None if !swarm => (message.ts - called).to_std().ok(),
-                                None => None,
-                            };
+                            let of_call = message.took_ms.filter(|_| !swarm);
+                            let took = agent.run_ms.or(of_call).map(Duration::from_millis);
                             self.restore_node(AgentNode {
                                 session: agent.session,
                                 parent,
@@ -826,7 +814,7 @@ mod tests {
             ],
             None,
         );
-        answered.ts = asked.ts + chrono::Duration::milliseconds(8_800);
+        answered.took_ms = Some(8_800);
 
         let mut tree = AgentTree::default();
         tree.restore(parent, [&asked, &answered]);

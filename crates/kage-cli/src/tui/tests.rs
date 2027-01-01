@@ -69,7 +69,6 @@ fn render_session_markdown_covers_roles_and_blocks() {
         history: history.into_iter().map(std::sync::Arc::new).collect(),
         compacted_agents: Vec::new(),
         model: "anthropic:claude".into(),
-        tool_durations: std::collections::HashMap::new(),
         usage_total: kage_session::ReplayUsage::default(),
         accounting: kage_session::ReplayAccounting::default(),
         times: kage_session::ReplayTimes::default(),

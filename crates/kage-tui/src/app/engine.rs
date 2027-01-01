@@ -426,22 +426,10 @@ impl App {
                 self.advance_approvals();
             }
             if let Some(buffer) = self.agent_buffers.get(&session).map(Arc::clone) {
-                let messages: Vec<_> = timeline
-                    .iter()
-                    .filter_map(|item| match item {
-                        kage_core::protocol::TimelineItem::Message(message) => {
-                            Some(Arc::clone(message))
-                        }
-                        kage_core::protocol::TimelineItem::Compaction(_)
-                        | kage_core::protocol::TimelineItem::TurnField { .. }
-                        | kage_core::protocol::TimelineItem::RunStopped(_) => None,
-                    })
-                    .collect();
-                let durations = crate::events::tool_durations(&messages);
                 {
                     let mut buf = lock(&buffer);
                     buf.clear();
-                    crate::events::populate_from_history(&mut buf, timeline, &durations);
+                    crate::events::populate_from_history(&mut buf, timeline);
                     buf.trim_scrollback();
                 }
                 self.annotate_edits(&buffer);
@@ -701,12 +689,11 @@ impl App {
             let buffer = crate::events::shared_buffer();
             {
                 let mut buf = lock(&buffer);
-                let durations = crate::events::tool_durations(&messages);
                 let timeline: Vec<kage_core::protocol::TimelineItem> = messages
                     .iter()
                     .map(|message| kage_core::protocol::TimelineItem::Message(Arc::clone(message)))
                     .collect();
-                crate::events::populate_from_history(&mut buf, &timeline, &durations);
+                crate::events::populate_from_history(&mut buf, &timeline);
                 if let Some(error) = self
                     .agents
                     .get(session)
@@ -1077,11 +1064,10 @@ impl App {
             compacted_agents,
             &messages,
         );
-        let durations = crate::events::tool_durations(&messages);
         {
             let mut buf = lock(&self.root_buffer);
             buf.clear();
-            crate::events::populate_from_history(&mut buf, timeline, &durations);
+            crate::events::populate_from_history(&mut buf, timeline);
         }
         self.annotate_edits(&self.root_buffer);
         self.on_session_changed();

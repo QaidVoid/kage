@@ -260,6 +260,7 @@ impl Skim {
                 id: message.id,
                 parent: message.parent,
                 ts: message.ts,
+                took_ms: message.took_ms,
             }),
             usage: entry.usage,
         }))
@@ -337,6 +338,7 @@ struct SkimmedMessage<'a> {
     id: MessageId,
     parent: Option<MessageId>,
     ts: DateTime<Utc>,
+    took_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -493,7 +495,6 @@ mod tests {
         assert_eq!(agent_messages(&path).unwrap(), agents);
         assert_eq!(outline.replay.accounting, whole.accounting);
         assert_eq!(outline.replay.usage_total, whole.usage_total);
-        assert_eq!(outline.replay.tool_durations, whole.tool_durations);
         assert_eq!(outline.replay.times, whole.times);
     }
 

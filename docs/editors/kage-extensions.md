@@ -125,7 +125,9 @@ reuse tool-call IDs, so forget the discarded calls' tracking too.
 
 A loaded session's history also carries the durations the engine
 recorded: `_meta.kage.durationMs` on each `agent_thought_chunk` and on
-the `tool_call_update` that ends each tool call. A call that runs while a
+the `tool_call_update` that ends each tool call, without the wait for an
+approval. The input of a call the user changed before it ran follows as a
+`tool_call_update` with the new `rawInput`. A call that runs while a
 client attaches gets an `in_progress` update that says how long it has
 run so far.
 

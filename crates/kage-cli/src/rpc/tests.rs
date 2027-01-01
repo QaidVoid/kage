@@ -3265,15 +3265,21 @@ fn a_loaded_session_replays_the_recorded_times() {
                     call("call_1"),
                 ],
             ),
-            at(
-                5,
-                Role::ToolResult,
-                vec![Content::ToolResultBlock {
-                    call_id: ToolCallId::new("call_1"),
-                    output: "a.txt".into(),
-                    is_error: false,
-                }],
-            ),
+            {
+                let mut ended = at(
+                    5,
+                    Role::ToolResult,
+                    vec![Content::ToolResultBlock {
+                        call_id: ToolCallId::new("call_1"),
+                        output: "a.txt".into(),
+                        is_error: false,
+                    }],
+                );
+                if let SessionEntry::Message(entry) = &mut ended {
+                    Arc::make_mut(&mut entry.message).took_ms = Some(40);
+                }
+                ended
+            },
             at(6, Role::Assistant, vec![text("Found a.txt.")]),
             at(10, Role::User, vec![text("again")]),
             at(11, Role::Assistant, vec![call("call_2")]),
@@ -3297,7 +3303,10 @@ fn a_loaded_session_replays_the_recorded_times() {
     );
     let ended = of("tool_call_update");
     assert_eq!(ended[0]["toolCallId"], "call_1");
-    assert_eq!(ended[0]["_meta"]["kage"]["durationMs"], 2_000);
+    assert_eq!(
+        ended[0]["_meta"]["kage"]["durationMs"], 40,
+        "the tool's own time, without the wait for an approval"
+    );
     let ends = of("_kage/turn");
     assert_eq!(ends.len(), 1, "the run in flight has no end: {ends:?}");
     assert_eq!(ends[0]["phase"], "end");
@@ -3311,6 +3320,52 @@ fn a_loaded_session_replays_the_recorded_times() {
     let end_at = kinds.iter().position(|k| *k == "_kage/turn").unwrap();
     assert_eq!(kinds[end_at - 1], "agent_message_chunk");
     assert_eq!(kinds[end_at + 1], "user_message_chunk");
+}
+
+#[test]
+fn a_loaded_session_shows_a_call_as_the_user_changed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let input = |command: &str| serde_json::json!({ "command": command });
+    let (asked, ran) = (input("curl example.com"), input("echo edited"));
+    let call = ToolCallId::new("call_1");
+    let session = record(
+        dir.path(),
+        &cwd,
+        "mock/recorded",
+        1,
+        &[
+            message(Role::User, vec![text("go")], None),
+            message(
+                Role::Assistant,
+                vec![Content::ToolCall {
+                    id: call.clone(),
+                    name: "shell".into(),
+                    input: asked.clone(),
+                }],
+                None,
+            ),
+            message(
+                Role::ToolResult,
+                vec![Content::ToolResultBlock {
+                    call_id: call,
+                    output: format!("{}edited", kage_core::event::edited_note(&asked, &ran)),
+                    is_error: false,
+                }],
+                None,
+            ),
+        ],
+    );
+    let h = serve(vec![text_turn("ok")], dir.path(), dir.path());
+    let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+    h.client.request("session/load", params).unwrap();
+    let updates = updates_until(&h.inbox, &session, "usage_update");
+    let inputs: Vec<_> = updates
+        .iter()
+        .map(|p| &p["update"]["rawInput"])
+        .filter(|input| !input.is_null())
+        .collect();
+    assert_eq!(inputs, [&asked, &ran]);
 }
 
 #[test]

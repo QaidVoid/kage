@@ -315,6 +315,7 @@ fn run_compaction<F: FnMut(LoopEvent)>(
         id: MessageId::new(),
         parent: None,
         ts: chrono::Utc::now(),
+        took_ms: None,
     };
     let before = cx.budget.current_context;
     let estimate = if before == 0 {

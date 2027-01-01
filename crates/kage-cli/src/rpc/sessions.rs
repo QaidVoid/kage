@@ -928,7 +928,6 @@ pub(super) fn replay_with<'a>(
     project: impl Fn(&mut HashMap<String, SeenCall>, &LoopEvent) -> Option<SessionUpdate>,
 ) -> Vec<SessionUpdate> {
     let mut seen = HashMap::new();
-    let mut called = HashMap::new();
     let mut run: Option<(&Message, Option<&Message>)> = opener.map(|start| (start, None));
     let mut updates = Vec::new();
     for item in timeline {
@@ -987,6 +986,15 @@ pub(super) fn replay_with<'a>(
             *last = Some(message);
         }
         for block in &message.content {
+            if let Content::ToolResultBlock {
+                call_id, output, ..
+            } = block
+                && let Some((_, input, _)) = kage_core::event::split_edited(output)
+            {
+                let id = call_id.clone();
+                let edited = LoopEvent::ToolCallEdited { id, input };
+                updates.extend(project(&mut seen, &edited));
+            }
             let update = match (message.role, block) {
                 (_, Content::Text { text } | Content::Thinking { text, .. }) if text.is_empty() => {
                     None
@@ -1004,11 +1012,11 @@ pub(super) fn replay_with<'a>(
                     replay_event(message.id, block)
                         .map(|event| with_tool_media(event, message, call_id))
                         .and_then(|e| project(&mut seen, &e))
-                        .map(|update| timed(update, recorded_ms(message, block, &mut called)))
+                        .map(|update| timed(update, recorded_ms(message, block)))
                 }
                 (_, block) => replay_event(message.id, block)
                     .and_then(|e| project(&mut seen, &e))
-                    .map(|update| timed(update, recorded_ms(message, block, &mut called))),
+                    .map(|update| timed(update, recorded_ms(message, block))),
             };
             updates.extend(update);
         }
@@ -1449,25 +1457,11 @@ pub(super) fn turn_field_update(turn: MessageId, field: &TurnField) -> SessionUp
 }
 
 /// How long `block` of `message` took, as recorded: a thought's own
-/// duration, or for a tool result the time since its call's message.
-/// `called` holds when each call was made.
-fn recorded_ms(
-    message: &Message,
-    block: &Content,
-    called: &mut HashMap<String, chrono::DateTime<chrono::Utc>>,
-) -> Option<u64> {
+/// duration, or the time the tool of a result worked.
+fn recorded_ms(message: &Message, block: &Content) -> Option<u64> {
     match block {
         Content::Thinking { duration_ms, .. } => *duration_ms,
-        Content::ToolCall { id, .. } => {
-            called.insert(id.to_string(), message.ts);
-            None
-        }
-        Content::ToolResultBlock { call_id, .. } => {
-            let took = (message.ts - called.remove(&call_id.to_string())?)
-                .to_std()
-                .ok()?;
-            Some(super::millis(took))
-        }
+        Content::ToolResultBlock { .. } => message.took_ms,
         _ => None,
     }
 }

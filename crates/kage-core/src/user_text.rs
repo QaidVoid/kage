@@ -89,10 +89,10 @@ pub fn is_typed(text: &str) -> bool {
 /// when `text` is no such note.
 fn note_label(text: &str) -> Option<String> {
     const TAGS: [(&str, &str); 5] = [
-        ("[plan mode on]", "Plan mode on"),
-        ("[plan mode off]", "Plan mode off"),
-        ("[swarm mode on]", "Swarm mode on"),
-        ("[swarm mode off]", "Swarm mode off"),
+        ("[plan mode on]", "Plan mode is on."),
+        ("[plan mode off]", "Plan mode is off."),
+        ("[swarm mode on]", "Swarm mode is on."),
+        ("[swarm mode off]", "Swarm mode is off."),
         ("[swarm resume]", "Resumed swarm members reported back"),
     ];
     let text = text.trim_start();
@@ -125,7 +125,7 @@ mod tests {
     fn what_kage_wrote_is_told_from_what_the_user_typed() {
         assert_eq!(
             label("[swarm mode on] Split the work early.").as_deref(),
-            Some("Swarm mode on")
+            Some("Swarm mode is on.")
         );
         assert_eq!(
             label("[goal] The goal is not met yet: tests pass. Keep working.").as_deref(),

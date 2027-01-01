@@ -336,6 +336,11 @@ pub struct Message {
     pub parent: Option<MessageId>,
     /// UTC timestamp at message creation.
     pub ts: DateTime<Utc>,
+    /// How long the tool worked that this message has the result of, in
+    /// milliseconds, without the wait for an approval. `None` for a call
+    /// that did not run and for every other message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_ms: Option<u64>,
 }
 
 /// A user message on its way into a conversation. It has the id of the
@@ -378,6 +383,7 @@ impl Message {
             id: MessageId::new(),
             parent,
             ts: Utc::now(),
+            took_ms: None,
         }
     }
 }
@@ -547,6 +553,7 @@ mod tests {
             id: MessageId::new(),
             parent: Some(MessageId::new()),
             ts: Utc::now(),
+            took_ms: None,
         };
 
         let encoded = serde_json::to_string(&original).expect("serialize");

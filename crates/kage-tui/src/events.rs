@@ -6,13 +6,12 @@
 //! frame, so painting is decoupled from event arrival.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use kage_core::protocol::{CompactionCounts, TimelineItem};
 use kage_core::resource_block::{self, ResourceRef};
 use kage_core::user_text::{self, Injected, UserText};
-use kage_core::{Content, LoopError, LoopEvent, MediaSource, Message, MessageId, Role, StopReason};
+use kage_core::{Content, LoopError, LoopEvent, MediaSource, Message, Role, StopReason};
 
 use crate::buffer::{Block, Buffer};
 use crate::view::tool_view::ToolPhase;
@@ -238,40 +237,6 @@ fn push_user_image_rows(buf: &mut Buffer, message: &Message) {
     }
 }
 
-/// How long tool calls took in milliseconds, keyed by the message that
-/// carries each result and the call id. Providers may reuse call ids
-/// across turns, so the id alone does not name one call.
-pub type ToolDurations = HashMap<(MessageId, String), u64>;
-
-/// How long each tool call took, recovered from the timestamps of the
-/// assistant message that made the call and the message carrying its
-/// result.
-#[must_use]
-pub fn tool_durations(messages: &[Arc<Message>]) -> ToolDurations {
-    let mut started = HashMap::new();
-    let mut durations = HashMap::new();
-    for message in messages {
-        for block in &message.content {
-            match block {
-                Content::ToolCall { id, .. } => {
-                    started.insert(id.to_string(), message.ts);
-                }
-                Content::ToolResultBlock { call_id, .. } => {
-                    if let Some(start) = started.remove(&call_id.to_string()) {
-                        let ms = (message.ts - start).num_milliseconds();
-                        durations.insert(
-                            (message.id, call_id.to_string()),
-                            u64::try_from(ms).unwrap_or(0),
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    durations
-}
-
 /// The text of a `kage:compaction` block: a header line naming the
 /// message `counts` and, when known, the tokens the summary saved,
 /// over the `summary`.
@@ -402,15 +367,9 @@ pub(crate) fn is_shell_status(line: &str) -> bool {
 /// Each message translates in order: user prompts become user
 /// bubbles, assistant text/thinking blocks become their respective
 /// streamed-and-finished blocks, tool calls and tool results become
-/// the merged tool composites the renderer pairs at draw time. Pass
-/// `tool_durations` to recover real durations from session entry
-/// timestamps; a call missing from the map shows none. Calls left
-/// without a result read as interrupted.
-pub fn populate_from_history(
-    buf: &mut Buffer,
-    timeline: &[TimelineItem],
-    tool_durations: &ToolDurations,
-) {
+/// the merged tool composites the renderer pairs at draw time. Calls
+/// left without a result read as interrupted.
+pub fn populate_from_history(buf: &mut Buffer, timeline: &[TimelineItem]) {
     for item in &timeline[tail_start(timeline)..] {
         match item {
             TimelineItem::Compaction(record) => {
@@ -428,7 +387,7 @@ pub fn populate_from_history(
                 );
                 buf.push_custom("kage:compaction", text, true);
             }
-            TimelineItem::Message(msg) => push_replayed_message(buf, msg, tool_durations),
+            TimelineItem::Message(msg) => push_replayed_message(buf, msg),
             TimelineItem::TurnField { .. } => {}
             TimelineItem::RunStopped(stopped) => push_error(buf, &stopped.error),
         }
@@ -461,8 +420,8 @@ fn tail_start(timeline: &[TimelineItem]) -> usize {
 
 /// Translate one replayed message into its blocks. The live event path
 /// and this share the shapes; the difference is timing, which replay
-/// recovers from `tool_durations` instead of live phase changes.
-fn push_replayed_message(buf: &mut Buffer, msg: &Arc<Message>, tool_durations: &ToolDurations) {
+/// comes with each message instead of live phase changes.
+fn push_replayed_message(buf: &mut Buffer, msg: &Arc<Message>) {
     match msg.role {
         Role::User => {
             if let Some(text) = message_text(msg) {
@@ -503,16 +462,11 @@ fn push_replayed_message(buf: &mut Buffer, msg: &Arc<Message>, tool_durations: &
                     is_error,
                 } = block
                 {
-                    // Replay: real timing is recovered from the
-                    // session's per-entry `ts` deltas via
-                    // `tool_durations`. A miss yields `None`,
-                    // shown without a duration.
-                    let duration = tool_durations.get(&(msg.id, call_id.to_string())).copied();
                     buf.push_tool_result_with_duration(
                         call_id.to_string(),
                         output.clone(),
                         *is_error,
-                        duration,
+                        msg.took_ms,
                     );
                 }
                 if let Content::Image { source, mime } | Content::Audio { source, mime } = block {
@@ -663,7 +617,7 @@ mod tests {
             }],
             None,
         ));
-        push_replayed_message(&mut replayed, &message, &ToolDurations::default());
+        push_replayed_message(&mut replayed, &message);
         assert_eq!(rows(&live), rows(&replayed));
         assert!(
             rows(&live)[0].contains("image/png from the model"),
@@ -719,7 +673,7 @@ mod tests {
             ],
             None,
         ));
-        push_replayed_message(&mut buf, &message, &ToolDurations::default());
+        push_replayed_message(&mut buf, &message);
         let rows: Vec<_> = buf
             .blocks()
             .iter()
@@ -764,7 +718,7 @@ mod tests {
             ],
             None,
         ));
-        push_replayed_message(&mut buf, &message, &ToolDurations::default());
+        push_replayed_message(&mut buf, &message);
         let last = buf.blocks().last().cloned().unwrap();
         assert!(
             matches!(last.as_ref(), Block::Custom { kind, text, .. }
@@ -796,7 +750,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                ("kage:mode".to_owned(), "Swarm mode on".to_owned()),
+                ("kage:mode".to_owned(), "Swarm mode is on.".to_owned()),
                 (
                     "kage:mode".to_owned(),
                     "Goal check: The goal is not met yet: tests pass.".to_owned()
@@ -1584,7 +1538,7 @@ mod tests {
             ],
             None,
         ))];
-        populate_from_history(&mut buf, &timeline_of(&history), &HashMap::new());
+        populate_from_history(&mut buf, &timeline_of(&history));
         assert!(matches!(
             buf.blocks()[0].as_ref(),
             Block::Thinking {
@@ -1788,11 +1742,7 @@ mod tests {
                 None,
             )),
         ];
-        populate_from_history(
-            &mut buf,
-            &timeline_of(&history),
-            &std::collections::HashMap::new(),
-        );
+        populate_from_history(&mut buf, &timeline_of(&history));
         let blocks = buf.blocks();
         assert!(matches!(blocks[0].as_ref(), Block::User { .. }));
         assert!(matches!(blocks[1].as_ref(), Block::Thinking { .. }));
@@ -1840,7 +1790,7 @@ mod tests {
         assert!(matches!(&timeline[start], TimelineItem::Message(m) if m.role == Role::Assistant));
 
         let mut buf = Buffer::new();
-        populate_from_history(&mut buf, &timeline, &std::collections::HashMap::new());
+        populate_from_history(&mut buf, &timeline);
         assert!(matches!(
             buf.blocks().last().map(AsRef::as_ref),
             Some(Block::ToolResult { output, .. }) if output == "out 2999"
@@ -1857,7 +1807,7 @@ mod tests {
     fn populate_renders_a_timeline_card_with_counts_and_tokens() {
         let mut buf = Buffer::new();
         let timeline = vec![card(4, 2, (Some(160_000), Some(42_000)))];
-        populate_from_history(&mut buf, &timeline, &std::collections::HashMap::new());
+        populate_from_history(&mut buf, &timeline);
         let blocks = buf.blocks();
         assert_eq!(blocks.len(), 1);
         match blocks[0].as_ref() {
@@ -1879,7 +1829,7 @@ mod tests {
         let header = |tokens| {
             let mut buf = Buffer::new();
             let timeline = vec![card(4, 2, tokens)];
-            populate_from_history(&mut buf, &timeline, &HashMap::new());
+            populate_from_history(&mut buf, &timeline);
             match buf.blocks()[0].as_ref() {
                 Block::Custom { text, .. } => text.lines().next().unwrap().to_owned(),
                 other => panic!("expected a compaction block, got {other:?}"),
@@ -1922,7 +1872,7 @@ mod tests {
             TimelineItem::Message(Arc::clone(&kept_user)),
             card(1, 1, (Some(84_000), Some(12_000))),
         ];
-        populate_from_history(&mut buf, &timeline, &HashMap::new());
+        populate_from_history(&mut buf, &timeline);
         let blocks = buf.blocks();
         assert_eq!(blocks.len(), 3, "{blocks:?}");
         match blocks[0].as_ref() {
@@ -1967,7 +1917,7 @@ mod tests {
             )),
         ];
         let mut buf = Buffer::new();
-        populate_from_history(&mut buf, &timeline_of(&history), &HashMap::new());
+        populate_from_history(&mut buf, &timeline_of(&history));
         let blocks = buf.blocks();
         assert_eq!(blocks.len(), 2);
         assert!(matches!(blocks[0].as_ref(), Block::User { .. }));
@@ -1984,11 +1934,7 @@ mod tests {
             }],
             None,
         ))];
-        populate_from_history(
-            &mut buf,
-            &timeline_of(&history),
-            &std::collections::HashMap::new(),
-        );
+        populate_from_history(&mut buf, &timeline_of(&history));
         let blocks = buf.blocks();
         assert_eq!(blocks.len(), 1);
         assert!(matches!(blocks[0].as_ref(), Block::User { .. }));
@@ -2020,11 +1966,7 @@ mod tests {
         });
         assert!(matches!(lock(&buf).blocks()[0].as_ref(), Block::User { text } if text == want));
         let mut replayed = Buffer::new();
-        populate_from_history(
-            &mut replayed,
-            &[TimelineItem::Message(Arc::new(message))],
-            &HashMap::new(),
-        );
+        populate_from_history(&mut replayed, &[TimelineItem::Message(Arc::new(message))]);
         assert!(matches!(replayed.blocks()[0].as_ref(), Block::User { text } if text == want));
     }
 
@@ -2065,11 +2007,7 @@ mod tests {
         assert_eq!(blocks.len(), 1, "{blocks:?}");
         assert!(matches!(blocks[0].as_ref(), Block::User { text } if text == want));
         let mut replayed = Buffer::new();
-        populate_from_history(
-            &mut replayed,
-            &[TimelineItem::Message(Arc::new(message))],
-            &HashMap::new(),
-        );
+        populate_from_history(&mut replayed, &[TimelineItem::Message(Arc::new(message))]);
         assert!(matches!(replayed.blocks()[0].as_ref(), Block::User { text } if text == want));
     }
 
@@ -2115,7 +2053,7 @@ mod tests {
             None,
         ))];
         let mut buf = Buffer::new();
-        populate_from_history(&mut buf, &timeline_of(&history), &HashMap::new());
+        populate_from_history(&mut buf, &timeline_of(&history));
         let blocks = buf.blocks();
         assert_eq!(blocks.len(), 2, "bubble then image row");
         assert!(matches!(blocks[0].as_ref(), Block::User { text } if text == "hello"));
@@ -2129,36 +2067,8 @@ mod tests {
     }
 
     #[test]
-    fn tool_durations_come_from_message_timestamps() {
-        let call = Message::new(
-            Role::Assistant,
-            vec![Content::ToolCall {
-                id: ToolCallId::new("c1"),
-                name: "shell".into(),
-                input: json!({}),
-            }],
-            None,
-        );
-        let mut result = Message::new(
-            Role::ToolResult,
-            vec![Content::ToolResultBlock {
-                call_id: ToolCallId::new("c1"),
-                output: String::new(),
-                is_error: false,
-            }],
-            None,
-        );
-        result.ts = call.ts + chrono::Duration::milliseconds(250);
-        let key = (result.id, "c1".to_owned());
-        assert_eq!(
-            tool_durations(&[Arc::new(call), Arc::new(result)])[&key],
-            250
-        );
-    }
-
-    #[test]
     fn a_call_id_reused_in_a_later_turn_keeps_each_duration() {
-        let turn = |ms: i64| {
+        let turn = |ms: u64| {
             let call = Message::new(
                 Role::Assistant,
                 vec![Content::ToolCall {
@@ -2177,7 +2087,7 @@ mod tests {
                 }],
                 None,
             );
-            result.ts = call.ts + chrono::Duration::milliseconds(ms);
+            result.took_ms = Some(ms);
             [call, result]
         };
         let history: Vec<_> = turn(8_000)
@@ -2186,7 +2096,7 @@ mod tests {
             .map(Arc::new)
             .collect();
         let mut buf = Buffer::new();
-        populate_from_history(&mut buf, &timeline_of(&history), &tool_durations(&history));
+        populate_from_history(&mut buf, &timeline_of(&history));
         let durations: Vec<Option<u64>> = buf
             .blocks()
             .iter()

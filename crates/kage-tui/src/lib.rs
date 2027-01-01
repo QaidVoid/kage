@@ -40,10 +40,7 @@ pub use command::{
     ArgSource, ArgSpec, ArgValue, CommandCategory, CommandSpec, ParsedArgs, find_builtin_command,
 };
 pub use error::TuiError;
-pub use events::{
-    SharedBuffer, ToolDurations, apply_loop_event, populate_from_history, shared_buffer,
-    tool_durations,
-};
+pub use events::{SharedBuffer, apply_loop_event, populate_from_history, shared_buffer};
 pub use hostlog::notification_host_log;
 pub use input::{HISTORY_MAX, InputAction, InputState, Mode, Pane};
 pub use layout::{

@@ -15,7 +15,7 @@
 //! [`find_by_prefix`] and [`find_last`] resolve a session file path from a
 //! directory either by id prefix or by most-recent header timestamp.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use kage_core::protocol::{CompactionRecord, TimelineItem};
 use kage_core::{Content, CostStatus, Message, MessageId, OutputLimits, Role, TokenUsage};
 
-use crate::entry::{Compaction, Header, MessageEntry, SessionEntry};
+use crate::entry::{Compaction, Header, SessionEntry};
 use crate::error::SessionError;
 use crate::tree::SessionTree;
 
@@ -43,10 +43,6 @@ pub struct ReplayResult {
     /// Active model id at the end of the session, taking any
     /// [`SessionEntry::ModelChange`] entries into account.
     pub model: String,
-    /// Tool-call durations recovered from the entry timestamps. Key is
-    /// the `ToolCallId` as a string; value is milliseconds from the
-    /// call's `MessageEntry.ts` to the matching result's `ts`.
-    pub tool_durations: HashMap<String, u64>,
     /// Sum of persisted message usage and [`crate::ExtraUsage`] on the
     /// active chain, including usage preceding compactions. Returned as four
     /// scalars instead of a `TokenUsage` to keep this crate's public surface free of
@@ -245,41 +241,6 @@ pub(crate) fn capped(message: Arc<Message>) -> Arc<Message> {
     kage_core::message::within_limits(message, OutputLimits::WIDEST)
 }
 
-/// Record one message entry on both views: the model's `history` and
-/// the user's `timeline` share the capped message, and the entry's
-/// timestamps feed the tool-call durations.
-fn record_message(
-    entry: MessageEntry,
-    call_starts: &mut HashMap<String, DateTime<Utc>>,
-    tool_durations: &mut HashMap<String, u64>,
-    timeline: &mut Vec<TimelineItem>,
-    history: &mut Vec<Arc<Message>>,
-) {
-    let ts = entry.ts;
-    for block in &entry.message.content {
-        match block {
-            Content::ToolCall { id, .. } => {
-                call_starts.insert(id.to_string(), ts);
-            }
-            Content::ToolResultBlock { call_id, .. } => {
-                if let Some(start) = call_starts.remove(&call_id.to_string()) {
-                    let delta = ts.signed_duration_since(start).num_milliseconds();
-                    if delta >= 0 {
-                        tool_durations.insert(
-                            call_id.to_string(),
-                            u64::try_from(delta).unwrap_or(u64::MAX),
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let message = capped(entry.message);
-    timeline.push(TimelineItem::Message(Arc::clone(&message)));
-    history.push(message);
-}
-
 /// Replay the active chain of a native session, returning the final history.
 ///
 /// External sessions cannot be restored from their local presentation history
@@ -322,13 +283,6 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
     let mut plan_mode: Option<bool> = None;
     let mut history: Vec<Arc<Message>> = Vec::new();
     let mut compacted_agents: Vec<Arc<Message>> = Vec::new();
-    // `call_starts` tracks the wall-clock time each ToolCall was
-    // appended; on a matching ToolResult we compute the elapsed
-    // duration so resumed sessions can show real `Took Xms` instead
-    // of `Took 0ms` (which the renderer would otherwise compute from
-    // back-to-back replay pushes).
-    let mut call_starts: HashMap<String, DateTime<Utc>> = HashMap::new();
-    let mut tool_durations: HashMap<String, u64> = HashMap::new();
     let mut usage_total = ReplayUsage::default();
     let mut times = ReplayTimes::default();
     let mut last_step: Option<DateTime<Utc>> = None;
@@ -382,13 +336,9 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
                         card.after = Some(fill);
                     }
                 }
-                record_message(
-                    m,
-                    &mut call_starts,
-                    &mut tool_durations,
-                    &mut timeline,
-                    &mut history,
-                );
+                let message = capped(m.message);
+                timeline.push(TimelineItem::Message(Arc::clone(&message)));
+                history.push(message);
             }
             SessionEntry::Compaction(c) => {
                 times.step(&mut last_step, c.ts, None);
@@ -454,7 +404,6 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
         history,
         compacted_agents,
         model,
-        tool_durations,
         usage_total,
         accounting,
         times,
@@ -511,6 +460,7 @@ fn apply_compaction(history: &mut Vec<Arc<Message>>, compaction: &Compaction) ->
                 id: MessageId::new(),
                 parent: None,
                 ts: compaction.ts,
+                took_ms: None,
             })),
         )
         .collect()

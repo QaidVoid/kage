@@ -1,6 +1,7 @@
 //! What the app measures itself about each session's runs.
 //!
-//! A live thinking block, tool call and run end arrive without a clock.
+//! A live thinking block, tool call and run end arrive without a clock. A
+//! call counts from the moment its tool starts, after any approval.
 //! The store stamps them as their frames arrive, so a row can say how
 //! long it took. A loaded history carries the durations the engine
 //! recorded instead, and those seed the same spans.
@@ -146,7 +147,8 @@ impl SessionTimes {
                     }
                 }
                 TranscriptItem::ToolCall(call) => match call.status {
-                    ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+                    ToolCallStatus::Pending => {}
+                    ToolCallStatus::InProgress => {
                         if session.in_flight() {
                             self.tools.entry(ix).or_insert_with(|| Span {
                                 start: ago(now, call.took_ms),
@@ -343,8 +345,10 @@ mod tests {
             took_ms: None,
         });
         times.observe(&session, at(0), 100);
-        session.items.push(call("c1", ToolCallStatus::InProgress));
+        session.items.push(call("c1", ToolCallStatus::Pending));
         times.observe(&session, at(1_500), 101);
+        session.items[1] = call("c1", ToolCallStatus::InProgress);
+        times.observe(&session, at(3_000), 103);
         session.items[1] = call("c1", ToolCallStatus::Completed);
         session.items.push(TranscriptItem::TurnEnd {
             reason: Some(TurnReason::ToolCalls),
@@ -368,7 +372,11 @@ mod tests {
         times.observe(&session, at(4_100), 104);
 
         assert_eq!(times.thinking(0), Some(Duration::from_millis(1_500)));
-        assert_eq!(times.tool(1), Some(Duration::from_millis(2_500)));
+        assert_eq!(
+            times.tool(1),
+            Some(Duration::from_millis(1_000)),
+            "the wait before the tool started does not count"
+        );
         assert_eq!(times.run_end(2), None, "tools followed that turn");
         let end = times.run_end(4).expect("the run end was watched");
         assert_eq!(end.at, 104);
@@ -568,12 +576,12 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         let mut session = Session::new("s1");
         session.running = true;
-        session.items.push(call("same", ToolCallStatus::Pending));
+        session.items.push(call("same", ToolCallStatus::InProgress));
         let mut times = SessionTimes::default();
         times.observe(&session, at(0), 100);
         session.items[0] = call("same", ToolCallStatus::Completed);
         times.observe(&session, at(10), 100);
-        session.items.push(call("same", ToolCallStatus::Pending));
+        session.items.push(call("same", ToolCallStatus::InProgress));
         times.observe(&session, at(20), 100);
         session.items.push(TranscriptItem::Notice {
             tone: kage_client::wire::NoticeTone::Info,
@@ -594,7 +602,7 @@ mod tests {
         assert!(!times.tools.contains_key(&1));
         assert_eq!(times.tools[&2].start, at(30));
         assert!(!times.tools.contains_key(&3));
-        session.items.push(call("same", ToolCallStatus::Pending));
+        session.items.push(call("same", ToolCallStatus::InProgress));
         times.observe(&session, at(50), 100);
         session.items[2] = call("retained", ToolCallStatus::Completed);
         session.items[4] = call("same", ToolCallStatus::Completed);

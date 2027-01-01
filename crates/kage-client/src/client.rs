@@ -24,7 +24,7 @@ use kage_acp_wire::{
     PermissionOptionKind, PermissionOutcome, PlanReview, PromptDelivery, PromptRef, PromptRequest,
     PromptResponse, PromptWithdrawn, QuestionMeta, RequestMeta, RequestPermissionRequest,
     RequestPermissionResult, RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest,
-    RewindWhat, SESSION_BUSY, SelectedOption, SessionExportResponse, SessionForkRequest,
+    RewindWhat, RunUpdate, SESSION_BUSY, SelectedOption, SessionExportResponse, SessionForkRequest,
     SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse, SessionNotification,
     SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
     SessionUndoResponse, SessionUpdate, SessionUsageResponse, SessionsChanged,
@@ -2676,16 +2676,19 @@ impl Client {
         }]
     }
 
-    /// Reports that a run of `session_id` began or ended. The end of one
+    /// Marks that a run of `session_id` began or ended. The end of one
     /// another client started sends the oldest queued prompt; this client's
     /// own ends with the answer to its prompt.
-    fn run_marked(&mut self, session_id: &str) -> Vec<Change> {
+    fn run_marked(&mut self, session_id: &str, run: RunUpdate) -> Vec<Change> {
+        let closes_turn = run.turn.is_some();
         let session = self.session_mut(session_id);
+        session.mark_run(run);
         let free = !session.running && !session.in_run;
         let mut changes = vec![Change::Session {
             id: session_id.into(),
         }];
-        if free && self.flush_queue(session_id) {
+        let sent = free && self.flush_queue(session_id);
+        if sent || closes_turn {
             changes.push(Change::Transcript {
                 id: session_id.into(),
             });
@@ -2914,10 +2917,7 @@ impl Client {
                 }]
             }
             SessionUpdate::SessionReplaced(replaced) => self.replace_session(session_id, replaced),
-            SessionUpdate::Run(run) => {
-                self.session_mut(session_id).mark_run(run);
-                self.run_marked(session_id)
-            }
+            SessionUpdate::Run(run) => self.run_marked(session_id, run),
             SessionUpdate::PromptWithdrawn(taken) => self.prompt_withdrawn(session_id, &taken),
             SessionUpdate::SentPrompts(sent) => {
                 self.session_mut(session_id).account_for(&sent);

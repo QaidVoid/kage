@@ -616,8 +616,14 @@ fn kept_in_history(mime: &str) -> bool {
 /// The history message holding `call_id`'s `output`: its result block,
 /// then each image and audio clip the tool produced, so it is stored,
 /// shown and sent with the result. A kind of media history cannot hold
-/// yet ([`kept_in_history`]) is left out.
-fn result_message(call_id: ToolCallId, output: ToolOutput, parent: MessageId) -> Message {
+/// yet ([`kept_in_history`]) is left out. A call that ran did so since
+/// `started`.
+fn result_message(
+    call_id: ToolCallId,
+    output: ToolOutput,
+    parent: MessageId,
+    started: Option<Instant>,
+) -> Message {
     let mut media = Vec::new();
     for part in output.media {
         match Modality::of_mime(&part.mime) {
@@ -638,7 +644,11 @@ fn result_message(call_id: ToolCallId, output: ToolOutput, parent: MessageId) ->
         is_error: output.is_error,
     }];
     content.extend(media);
-    Message::new(Role::ToolResult, content, Some(parent))
+    let took = started.map(|started| started.elapsed().as_millis());
+    Message {
+        took_ms: took.map(|ms| u64::try_from(ms).unwrap_or(u64::MAX)),
+        ..Message::new(Role::ToolResult, content, Some(parent))
+    }
 }
 
 /// Record the batch-level failure worth surfacing to the caller.
@@ -686,6 +696,7 @@ pub(crate) fn dispatch_tool_calls<F: FnMut(LoopEvent)>(
     let mut grace_deadline = None;
     for mut call in pending {
         let mut note = None;
+        let mut started = None;
         let raw = if error.is_none() && !cancel.is_cancelled() {
             let (pre, edited) = consult(hooks, &mut call, emit);
             note = edited;
@@ -695,6 +706,7 @@ pub(crate) fn dispatch_tool_calls<F: FnMut(LoopEvent)>(
                 Some(alone_output(&call.name))
             } else {
                 let mut result = None;
+                started = Some(Instant::now());
                 let cancelled = execute_live(
                     &[&call],
                     tools,
@@ -743,7 +755,7 @@ pub(crate) fn dispatch_tool_calls<F: FnMut(LoopEvent)>(
             output: output.clone(),
         });
 
-        results.push(result_message(call.id, output, parent));
+        results.push(result_message(call.id, output, parent, started));
     }
     DispatchOutcome {
         results,
@@ -811,7 +823,10 @@ pub(crate) fn dispatch_tool_calls_parallel<F: FnMut(LoopEvent)>(
     let mut results: Vec<Option<Message>> = std::iter::repeat_with(|| None)
         .take(pending.len())
         .collect();
-    let mut finish = |emit: &mut F, index: usize, raw: Result<ToolOutput, LoopError>| {
+    let mut finish = |emit: &mut F,
+                      index: usize,
+                      started: Option<Instant>,
+                      raw: Result<ToolOutput, LoopError>| {
         let call = &pending[index];
         let output = match raw {
             Ok(out) => hooks.after_tool_call(&call.name, out),
@@ -826,23 +841,24 @@ pub(crate) fn dispatch_tool_calls_parallel<F: FnMut(LoopEvent)>(
             id: call.id.clone(),
             output: output.clone(),
         });
-        results[index] = Some(result_message(call.id.clone(), output, parent));
+        results[index] = Some(result_message(call.id.clone(), output, parent, started));
     };
 
     if entry_cancelled {
         for index in 0..pending.len() {
-            finish(emit, index, Err(LoopError::Cancelled));
+            finish(emit, index, None, Err(LoopError::Cancelled));
         }
     } else {
         let mut to_run = Vec::new();
         for (index, slot) in slots.into_iter().enumerate() {
             match slot {
-                Slot::Short(out) => finish(emit, index, Ok(out)),
+                Slot::Short(out) => finish(emit, index, None, Ok(out)),
                 Slot::Run => to_run.push(index),
             }
         }
         let calls: Vec<&PendingToolCall> = to_run.iter().map(|&index| &pending[index]).collect();
         let mut grace_deadline = None;
+        let started = Some(Instant::now());
         let cancelled = execute_live(
             &calls,
             tools,
@@ -852,7 +868,7 @@ pub(crate) fn dispatch_tool_calls_parallel<F: FnMut(LoopEvent)>(
             history,
             &mut grace_deadline,
             emit,
-            |emit, index, raw| finish(emit, to_run[index], raw),
+            |emit, index, raw| finish(emit, to_run[index], started, raw),
         );
         if cancelled {
             record_batch_error(&mut error, &LoopError::Cancelled);

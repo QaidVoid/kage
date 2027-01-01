@@ -1808,7 +1808,7 @@ fn resumed_app() -> (
         }],
         None,
     );
-    result.ts = call.ts + chrono::Duration::milliseconds(8_800);
+    result.took_ms = Some(8_800);
     app.set_agent_loader(Box::new(move |session| {
         (session == child).then(|| crate::app::StoredAgent {
             messages: vec![std::sync::Arc::new(kage_core::Message::new(
@@ -2453,7 +2453,7 @@ fn child_replacement_clears_in_place_without_changing_other_views() {
 }
 
 #[test]
-fn child_replacement_rebuilds_a_nonempty_timeline_with_tool_durations() {
+fn child_replacement_rebuilds_a_nonempty_timeline_with_tool_times() {
     use kage_core::protocol::{CompactionRecord, TimelineItem};
     let (mut app, _rx, events, child) = focused_app();
     send_to(&mut app, &events, child, vec![text_delta("old reply")]);
@@ -2475,7 +2475,7 @@ fn child_replacement_rebuilds_a_nonempty_timeline_with_tool_durations() {
         }],
         None,
     );
-    result.ts = call.ts + chrono::Duration::milliseconds(250);
+    result.took_ms = Some(250);
     let mut timeline: Vec<_> = stored_prompt("fresh prompt")
         .messages
         .into_iter()

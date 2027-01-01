@@ -194,7 +194,7 @@ mod tests {
             .iter()
             .map(|m| kage_core::protocol::TimelineItem::Message(std::sync::Arc::clone(m)))
             .collect();
-        crate::populate_from_history(&mut buf, &timeline, &std::collections::HashMap::new());
+        crate::populate_from_history(&mut buf, &timeline);
         assert_eq!(rows_at(&buf, 0), ["\u{25c7} Thought for 11s"]);
         assert_eq!(rows_at(&buf, 1), ["\u{25c7} Thought"]);
     }

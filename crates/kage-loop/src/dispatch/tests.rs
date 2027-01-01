@@ -1019,6 +1019,43 @@ fn a_call_the_host_edits_runs_as_edited_and_its_result_names_both() {
 }
 
 #[test]
+fn a_result_says_how_long_the_tool_worked_without_the_wait_for_an_answer() {
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+    struct SlowAnswer;
+    impl Hooks for SlowAnswer {
+        fn before_tool_call(
+            &mut self,
+            _id: &kage_core::ToolCallId,
+            name: &str,
+            _input: &mut serde_json::Value,
+        ) -> Option<ToolOutput> {
+            std::thread::sleep(WAIT);
+            (name == "err").then(ToolOutput::default)
+        }
+    }
+    for dispatch in [dispatch_tool_calls, dispatch_tool_calls_parallel] {
+        let results = dispatch(
+            vec![
+                pending("echo", serde_json::json!({"message": "hi"})),
+                pending("err", serde_json::json!({})),
+            ],
+            &registry_with_echo(),
+            std::path::Path::new("/tmp"),
+            &CancelFlag::new(),
+            &ToolScope::default(),
+            &[],
+            MessageId::new(),
+            &mut SlowAnswer as &mut dyn Hooks,
+            &mut |_| {},
+        )
+        .results;
+        let took = results[0].took_ms.expect("the call ran");
+        assert!(u128::from(took) < WAIT.as_millis(), "{took} ms");
+        assert_eq!(results[1].took_ms, None, "a refused call did not run");
+    }
+}
+
+#[test]
 fn before_tool_call_can_short_circuit_execution() {
     struct Allowlist;
     impl Hooks for Allowlist {
@@ -2695,7 +2732,7 @@ fn a_tool_s_images_follow_its_result_in_history() {
         ],
         ..ToolOutput::default()
     };
-    let message = result_message(ToolCallId::new("c1"), output, MessageId::new());
+    let message = result_message(ToolCallId::new("c1"), output, MessageId::new(), None);
     assert_eq!(message.role, Role::ToolResult);
     assert!(matches!(
         &message.content[0],
@@ -2732,7 +2769,7 @@ fn a_tool_s_audio_is_kept_after_its_result() {
         }],
         ..ToolOutput::default()
     };
-    let message = result_message(ToolCallId::new("c1"), output, MessageId::new());
+    let message = result_message(ToolCallId::new("c1"), output, MessageId::new(), None);
     assert_eq!(message.role, Role::ToolResult);
     assert!(matches!(
         &message.content[0],
@@ -2760,7 +2797,12 @@ fn a_tool_s_video_is_named_in_the_text_and_not_kept() {
         }],
         ..ToolOutput::default()
     };
-    let message = result_message(ToolCallId::new("c1"), finished(output), MessageId::new());
+    let message = result_message(
+        ToolCallId::new("c1"),
+        finished(output),
+        MessageId::new(),
+        None,
+    );
     assert_eq!(message.role, Role::ToolResult);
     assert!(matches!(
         &message.content[0],

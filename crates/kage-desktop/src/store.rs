@@ -6528,7 +6528,7 @@ mod tests {
         );
         send(
             &mut store,
-            serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "reused", "title": "read", "kind": "read", "status": "pending"}),
+            serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "reused", "title": "read", "kind": "read", "status": "in_progress"}),
         );
         send(
             &mut store,

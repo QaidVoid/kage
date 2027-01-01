@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use kage_client::wire::{
     ApprovalMeta, PermissionOptionKind, QuestionChoice, QuestionPrompt, SubagentState,
+    ToolCallStatus,
 };
 use kage_client::{
     PermissionAsk, PermissionDecision, RequestId, SUBJECT_KEYS, Session, Subagent, ToolCallItem,
@@ -507,21 +508,6 @@ pub fn plan_title(doc: &str) -> String {
         .map_or_else(|| "Plan".to_owned(), str::to_owned)
 }
 
-/// The decision recorded after the plan at `ix`, when one is.
-#[must_use]
-pub fn plan_decision(session: &Session, ix: usize) -> Option<PlanChoice> {
-    session.items.get(ix..)?.iter().find_map(|item| match item {
-        TranscriptItem::Decision { subject, label, .. } if subject == EXIT_PLAN_TOOL => {
-            Some(match label.to_lowercase().as_str() {
-                "approve" => PlanChoice::Approve,
-                "revise" => PlanChoice::Revise,
-                _ => PlanChoice::Reject,
-            })
-        }
-        _ => None,
-    })
-}
-
 /// What a digit or letter key does to `ask`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DigitAction {
@@ -742,7 +728,7 @@ pub fn row_for_item(
         let data = signature_store.borrow();
         let session = data.active_session()?;
         let item = session.items.get(index)?;
-        Some(detail_signature(session, index, item))
+        Some(detail_signature(session, item))
     };
 
     let build_store = Rc::clone(store);
@@ -788,7 +774,7 @@ fn has_detail(session: &Session, item: &TranscriptItem) -> bool {
 
 /// The shape of a detail row, so a change in its data remounts it while
 /// an unchanged row keeps its widgets across a refresh.
-fn detail_signature(session: &Session, index: usize, item: &TranscriptItem) -> u64 {
+fn detail_signature(session: &Session, item: &TranscriptItem) -> u64 {
     let mut hasher = DefaultHasher::new();
     format!("{item:?}").hash(&mut hasher);
     if let TranscriptItem::ToolCall(call) = item {
@@ -802,7 +788,6 @@ fn detail_signature(session: &Session, index: usize, item: &TranscriptItem) -> u
             }
             EXIT_PLAN_TOOL => {
                 format!("{:?}", plan_review(session)).hash(&mut hasher);
-                format!("{:?}", plan_decision(session, index)).hash(&mut hasher);
                 format!("{:?}", session.plan).hash(&mut hasher);
             }
             _ => {}
@@ -907,7 +892,7 @@ fn plan_card(
         .to_owned();
     let title = plan_title(&doc);
     let pending = plan_review(session).is_some_and(|review| review.call_id == call.tool_call_id);
-    let decision = plan_decision(session, index);
+    let status = call.status;
     let todos = session
         .plan
         .as_deref()
@@ -941,7 +926,7 @@ fn plan_card(
                 .child(label(title.clone()).font_weight(600))
                 .child(spacer().grow(1.0))
                 .child(
-                    label(plan_state_label(pending, decision)).text_color(if pending {
+                    label(plan_state_label(pending, status)).text_color(if pending {
                         ColorToken::ACCENT
                     } else {
                         ColorToken::TEXT_MUTED
@@ -968,16 +953,15 @@ fn plan_card(
     card.into_any()
 }
 
-/// The word a plan card's state chip shows.
-fn plan_state_label(pending: bool, decision: Option<PlanChoice>) -> String {
-    if pending {
-        return "Pending review".to_owned();
-    }
-    match decision {
-        Some(PlanChoice::Approve) => "Approved".to_owned(),
-        Some(PlanChoice::Revise) => "Revising".to_owned(),
-        Some(PlanChoice::Reject) => "Rejected".to_owned(),
-        None => "Plan".to_owned(),
+/// The word a plan card's state chip shows. The result of the call says
+/// what became of the plan, so a session that was opened again shows the
+/// same.
+fn plan_state_label(pending: bool, status: ToolCallStatus) -> &'static str {
+    match status {
+        _ if pending => "Pending review",
+        ToolCallStatus::Completed => "Approved",
+        ToolCallStatus::Failed => "Not Approved",
+        _ => "",
     }
 }
 

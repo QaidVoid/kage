@@ -30,7 +30,7 @@ use crate::gate::{self, Report};
 use crate::modes::{PLAN_MODE, active_mode, next_mode_value};
 use crate::package_dialog::PackageDialog;
 use crate::prefs::{HostPrefs, Prefs, PrefsChange};
-use crate::put_back::PutBack;
+use crate::put_back::{MadeEdit, PutBack};
 use crate::shortcuts::Shortcuts;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -582,6 +582,9 @@ pub struct Store {
     whole: Option<Whole>,
     /// The edits whose files a restore put back.
     put_back: PutBack,
+    /// The last rewind of files that was asked for, and the edits of the
+    /// turns it takes back.
+    rewinding: Option<(u64, Vec<MadeEdit>)>,
     /// What package commands inserted, for the composer to take.
     inserted: String,
     /// Messages for the user the shell has not shown yet.
@@ -681,6 +684,7 @@ impl Store {
             deleting: HashMap::new(),
             whole: None,
             put_back: PutBack::default(),
+            rewinding: None,
             inserted: String::new(),
             notes: Vec::new(),
             kept_notes: Vec::new(),
@@ -1554,6 +1558,13 @@ impl Store {
                     } else if !files.is_empty() || !changed.is_empty() {
                         self.note(NoticeTone::Info, put_back("Rewind", files, changed));
                     }
+                    let asked = self
+                        .rewinding
+                        .take_if(|(asked, _)| Some(*asked) == answered);
+                    if !*asks && !files.is_empty() {
+                        let edits = asked.map(|(_, edits)| edits).unwrap_or_default();
+                        self.put_back.rewound(session_id, edits, files);
+                    }
                 }
                 Change::Ui => self.read_shortcuts(),
                 Change::Deleted { session_id } => self.forget_marks(session_id),
@@ -1663,8 +1674,12 @@ impl Store {
                     changed,
                 } => {
                     let state = self.client.state();
-                    if let Some(session) = state.session(session_id).filter(|_| !files.is_empty()) {
-                        self.put_back.note(state, session, *redo, files);
+                    if !files.is_empty() && *redo {
+                        self.put_back.redone(session_id);
+                    } else if !files.is_empty()
+                        && let Some(session) = state.session(session_id)
+                    {
+                        self.put_back.restored(state, session, files);
                     }
                     self.settle_restore(*redo, *asked, files, changed);
                 }
@@ -2587,9 +2602,15 @@ impl Store {
             return false;
         };
         let id = session.id.clone();
+        let edits = self
+            .put_back
+            .edits(self.state(), session, &session.items[prompt..]);
         let request = self
             .client
             .rewind_session(&id, Some(before), None, what, changed);
+        if what != RewindWhat::Conversation {
+            self.rewinding = Some((request, edits));
+        }
         self.expect(request, "The conversation did not go back");
         true
     }

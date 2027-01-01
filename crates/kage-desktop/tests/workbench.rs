@@ -592,6 +592,43 @@ mod pointer {
     }
 
     #[test]
+    fn a_rewind_of_the_files_takes_their_edits_out_of_the_changes_tab() {
+        let (mut app, state) = mount();
+        for (text, edited) in [("first turn", "one"), ("second turn", "two")] {
+            let chunk = json!({"sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": text}});
+            update(&mut app, &state, "parent", chunk);
+            edit(&mut app, &state, edited, "a", "b");
+        }
+        visible(&app, "Change 1 of 2");
+
+        let answer = |app: &mut App, method: &str| {
+            let (id, _) = outgoing(&mut state.store.borrow_mut(), method);
+            let wrote = json!({"files": ["src/a.rs"], "changed": []});
+            reply(app, &state, id, wrote);
+        };
+        let mut store = state.store.borrow_mut();
+        let items = &store.active_session().expect("a session is open").items;
+        let first = items
+            .iter()
+            .position(|item| matches!(item, kage_client::TranscriptItem::User { .. }))
+            .expect("the first turn has a prompt");
+        store.rewind(
+            first,
+            kage_client::wire::RewindWhat::Files,
+            kage_client::wire::ChangedFiles::Ask,
+        );
+        drop(store);
+        answer(&mut app, "_kage/session/rewind");
+        assert!(node(&app, "/work/src/a.rs").is_none(), "nothing is left");
+
+        let changed = kage_client::wire::ChangedFiles::Ask;
+        state.store.borrow_mut().restore_files(true, changed);
+        answer(&mut app, "_kage/session/restore");
+        visible(&app, "Change 1 of 2");
+    }
+
+    #[test]
     fn the_files_tab_lists_again_after_a_call_that_can_write() {
         let (mut app, state) = mount();
         let list = |app: &mut App, names: &[&str]| {

@@ -1,15 +1,13 @@
-//! `read` tool: read a file from the workspace, optionally limited to a line range.
+//! `read` tool: read a file from the workspace page by page, optionally limited to a line range.
 
-use std::fmt::Write;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 use base64::Engine as _;
-use kage_core::{Risk, ToolMedia, ToolOutput};
+use kage_core::tool_output::{char_start, grouped};
+use kage_core::{OutputLimits, Risk, ToolMedia, ToolOutput};
 use schemars::JsonSchema;
 use serde::Deserialize;
-
-use kage_core::config::ReadToolConfig;
 
 use crate::{Tool, ToolContext, ToolError, schema_for};
 
@@ -17,6 +15,12 @@ use crate::{Tool, ToolContext, ToolError, schema_for};
 /// Anthropic accepts at most 5 MB per image before base64 encoding, so
 /// staying under it keeps the attachment deliverable to every provider.
 const MAX_IMAGE_BYTES: usize = 5_000_000;
+
+/// What a page leaves free for its last line, which says where to read on.
+const NOTE_BYTES: usize = 300;
+
+/// The largest file whose lines are counted for that line.
+const COUNTED_BYTES: u64 = 32_000_000;
 
 /// Input shape for the `read` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -37,30 +41,30 @@ struct ReadInput {
 /// Read a file from disk.
 #[derive(Debug)]
 pub struct ReadTool {
-    /// Bytes one read returns before it is cut, with a footer saying so.
-    max_bytes: usize,
     description: String,
 }
 
 impl Default for ReadTool {
     fn default() -> Self {
-        Self::new(&ReadToolConfig::default())
+        Self::new(OutputLimits::default())
     }
 }
 
 impl ReadTool {
-    /// A `read` tool with the limits `tools.read` sets.
+    /// A `read` tool whose description names `limits`, which its pages
+    /// follow when the context of a call carries them.
     #[must_use]
-    pub fn new(cfg: &ReadToolConfig) -> Self {
+    pub fn new(limits: OutputLimits) -> Self {
         Self {
-            max_bytes: usize::try_from(cfg.max_bytes).unwrap_or(usize::MAX),
             description: format!(
                 "Read a file. Optional `start_line` and `end_line` limit \
-                 the returned range (1-indexed, inclusive). The returned range \
-                 is capped at {}; a capped read says so. Images (png, jpeg, \
+                 the returned range (1-indexed, inclusive). One call returns at \
+                 most {} lines or {}. When there is more, the last line says \
+                 which `start_line` reads on. Images (png, jpeg, \
                  gif, webp) come back as an image attached to the result \
                  instead of text, so a model that sees images can view them.",
-                super::human_bytes(cfg.max_bytes)
+                grouped(limits.lines),
+                super::human_bytes(limits.bytes as u64)
             ),
         }
     }
@@ -114,10 +118,7 @@ impl Tool for ReadTool {
             return read_image(&path, &input, file, total_bytes, mime);
         }
         file.rewind().map_err(ToolError::io_at("read", &path))?;
-        // Slice before capping: lines are streamed, so memory stays
-        // bounded by the cap rather than by the file, and a range past
-        // the byte cap still returns its lines.
-        let text = slice_file(&file, &path, &input, total_bytes, self.max_bytes)?;
+        let text = read_page(&file, &path, &input, total_bytes, cx.output_limits())?;
 
         Ok(ToolOutput {
             is_error: false,
@@ -190,142 +191,164 @@ fn read_image(
     })
 }
 
-/// Stream the line range out of the file behind `input`, appending the
-/// truncation footer when the `max_bytes` cap cuts the range. Lines
-/// before `start_line` are scanned in place and dropped, and a line is
-/// gathered only up to the remaining budget, so memory stays bounded
-/// by the cap, not by the file.
-fn slice_file(
+/// The lines `input` asks for, or the first of them when they are more
+/// than `limits` let into the conversation. A last line then says what is
+/// missing and where to read on. Lines are streamed, so memory stays
+/// bounded by the limits, not by the file.
+fn read_page(
     file: &std::fs::File,
     path: &Path,
     input: &ReadInput,
     total_bytes: u64,
-    max_bytes: usize,
+    limits: OutputLimits,
 ) -> Result<String, ToolError> {
-    let skip = input
+    let start = input
         .start_line
-        .map_or(0, |n| usize::try_from(n - 1).unwrap_or(usize::MAX));
-    let mut reader = BufReader::new(file);
-
-    if let Some((whole, partial)) = skip_lines(&mut reader, path, skip)? {
-        let total_lines = whole + usize::from(partial > 0);
-        let start = input.start_line.unwrap();
-        return Err(ToolError::InvalidInput(format!(
-            "{} has {total_lines} lines ({total_bytes} bytes); line {start} is past the end of the file",
+        .map_or(1, |line| usize::try_from(line).unwrap_or(usize::MAX));
+    let wanted = input.end_line.map_or(usize::MAX, |end| {
+        usize::try_from(end)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1)
+            .saturating_sub(start)
+    });
+    let past_the_end = |lines: usize| {
+        ToolError::InvalidInput(format!(
+            "{} has {lines} lines ({total_bytes} bytes); line {start} is past the end of the file",
             input.path
-        )));
+        ))
+    };
+    let mut reader = BufReader::new(file);
+    if let Some((whole, partial)) = skip_lines(&mut reader, path, start - 1)? {
+        return Err(past_the_end(whole + usize::from(partial > 0)));
     }
 
     let mut raw: Vec<u8> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
-    let mut shown = 0usize;
-    let mut cut = false;
-    let mut line_no = skip;
-    let mut reached_eof = false;
-    let mut last_ended_newline = false;
-    while !cut {
-        if let Some(end) = input.end_line
-            && (line_no as u64) >= end
-        {
-            break;
-        }
-        let budget = max_bytes - shown;
-        if budget == 0 {
-            // Nothing may be shown past the cap, but the footer is
-            // honest only when something is actually left.
-            cut = !reader
-                .fill_buf()
-                .map_err(ToolError::io_at("read", path))?
-                .is_empty();
-            if !cut {
-                reached_eof = true;
+    let mut bytes = 0;
+    let mut closed = false;
+    while lines.len() < wanted {
+        let gather = gather_line(&mut reader, path, &mut raw, limits.bytes + "\r\n".len())?;
+        if raw.is_empty() {
+            if lines.is_empty() && start > 1 {
+                return Err(past_the_end(start - 1));
+            }
+            if closed {
+                lines.push(String::new());
             }
             break;
         }
-        // `saturating_add` so a `tools.read.max_bytes` at the very top
-        // of `usize` cannot overflow into a zero budget and empty reads.
-        let gather = gather_line(&mut reader, path, &mut raw, budget.saturating_add(1))?;
-        if gather == Gather::Eof {
-            reached_eof = true;
-        }
-        if raw.is_empty() {
-            break;
-        }
-        line_no += 1;
-        last_ended_newline = raw.last() == Some(&b'\n');
-        if raw.ends_with(b"\r\n") {
-            raw.truncate(raw.len() - 2);
-        } else if last_ended_newline {
-            raw.pop();
-        }
-        if show_line(&raw, budget, gather, input, &mut shown, &mut lines)? {
-            cut = true;
-            break;
+        closed = raw.ends_with(b"\n");
+        let line = raw.strip_suffix(b"\n").unwrap_or(&raw);
+        let line = line.strip_suffix(b"\r").filter(|_| closed).unwrap_or(line);
+        lines.push(decode(line, gather, input)?.to_owned());
+        bytes += lines[lines.len() - 1].len() + usize::from(closed);
+        if gather == Gather::Capped || bytes > limits.bytes || lines.len() > limits.lines {
+            let counted = count_lines(file, path, total_bytes, start)?;
+            return Ok(page(lines, start, counted, total_bytes, limits));
         }
     }
-    // The past-the-end error needs a genuine EOF: an inverted range
-    // (end before start) stops early without one and stays an empty
-    // success, as it always has.
-    if let Some(start) = input.start_line
-        && reached_eof
-        && (line_no as u64) < start
-    {
-        return Err(ToolError::InvalidInput(format!(
-            "{} has {line_no} lines ({total_bytes} bytes); line {start} is past the end of the file",
-            input.path
-        )));
-    }
-    let mut text = lines.join("\n");
-    if !cut && reached_eof && last_ended_newline {
-        text.push('\n');
-    }
-    if cut {
-        let _ = write!(
-            text,
-            "\n\n[... truncated: showed {shown} bytes of this range; the file is {total_bytes} bytes ...]"
-        );
-    }
-    Ok(text)
+    Ok(lines.join("\n"))
 }
 
-/// Decode one gathered line into `lines`, counting its bytes into
-/// `shown`, and return whether the `max_bytes` cap ended the read.
-/// An oversized line is cut at a character boundary. An incomplete
-/// sequence with a [`Gather::Capped`] line means the cap split the
-/// line's final character: the whole characters that fit go in and
-/// the read stops. The same sequence at [`Gather::Eof`] means the
-/// file itself ends mid-character, so it stays a binary-file error.
-/// Invalid UTF-8 away from the cap is a binary-file error either way.
-fn show_line(
-    raw: &[u8],
-    budget: usize,
-    gather: Gather,
-    input: &ReadInput,
-    shown: &mut usize,
-    lines: &mut Vec<String>,
-) -> Result<bool, ToolError> {
-    let not_text = || super::not_utf8(&input.path);
-    let (head, cut) = match std::str::from_utf8(raw) {
-        Ok(line) if line.len() > budget => {
-            let mut at = budget;
-            while !line.is_char_boundary(at) {
-                at -= 1;
+/// As many of `lines` as fit into `limits` with the line after them that
+/// says where to read on. Of a first line that does not fit alone it keeps
+/// the start.
+fn page(
+    mut lines: Vec<String>,
+    start: usize,
+    counted: Option<Counted>,
+    total_bytes: u64,
+    limits: OutputLimits,
+) -> String {
+    let room = limits.bytes.saturating_sub(NOTE_BYTES);
+    let mut bytes = 0;
+    let fitting = lines
+        .iter()
+        .take(limits.lines.saturating_sub(1))
+        .take_while(|line| {
+            bytes += line.len() + 1;
+            bytes <= room
+        })
+        .count();
+    lines.truncate(fitting.max(1));
+    let size = kage_core::image::human_bytes(usize::try_from(total_bytes).unwrap_or(usize::MAX));
+    let last = start + lines.len() - 1;
+    let next = last + 1;
+    let note = if fitting == 0 {
+        let end = char_start(&lines[0], room.min(lines[0].len()));
+        lines[0].truncate(end);
+        let shown = format!("Only its first {} bytes are shown.", grouped(end));
+        let rest = "Show another part of it with shell";
+        match counted {
+            Some(Counted { total, first }) => {
+                let on = if start < total {
+                    format!("{rest}, or read on with start_line {next}.")
+                } else {
+                    format!("{rest}.")
+                };
+                let (total, first) = (grouped(total), grouped(first));
+                format!("Line {start} of {total} is {first} bytes long. {shown} {on}")
             }
-            (&line[..at], true)
+            None => format!(
+                "Line {start} of this file of {size} is too long for one result. {shown} {rest}."
+            ),
         }
-        Ok(line) => (line, false),
-        // A capped gather is at least budget + 1 bytes, so the line
-        // is always over budget here.
-        Err(e) if gather == Gather::Capped && e.error_len().is_none() => {
-            let at = e.valid_up_to();
-            let head = std::str::from_utf8(&raw[..at]).map_err(|_| not_text())?;
-            (head, true)
-        }
-        Err(_) => return Err(not_text()),
+    } else {
+        let of = counted.map_or_else(
+            || format!("a file of {size}"),
+            |counted| grouped(counted.total),
+        );
+        format!("Lines {start} to {last} of {of}. Read on with start_line {next}.")
     };
-    *shown += head.len();
-    lines.push(head.to_owned());
-    Ok(cut)
+    format!("{}\n[{note}]", lines.join("\n"))
+}
+
+/// `raw` as text. A [`Gather::Capped`] line may end inside a character,
+/// which is left out. The same at [`Gather::Eof`] means that the file
+/// itself ends there, so it is refused like any other file that is no text.
+fn decode<'a>(raw: &'a [u8], gather: Gather, input: &ReadInput) -> Result<&'a str, ToolError> {
+    let whole = match std::str::from_utf8(raw) {
+        Err(err) if gather == Gather::Capped && err.error_len().is_none() => {
+            &raw[..err.valid_up_to()]
+        }
+        _ => raw,
+    };
+    std::str::from_utf8(whole).map_err(|_| super::not_utf8(&input.path))
+}
+
+/// The lines of a file, and the bytes of the first one a call asked for.
+struct Counted {
+    total: usize,
+    first: usize,
+}
+
+/// Counts the lines of `file` and the bytes of line `start`, unless the
+/// file is over [`COUNTED_BYTES`].
+fn count_lines(
+    mut file: &std::fs::File,
+    path: &Path,
+    total_bytes: u64,
+    start: usize,
+) -> Result<Option<Counted>, ToolError> {
+    if total_bytes > COUNTED_BYTES {
+        return Ok(None);
+    }
+    file.rewind().map_err(ToolError::io_at("read", path))?;
+    let mut reader = BufReader::new(file.take(COUNTED_BYTES));
+    let mut counted = Counted { total: 0, first: 0 };
+    let mut line = Vec::new();
+    while reader
+        .read_until(b'\n', &mut line)
+        .map_err(ToolError::io_at("read", path))?
+        > 0
+    {
+        counted.total += 1;
+        if counted.total == start {
+            counted.first = line.strip_suffix(b"\n").unwrap_or(&line).len();
+        }
+        line.clear();
+    }
+    Ok(Some(counted))
 }
 
 /// Scan `skip` lines out of `reader` without keeping them. Returns
@@ -433,8 +456,7 @@ fn gather_line<R: BufRead>(
 
 #[cfg(test)]
 mod tests {
-    /// The default `tools.read.max_bytes`.
-    const MAX_BYTES: usize = 2_000_000;
+    use std::fmt::Write as _;
     use std::fs;
     use std::path::PathBuf;
 
@@ -479,80 +501,111 @@ mod tests {
         assert_eq!(out.text, "b\nc\nd");
     }
 
-    #[test]
-    fn truncates_oversized_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let big = "x".repeat(MAX_BYTES + 100);
-        fs::write(dir.path().join("big.txt"), &big).unwrap();
-        let out = run(
-            &ReadTool::default(),
-            dir.path(),
-            serde_json::json!({"path":"big.txt"}),
-        )
-        .unwrap();
-        assert!(out.text.contains("truncated"));
-        assert!(out.text.len() > MAX_BYTES);
-        // The cut lands exactly at the cap, so the buffer the tool
-        // holds stays bounded by it.
-        let body = out.text.split("\n\n[... truncated").next().unwrap();
-        assert_eq!(body.len(), MAX_BYTES);
+    /// What one call returns of `path`, which the loop never cuts again.
+    fn page(dir: &Path, path: &str, start_line: usize) -> String {
+        let input = serde_json::json!({"path": path, "start_line": start_line});
+        let text = run(&ReadTool::default(), dir, input).unwrap().text;
+        assert!(OutputLimits::default().fit(&text), "{}", text.len());
+        text
     }
 
-    /// `tools.read.max_bytes` replaces the default cap, and the
-    /// description states the value in effect.
+    /// The `start_line` the last line of a page names, and the lines before
+    /// it.
+    fn read_on(page: &str) -> Option<(&str, usize)> {
+        let (lines, note) = page.rsplit_once("\n[")?;
+        let (_, next) = note
+            .strip_suffix(".]")?
+            .rsplit_once(" on with start_line ")?;
+        Some((lines, next.parse().unwrap()))
+    }
+
     #[test]
-    fn a_configured_max_bytes_is_the_cap() {
+    fn pages_join_up_to_the_whole_file() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = ReadToolConfig {
-            max_bytes: 100,
-            ..ReadToolConfig::default()
+        let numbered = |lines: usize, rest: &str| -> String {
+            let lines: Vec<String> = (1..=lines).map(|n| format!("{n}{rest}\n")).collect();
+            lines.concat()
         };
-        let tool = ReadTool::new(&cfg);
-        assert!(
-            tool.description().contains("100 bytes"),
-            "{}",
-            tool.description()
+        for (file, pages) in [
+            (numbered(5_000, ""), 3),
+            (numbered(5_000, &" caf\u{e9}".repeat(6)), 5),
+            (numbered(2_001, ""), 2),
+            (numbered(2_000, ""), 1),
+            (format!("{}end", numbered(2_500, "")), 2),
+            (format!("{}\n", "x".repeat(99)).repeat(500), 1),
+            (format!("{}\n", "x".repeat(99)).repeat(500) + "x", 2),
+        ] {
+            fs::write(dir.path().join("f.txt"), &file).unwrap();
+            let (mut joined, mut start, mut count) = (String::new(), 1, 1);
+            loop {
+                let text = page(dir.path(), "f.txt", start);
+                let Some((lines, next)) = read_on(&text) else {
+                    joined.push_str(&text);
+                    break;
+                };
+                joined.push_str(lines);
+                joined.push('\n');
+                (start, count) = (next, count + 1);
+            }
+            assert!(joined == file, "{} bytes of {}", joined.len(), file.len());
+            assert_eq!(count, pages);
+        }
+    }
+
+    #[test]
+    fn a_page_says_which_lines_it_has_and_where_to_read_on() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("f.txt"), "line\n".repeat(5_230)).unwrap();
+        let text = page(dir.path(), "f.txt", 1);
+        let note = text.lines().last().unwrap();
+        assert_eq!(
+            note,
+            "[Lines 1 to 1999 of 5,230. Read on with start_line 2000.]"
         );
-        let big = "x".repeat(250);
-        fs::write(dir.path().join("big.txt"), &big).unwrap();
-        let out = run(&tool, dir.path(), serde_json::json!({"path":"big.txt"})).unwrap();
-        assert!(out.text.contains("truncated"));
-        let body = out.text.split("\n\n[... truncated").next().unwrap();
-        assert_eq!(body.len(), 100);
+        let input = serde_json::json!({"path": "f.txt", "start_line": 10, "end_line": 2_009});
+        let asked = run(&ReadTool::default(), dir.path(), input).unwrap().text;
+        assert_eq!(asked.lines().count(), 2_000);
+        assert!(!asked.contains('['), "{asked}");
     }
 
-    /// `tools.read.max_bytes` is reachable through an environment
-    /// variable, and `validate` has a ceiling, but a tool built past it
-    /// must still read rather than overflow the `budget + 1` that
-    /// gathers a line.
     #[test]
-    fn a_max_bytes_at_the_top_of_usize_still_reads() {
+    fn a_file_too_large_to_count_is_named_by_its_size() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("f.txt"), "a\nb\n").unwrap();
-        let tool = ReadTool::new(&ReadToolConfig {
-            max_bytes: u64::MAX,
-            ..ReadToolConfig::default()
-        });
-        let out = run(&tool, dir.path(), serde_json::json!({"path":"f.txt"})).unwrap();
-        assert_eq!(out.text, "a\nb\n");
+        let file = fs::File::create(dir.path().join("f.txt")).unwrap();
+        std::io::Write::write_all(&mut &file, "line\n".repeat(3_000).as_bytes()).unwrap();
+        file.set_len(64 * 1024 * 1024).unwrap();
+        let text = page(dir.path(), "f.txt", 1);
+        let note = text.lines().last().unwrap();
+        assert_eq!(
+            note,
+            "[Lines 1 to 1999 of a file of 64.0 MB. Read on with start_line 2000.]"
+        );
     }
 
-    /// A file whose size is exactly the cap is fully shown and says
-    /// nothing about truncation.
+    /// The line is never cut inside a character, and the lines after it
+    /// stay within reach.
     #[test]
-    fn an_exact_cap_total_file_reads_without_a_false_footer() {
+    fn a_line_longer_than_a_page_shows_its_start_and_says_how_long_it_is() {
         let dir = tempfile::tempdir().unwrap();
-        let big = "a\n".repeat(MAX_BYTES / 2);
-        assert_eq!(big.len(), MAX_BYTES);
-        fs::write(dir.path().join("big.txt"), &big).unwrap();
-        let out = run(
-            &ReadTool::default(),
-            dir.path(),
-            serde_json::json!({"path":"big.txt"}),
-        )
-        .unwrap();
-        assert_eq!(out.text, big);
-        assert!(!out.text.contains("truncated"), "{}", &out.text[..100]);
+        let long = "\u{1F600}".repeat(20_000);
+        fs::write(dir.path().join("f.txt"), format!("a\n{long}\nlast\n")).unwrap();
+
+        let (first, next) = (page(dir.path(), "f.txt", 1), 2);
+        assert_eq!(read_on(&first), Some(("a", next)));
+        let text = page(dir.path(), "f.txt", next);
+        let (shown, next) = read_on(&text).unwrap();
+        assert!(shown.len() > 49_000, "{}", shown.len());
+        assert!(shown.chars().all(|c| c == '\u{1F600}'));
+        assert!(
+            text.contains("[Line 2 of 3 is 80,000 bytes long. Only its first "),
+            "{}",
+            &text[shown.len()..]
+        );
+        assert_eq!(page(dir.path(), "f.txt", next), "last\n");
+
+        fs::write(dir.path().join("one.txt"), "a".repeat(50_001)).unwrap();
+        let only = page(dir.path(), "one.txt", 1);
+        assert!(only.ends_with(" Show another part of it with shell.]"));
     }
 
     /// `end_line` before `start_line` has always been an empty
@@ -664,99 +717,14 @@ mod tests {
         assert_eq!(out.text, "a");
     }
 
-    /// The byte cap lands mid-character on one newline-free line of
-    /// 4-byte characters: the tool keeps the whole characters that
-    /// fit instead of rejecting the file as binary.
-    #[test]
-    fn truncates_single_long_line_of_four_byte_chars() {
-        let dir = tempfile::tempdir().unwrap();
-        let line = "\u{1F600}".repeat(MAX_BYTES / 4 + 10);
-        fs::write(dir.path().join("emoji.txt"), &line).unwrap();
-        let out = run(
-            &ReadTool::default(),
-            dir.path(),
-            serde_json::json!({"path":"emoji.txt"}),
-        )
-        .unwrap();
-        assert!(out.text.contains("truncated"), "{}", &out.text[..100]);
-        let body = out.text.split("\n\n[... truncated").next().unwrap();
-        assert!(
-            body.chars().all(|c| c == '\u{1F600}'),
-            "the cut keeps whole characters, got {} bytes",
-            body.len()
-        );
-        assert_eq!(body.len(), MAX_BYTES, "{}", body.len());
-    }
-
-    /// Earlier lines shrink the budget, moving the gather cap onto a
-    /// 3-byte character: the same whole-character cut applies.
-    #[test]
-    fn truncates_multibyte_line_after_earlier_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let line = "\u{2022}".repeat(MAX_BYTES / 3 + 10);
-        fs::write(dir.path().join("f.txt"), format!("a\n{line}")).unwrap();
-        let out = run(
-            &ReadTool::default(),
-            dir.path(),
-            serde_json::json!({"path":"f.txt"}),
-        )
-        .unwrap();
-        assert!(out.text.contains("truncated"), "{}", &out.text[..100]);
-        let body = out.text.split("\n\n[... truncated").next().unwrap();
-        assert!(body.starts_with("a\n"), "{}", &body[..20]);
-        assert!(
-            body[2..].chars().all(|c| c == '\u{2022}'),
-            "the cut keeps whole characters, got {} bytes",
-            body.len()
-        );
-        assert_eq!(body.len(), MAX_BYTES, "{}", body.len());
-    }
-
-    /// A valid line whose budget lands mid-character takes the `Ok`
-    /// truncation branch: the cut walks back to the boundary itself,
-    /// independently of the torn-tail `Err` branch.
-    #[test]
-    fn truncation_walks_back_to_a_boundary_inside_a_valid_line() {
-        let dir = tempfile::tempdir().unwrap();
-        let body = format!("a\n{}\u{e9}y\n", "x".repeat(MAX_BYTES - 2));
-        fs::write(dir.path().join("f.txt"), &body).unwrap();
-        let out = run(
-            &ReadTool::default(),
-            dir.path(),
-            serde_json::json!({"path":"f.txt"}),
-        )
-        .unwrap();
-        assert!(out.text.contains("truncated"), "{}", &out.text[..100]);
-        let shown = out.text.split("\n\n[... truncated").next().unwrap();
-        assert_eq!(shown.len(), MAX_BYTES, "{}", shown.len());
-        assert!(shown.ends_with('x'), "{}", &shown[shown.len() - 20..]);
-    }
-
-    /// Valid UTF-8 whose end lands exactly on the gather cap is
-    /// legitimately truncated: EOF at the cap is not a torn file.
-    #[test]
-    fn valid_utf8_ending_exactly_at_the_cap_is_truncated() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("big.txt"), "a".repeat(MAX_BYTES + 1)).unwrap();
-        let out = run(
-            &ReadTool::default(),
-            dir.path(),
-            serde_json::json!({"path":"big.txt"}),
-        )
-        .unwrap();
-        assert!(out.text.contains("truncated"), "{}", &out.text[..100]);
-        let body = out.text.split("\n\n[... truncated").next().unwrap();
-        assert_eq!(body.len(), MAX_BYTES, "{}", body.len());
-    }
-
     /// Invalid bytes before the cap are still a binary file: the
     /// oversized-line tolerance must not loosen the rejection.
     #[test]
     fn a_long_line_with_invalid_utf8_is_still_rejected() {
         let dir = tempfile::tempdir().unwrap();
-        let mut bytes = vec![b'x'; MAX_BYTES / 2];
+        let mut bytes = vec![b'x'; 25_000];
         bytes.extend_from_slice(&[0xff, 0xfe]);
-        bytes.resize(bytes.len() + MAX_BYTES, b'y');
+        bytes.resize(75_000, b'y');
         fs::write(dir.path().join("bin.txt"), &bytes).unwrap();
         let err = run(
             &ReadTool::default(),
@@ -793,9 +761,8 @@ mod tests {
     #[test]
     fn an_incomplete_sequence_at_eof_on_the_cap_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
-        let mut bytes = vec![b'a'; MAX_BYTES - 2];
+        let mut bytes = vec![b'a'; 49_999];
         bytes.extend_from_slice(&[0xf0, 0x9f, 0x98]);
-        assert_eq!(bytes.len(), MAX_BYTES + 1);
         fs::write(dir.path().join("torn.txt"), &bytes).unwrap();
         let out = run(
             &ReadTool::default(),
@@ -1160,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    fn read_does_not_claim_truncation_for_an_in_range_slice() {
+    fn a_range_that_fits_has_no_note() {
         let dir = tempfile::tempdir().unwrap();
         big_numbered_file(dir.path());
         let out = run(
@@ -1171,7 +1138,7 @@ mod tests {
         .unwrap();
         assert_eq!(out.text.lines().count(), 5, "{}", out.text);
         assert!(out.text.starts_with("L000001 "), "{}", out.text);
-        assert!(!out.text.contains("truncated"), "{}", out.text);
+        assert!(!out.text.contains('['), "{}", out.text);
     }
 
     #[test]

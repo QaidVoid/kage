@@ -51,7 +51,7 @@ fn supported_settings_match_the_complete_native_snapshot() {
         permissions.tools."s.one__tool.name".default = "ask"
         permissions.mcp."*" = "deny"
         shell.scrub_env = ["SYNTHETIC"]
-        tools.read.max_bytes = 1024
+        tools.edit.max_bytes = 1024
         tools.other."s.one__tool.name".enabled = false
         tools.generate_speech.voice = "local"
         tools.generate_speech.timeout_secs = 5
@@ -503,7 +503,7 @@ fn range_repairs_are_material_but_bad_authority_and_wrong_types_are_not_repaired
         let mut layers = Layers {
             user: fields(json!({
                 "mcp":{"servers":{"fixture":{"url":"https://fixture.invalid","startup_timeout_secs":-1}}},
-                "tools":{"read":{"max_bytes":-1},"web_fetch":{"max_redirects":4_294_967_296_u64}},
+                "tools":{"edit":{"max_bytes":-1},"web_fetch":{"max_redirects":4_294_967_296_u64}},
                 "providers":{"native":{"models":[{"id":"m","max_output":4_294_967_296_u64}]}}
             })),
             ..Layers::default()
@@ -513,7 +513,7 @@ fn range_repairs_are_material_but_bad_authority_and_wrong_types_are_not_repaired
         };
         assert!(load(&layers).is_err());
         jail.set_env("KAGE_MCP__SERVERS__FIXTURE__STARTUP_TIMEOUT_SECS", "2");
-        jail.set_env("KAGE_TOOLS__READ__MAX_BYTES", "1200");
+        jail.set_env("KAGE_TOOLS__EDIT__MAX_BYTES", "1200");
         jail.set_env("KAGE_TOOLS__WEB_FETCH__MAX_REDIRECTS", "3");
         jail.set_env(
             "KAGE_PROVIDERS__NATIVE__MODELS",
@@ -525,7 +525,7 @@ fn range_repairs_are_material_but_bad_authority_and_wrong_types_are_not_repaired
             repaired.config.mcp.servers["fixture"].startup_timeout_secs,
             Some(2)
         );
-        assert_eq!(repaired.config.tools.read.max_bytes, 1200);
+        assert_eq!(repaired.config.tools.edit.max_bytes, 1200);
         assert_eq!(repaired.config.tools.web_fetch.max_redirects, 3);
         assert_eq!(
             repaired.config.providers.overrides["native"].models[0].max_output,
@@ -533,17 +533,17 @@ fn range_repairs_are_material_but_bad_authority_and_wrong_types_are_not_repaired
         );
         for path in [
             &["mcp", "servers", "fixture", "startup_timeout_secs"][..],
-            &["tools", "read", "max_bytes"],
+            &["tools", "edit", "max_bytes"],
             &["tools", "web_fetch", "max_redirects"],
             &["providers", "native", "models", "0", "max_output"],
         ] {
             assert_eq!(repaired.origin(path), Origin::Environment);
         }
-        jail.set_env("KAGE_TOOLS__READ__MAX_BYTES", "invalid");
+        jail.set_env("KAGE_TOOLS__EDIT__MAX_BYTES", "invalid");
         assert!(env_overrides_active(&load(&layers)));
         assert!(load(&layers).is_err());
-        jail.set_env("KAGE_TOOLS__READ__MAX_BYTES", "1200");
-        layers.user = fields(json!({"tools":{"read":{"max_bytes":"1200"}}}));
+        jail.set_env("KAGE_TOOLS__EDIT__MAX_BYTES", "1200");
+        layers.user = fields(json!({"tools":{"edit":{"max_bytes":"1200"}}}));
         assert!(matches!(
             load(&layers),
             Err(Error::Unsupported(Origin::User))

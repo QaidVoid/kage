@@ -163,7 +163,7 @@ struct Tools {
     rename: Option<Map<Str, Str>>
     max_output_bytes: Option<Int>
     max_output_lines: Option<Int>
-    read: Option<FileTool>
+    read: Option<Toggle>
     edit: Option<FileTool>
     grep: Option<Grep>
     find: Option<Listing>

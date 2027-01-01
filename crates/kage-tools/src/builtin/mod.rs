@@ -125,7 +125,7 @@ pub fn configured_registry(tools: &ToolsConfig, shell: &ShellConfig) -> ToolRegi
         .with_env_scrub(&shell.scrub_env)
         .with_shell(shell.program.as_deref());
     ToolRegistry::new()
-        .with(Arc::new(ReadTool::new(&tools.read)))
+        .with(Arc::new(ReadTool::new(tools.output)))
         .with(Arc::new(WriteTool))
         .with(Arc::new(EditTool::new(&tools.edit)))
         .with(Arc::new(shell_tool))
@@ -290,7 +290,11 @@ mod tests {
     #[test]
     fn default_descriptions_keep_their_wording() {
         let r = builtin_registry();
-        assert!(spec(&r, "read").description.contains("capped at 2MB"));
+        assert!(
+            spec(&r, "read")
+                .description
+                .contains("2,000 lines or 50KB.")
+        );
         assert!(
             spec(&r, "grep")
                 .description
@@ -402,7 +406,7 @@ mod tests {
             r#"
             tools.rename.shell = "run"
             tools.shell = { description = "Run one command.", timeout_ms = 300000 }
-            tools.read.max_bytes = 500000
+            tools.max_output_bytes = 30000
             tools.grep.max_matches = 50
             tools.find.max_entries = 10
             tools.web_fetch = { max_bytes = 1000000, max_bytes_limit = 3000000 }
@@ -421,7 +425,11 @@ mod tests {
             shell.schema
         );
         assert_eq!(spec(&r, "write").description, "Write a file.");
-        assert!(spec(&r, "read").description.contains("capped at 500KB"));
+        assert!(
+            spec(&r, "read")
+                .description
+                .contains("2,000 lines or 30KB.")
+        );
         let grep = spec(&r, "grep");
         assert!(grep.description.contains("Capped at 50 matches"));
         assert!(

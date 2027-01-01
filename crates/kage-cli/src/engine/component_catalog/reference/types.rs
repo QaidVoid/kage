@@ -276,19 +276,6 @@ pub(super) static TYPES: &[TypeDecl] = &[
         shape: Shape::Struct(&[ENABLED, DESCRIPTION]),
     },
     TypeDecl {
-        name: "ReadTool",
-        doc: "The settings of the `read` tool.",
-        shape: Shape::Struct(&[
-            ENABLED,
-            DESCRIPTION,
-            field(
-                "max_bytes",
-                "ByteLimit",
-                "Bytes one read returns before it is cut.",
-            ),
-        ]),
-    },
-    TypeDecl {
         name: "EditTool",
         doc: "The settings of the `edit` tool.",
         shape: Shape::Struct(&[

@@ -8,9 +8,8 @@ use std::collections::BTreeMap;
 use kage_core::agents::{AgentDef, Isolation};
 use kage_core::config::{
     AcpAgent, AcpConfig, AgentsConfig, BuiltinProviderOverride, CustomProviderModel,
-    EditToolConfig, GrepToolConfig, ListingToolConfig, MediaToolConfig, ReadToolConfig,
-    SearchEngine, ShellConfig, ShellToolConfig, SpeechToolConfig, ToolToggle, WebFetchToolConfig,
-    WebSearchConfig,
+    EditToolConfig, GrepToolConfig, ListingToolConfig, MediaToolConfig, SearchEngine, ShellConfig,
+    ShellToolConfig, SpeechToolConfig, ToolToggle, WebFetchToolConfig, WebSearchConfig,
 };
 use kage_core::keymap::ActionDef;
 use kage_core::permissions::{
@@ -35,7 +34,6 @@ pub(super) fn typed(settings: &Settings<'_>) -> Result<(&'static str, Literal), 
     let record = match settings {
         Settings::None => record(NO_SETTINGS, []),
         Settings::Permissions(config) => permissions(config),
-        Settings::Read(config) => read(config)?,
         Settings::Edit(config) => edit(config)?,
         Settings::Grep(config) => grep(config)?,
         Settings::Listing(config) => listing(config)?,
@@ -213,22 +211,6 @@ fn permission_action(action: PermissionAction) -> Literal {
         PermissionAction::Deny => "deny",
     };
     variant("PermissionAction", name)
-}
-
-fn read(config: &ReadToolConfig) -> Result<Record, String> {
-    let ReadToolConfig {
-        enabled,
-        description,
-        max_bytes,
-    } = config;
-    Ok(record(
-        "ReadTool",
-        [
-            ("enabled", Literal::Bool(*enabled)),
-            ("description", optional(description.as_deref())),
-            ("max_bytes", int(*max_bytes)?),
-        ],
-    ))
 }
 
 fn edit(config: &EditToolConfig) -> Result<Record, String> {

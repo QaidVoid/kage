@@ -213,8 +213,8 @@ impl SpeechToolConfig {
 }
 
 pub use crate::tools_config::{
-    EditToolConfig, GrepToolConfig, ListingToolConfig, ReadToolConfig, SearchEngine,
-    ShellToolConfig, ToolToggle, ToolsConfig, WebFetchToolConfig, WebSearchConfig,
+    EditToolConfig, GrepToolConfig, ListingToolConfig, SearchEngine, ShellToolConfig, ToolToggle,
+    ToolsConfig, WebFetchToolConfig, WebSearchConfig,
 };
 
 /// The directory `$env_var` names, with quotes and padding stripped

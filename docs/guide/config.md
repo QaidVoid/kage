@@ -329,8 +329,8 @@ after the change.
 ## built-in tools
 
 Every tool the model can call has a table keyed by its real name (never
-a `tools.rename` target). The tools with settings of their own, listed
-below, are at `tools.<name>`, and every other tool is at
+a `tools.rename` target). `read` and the tools with settings of their
+own, listed below, are at `tools.<name>`, and every other tool is at
 `tools.other.<name>`. Two keys work for any tool, built-in or MCP:
 
 - `enabled = false` removes the tool. The model never sees it, and a
@@ -366,7 +366,6 @@ a Brave search is clamped to 20 whatever the config says.
 
 | Table | Key | Default | What it bounds |
 | --- | --- | --- | --- |
-| `tools.read` | `max_bytes` | 2000000 | bytes one read returns before it is cut |
 | `tools.edit` | `max_bytes` | 2000000 | largest file the tool will edit |
 | `tools.grep` | `max_matches` | 1000 | matches when the call sets no `max_matches` |
 | | `max_line_chars` | 300 | characters kept of one matching line |
@@ -424,7 +423,9 @@ A result that is over either of them keeps its start and its end, with
 one line between them that says how much was left out. Most tools keep
 the first two thirds and the last third. A shell command keeps the first
 quarter and the last three quarters, because errors come last. The
-output of a command you run with `!` is cut the same way.
+output of a command you run with `!` is cut the same way. A long file
+is not cut. `read` returns it in pages, and the last line of each page
+says with which `start_line` to read on.
 
 Nothing is lost in a recorded session. kage first writes the whole
 result to a file in the folder of the session,

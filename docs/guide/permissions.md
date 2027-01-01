@@ -459,7 +459,9 @@ None of this is a sandbox: `shell`, MCP servers and external ACP
 agents reach the whole filesystem. Guard `shell` with
 [rules for commands](#rules-for-commands).
 A [worktree agent](/guide/agents#worktree-agents) is the exception:
-its file tools stay inside its own checkout.
+its file tools stay inside its own checkout. Outside it, `read` and
+`grep` only reach the [saved outputs](/guide/config#how-much-of-a-result-the-model-reads)
+of its own session.
 
 The `confine_paths` setting of earlier versions is gone, and kage
 ignores it in an existing config.

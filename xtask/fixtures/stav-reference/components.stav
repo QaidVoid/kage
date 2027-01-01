@@ -84,16 +84,6 @@ struct ToolToggle {
     description: Option<Text>
 }
 
-## The settings of the `read` tool.
-struct ReadTool {
-    ## Whether the model is offered the tool at all.
-    enabled: Bool
-    ## Replaces the description the model reads.
-    description: Option<Text>
-    ## Bytes one read returns before it is cut.
-    max_bytes: ByteLimit
-}
-
 ## The settings of the `edit` tool.
 struct EditTool {
     ## Whether the model is offered the tool at all.
@@ -578,11 +568,7 @@ struct Components {
     ## Keeps the native quit, cancel and approval controls within the user's reach.
     host_recovery_shell: NoSettings as "host:recovery_shell" = NoSettings {}
     ## Reads a file.
-    tool_read: ReadTool as "tool:read" = ReadTool {
-        enabled = true
-        description = none
-        max_bytes = 2000000
-    }
+    tool_read: ToolToggle as "tool:read" = ToolToggle { enabled = true, description = none }
     ## Writes a whole file.
     tool_write: ToolToggle as "tool:write" = ToolToggle { enabled = true, description = none }
     ## Changes parts of a file.

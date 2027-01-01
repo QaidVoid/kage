@@ -344,7 +344,7 @@ fn tool(key: &str, value: &Value) -> bool {
                 (_, "description") | ("web_search", "engine" | "url" | "api_key_env") => {
                     value.is_string()
                 }
-                ("read" | "edit" | "web_fetch", "max_bytes")
+                ("edit" | "web_fetch", "max_bytes")
                 | ("grep", "max_matches" | "max_line_chars")
                 | ("find" | "ls", "max_entries")
                 | ("shell", "timeout_ms")

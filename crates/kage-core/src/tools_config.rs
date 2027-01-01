@@ -61,8 +61,8 @@ pub struct ToolsConfig {
     #[serde(flatten, skip_serializing_if = "OutputLimits::is_default")]
     pub output: OutputLimits,
     /// `tools.read`.
-    #[serde(skip_serializing_if = "ReadToolConfig::is_default")]
-    pub read: ReadToolConfig,
+    #[serde(skip_serializing_if = "ToolToggle::is_default")]
+    pub read: ToolToggle,
     /// `tools.edit`.
     #[serde(skip_serializing_if = "EditToolConfig::is_default")]
     pub edit: EditToolConfig,
@@ -138,6 +138,14 @@ impl Default for ToolToggle {
     }
 }
 
+impl ToolToggle {
+    /// Whether the defaults are in effect.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Declares a per-tool settings struct: `enabled` and `description`
 /// plus the tool's own limits, each with its default.
 macro_rules! tool_config {
@@ -184,15 +192,6 @@ macro_rules! tool_config {
             }
         }
     };
-}
-
-tool_config! {
-    /// `tools.read`.
-    ReadToolConfig {
-        /// Bytes one read returns before it is cut, with a footer
-        /// saying so. Default 2000000.
-        max_bytes: u64 = 2_000_000,
-    }
 }
 
 tool_config! {
@@ -355,7 +354,7 @@ impl ToolsConfig {
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                 };
-                (toggle != ToolToggle::default()).then_some((name, toggle))
+                (!toggle.is_default()).then_some((name, toggle))
             })
             .collect()
     }
@@ -395,7 +394,6 @@ impl ToolsConfig {
             }
         }
         let positive = [
-            ("read", "max_bytes", self.read.max_bytes),
             ("edit", "max_bytes", self.edit.max_bytes),
             ("grep", "max_matches", self.grep.max_matches),
             ("grep", "max_line_chars", self.grep.max_line_chars as u64),
@@ -436,7 +434,6 @@ impl ToolsConfig {
         // keeping it under a ceiling leaves room for the `+ 1` a tool
         // adds to its budget without overflowing a `usize`.
         for (tool, key, value) in [
-            ("read", "max_bytes", self.read.max_bytes),
             ("edit", "max_bytes", self.edit.max_bytes),
             ("web_fetch", "max_bytes", self.web_fetch.max_bytes),
             (
@@ -495,7 +492,7 @@ mod tests {
             tools.web_search.count = 5
             tools.shell.description = "Run it."
             tools.shell.timeout_ms = 300000
-            tools.read.max_bytes = 500
+            tools.edit.max_bytes = 500
             tools.other.ask_user_question.enabled = false
             tools.other.github__create_issue.description = "Open an issue."
             "#,
@@ -506,7 +503,7 @@ mod tests {
         assert_eq!(t.web_search.count, 5);
         assert_eq!(t.web_search.max_count, 20);
         assert_eq!(t.shell.timeout_ms, 300_000);
-        assert_eq!(t.read.max_bytes, 500);
+        assert_eq!(t.edit.max_bytes, 500);
         assert!(!t.other.contains_key("rename"));
         assert!(!t.other.contains_key("shell"));
         assert_eq!(
@@ -555,7 +552,7 @@ mod tests {
     #[test]
     fn rejects_unusable_values() {
         for (toml, needle) in [
-            ("tools.read.max_bytes = 0\n", "tools.read max_bytes"),
+            ("tools.edit.max_bytes = 0\n", "tools.edit max_bytes"),
             ("tools.max_output_bytes = 0\n", "from 4000 to 2000000"),
             ("tools.max_output_bytes = 2000001\n", "from 4000 to 2000000"),
             ("tools.max_output_lines = 19\n", "must be at least 20"),
@@ -572,7 +569,7 @@ mod tests {
                 "max_bytes_limit",
             ),
             ("tools.web_search.count = 30\n", "max_count"),
-            ("tools.read.max_bytes = 1099511627776\n", "byte ceiling"),
+            ("tools.edit.max_bytes = 1099511627776\n", "byte ceiling"),
         ] {
             let err = load(toml).tools.validate().unwrap_err().to_string();
             assert!(err.contains(needle), "{toml}: {err}");

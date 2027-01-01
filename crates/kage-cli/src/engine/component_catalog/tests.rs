@@ -178,7 +178,6 @@ fn position(catalog: &Catalog, id: ComponentId) -> usize {
 /// The `enabled` and `description` pair of a tool's typed settings.
 fn toggle(settings: Settings<'_>) -> Option<ToolToggle> {
     let (enabled, description) = match settings {
-        Settings::Read(c) => (c.enabled, c.description.clone()),
         Settings::Edit(c) => (c.enabled, c.description.clone()),
         Settings::Grep(c) => (c.enabled, c.description.clone()),
         Settings::Listing(c) => (c.enabled, c.description.clone()),

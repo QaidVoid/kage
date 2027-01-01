@@ -15,8 +15,8 @@ use kage_core::SessionId;
 use kage_core::agents::{AgentDef, AgentDefs};
 use kage_core::config::{
     AcpConfig, AgentsConfig, BuiltinProviderOverride, Config, EditToolConfig, GrepToolConfig,
-    ListingToolConfig, MediaToolConfig, ReadToolConfig, ShellConfig, ShellToolConfig,
-    SpeechToolConfig, ToolToggle, WebFetchToolConfig, WebSearchConfig,
+    ListingToolConfig, MediaToolConfig, ShellConfig, ShellToolConfig, SpeechToolConfig, ToolToggle,
+    WebFetchToolConfig, WebSearchConfig,
 };
 use kage_core::keymap::{ACTIONS, ActionDef};
 use kage_core::permissions::{PermissionMode, PermissionsConfig};
@@ -197,7 +197,6 @@ impl ToolId {
         let tools = &config.tools;
         let toggle = || tools.toggles().remove(self.name()).unwrap_or_default();
         match self {
-            Self::Read => Settings::Read(&tools.read),
             Self::Edit => Settings::Edit(&tools.edit),
             Self::Shell => Settings::Shell {
                 tool: &tools.shell,
@@ -216,7 +215,8 @@ impl ToolId {
                 toggle: toggle(),
                 limits: &config.agents,
             },
-            Self::Write
+            Self::Read
+            | Self::Write
             | Self::TodoList
             | Self::SendMessage
             | Self::AskUserQuestion
@@ -360,8 +360,6 @@ pub(crate) enum Settings<'a> {
     None,
     /// `permissions`.
     Permissions(&'a PermissionsConfig),
-    /// `tools.read`.
-    Read(&'a ReadToolConfig),
     /// `tools.edit`.
     Edit(&'a EditToolConfig),
     /// `tools.grep`.

@@ -44,7 +44,6 @@ agents.timeout = 9
 agents.budget = 10
 tools.read.enabled = false
 tools.read.description = "caf\u{e9}\n\ttab"
-tools.read.max_bytes = 11
 tools.other.write.enabled = false
 tools.other.write.description = "write fixture"
 tools.edit.description = "edit fixture"
@@ -256,7 +255,6 @@ fn assert_settings(value: &stav::Value, settings: &Settings<'_>) {
             assert_eq!(value, &nothing);
         }
         Settings::Permissions(native) => assert_native(value, *native),
-        Settings::Read(native) => assert_native(value, *native),
         Settings::Edit(native) => assert_native(value, *native),
         Settings::Grep(native) => assert_native(value, *native),
         Settings::Listing(native) => assert_native(value, *native),
@@ -360,14 +358,14 @@ permissions.tools.shell = {}
 #[test]
 fn values_of_the_wrong_type_are_rejected() {
     let prelude = builtin_prelude();
-    let valid = evaluate(&prelude, "tool_read.max_bytes = 5\n").unwrap();
-    let read = setting(&valid, "tool:read");
-    assert_eq!(part(read, "max_bytes"), &stav::Value::Int(5));
+    let valid = evaluate(&prelude, "tool_edit.max_bytes = 5\n").unwrap();
+    let edit = setting(&valid, "tool:edit");
+    assert_eq!(part(edit, "max_bytes"), &stav::Value::Int(5));
 
     for source in [
-        "tool_read.max_bytes = \"many\"",
-        "tool_read.max_bytes = 0",
-        "tool_read.max_bytes = 1073741825",
+        "tool_edit.max_bytes = \"many\"",
+        "tool_edit.max_bytes = 0",
+        "tool_edit.max_bytes = 1073741825",
         "tool_read.description = \" \"",
         "tool_read.timeout_ms = 1",
         "tool_read = NoSettings {}",
@@ -478,7 +476,7 @@ fn the_page_lists_every_component_and_type() {
             decl.name
         );
     }
-    assert!(page.contains("\ntool:read = ReadTool { enabled = true, "));
+    assert!(page.contains("\ntool:read = ToolToggle { enabled = true, "));
 }
 
 #[test]
@@ -735,10 +733,10 @@ fn settings_without_a_typed_form_are_refused() {
     assert!(settings::typed(&Settings::Slot(nested.into())).is_err());
 
     let mut config = Config::default();
-    config.tools.read.max_bytes = u64::MAX;
+    config.tools.edit.max_bytes = u64::MAX;
     let refused = reference(&config, TYPES).err();
     assert!(
-        matches!(&refused, Some(ReferenceError::Settings { component, .. }) if component == "tool:read"),
+        matches!(&refused, Some(ReferenceError::Settings { component, .. }) if component == "tool:edit"),
         "{refused:?}"
     );
 }

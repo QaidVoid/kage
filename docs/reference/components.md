@@ -36,7 +36,7 @@ host:approval = Permissions {
 
 | component | settings | description | requires | owns |
 | --- | --- | --- | --- | --- |
-| `tool:read` | `ReadTool` | Reads a file. | `host:approval` |  |
+| `tool:read` | `ToolToggle` | Reads a file. | `host:approval` |  |
 | `tool:write` | `ToolToggle` | Writes a whole file. | `host:approval` |  |
 | `tool:edit` | `EditTool` | Changes parts of a file. | `host:approval` |  |
 | `tool:shell` | `Shell` | Runs a command. | `host:approval` |  |
@@ -60,7 +60,7 @@ host:approval = Permissions {
 These are the default settings.
 
 ```text
-tool:read = ReadTool { enabled = true, description = none, max_bytes = 2000000 }
+tool:read = ToolToggle { enabled = true, description = none }
 tool:write = ToolToggle { enabled = true, description = none }
 tool:edit = EditTool { enabled = true, description = none, max_bytes = 2000000 }
 tool:shell = Shell {
@@ -868,16 +868,6 @@ The settings every tool takes.
 | --- | --- | --- |
 | `enabled` | `Bool` | Whether the model is offered the tool at all. |
 | `description` | `Option<Text>` | Replaces the description the model reads. |
-
-### `ReadTool`
-
-The settings of the `read` tool.
-
-| field | type | description |
-| --- | --- | --- |
-| `enabled` | `Bool` | Whether the model is offered the tool at all. |
-| `description` | `Option<Text>` | Replaces the description the model reads. |
-| `max_bytes` | `ByteLimit` | Bytes one read returns before it is cut. |
 
 ### `EditTool`
 

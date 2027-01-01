@@ -211,7 +211,7 @@ pub(super) const EXTENSION: &str = r#"# Handler addresses name module functions 
 # a hook handler may instead take the tagged `HookInput`.
 ## A command may insert text into the prompt draft, show text to the
 ## client that ran it, and use every effect below.
-type CommandEffect = insert(text: Str) | show(text: Str) | ask(dialog: Dialog, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CommandEffect>>) | note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str) | store(name: Str, value: Str) | forget(name: Str) | session_store(name: Str, value: Str) | session_forget(name: Str) | turn_field(name: Str, text: Str) | write_file(path: Str, text: Str) | read_sessions(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_entries(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_usage(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_options(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_themes(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_highlight(group: Str, state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_env(name: Str, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CommandEffect>>) | read_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CommandEffect>>) | read_session_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CommandEffect>>) | read_clock(state: Str = "", next: FnName<Fn(Str, Clock) -> List<CommandEffect>>) | read_file(path: Str, state: Str = "", next: FnName<Fn(Str, FileReply) -> List<CommandEffect>>) | http(url: Str, method: Str = "GET", headers: Map<Str, Str> = {}, body: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, HttpReply) -> List<CommandEffect>>) | run(program: Str, args: List<Str> = [], stdin: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, RunReply) -> List<CommandEffect>>)
+type CommandEffect = insert(text: Str) | show(text: Str) | ask(dialog: Dialog, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CommandEffect>>) | note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str) | store(name: Str, value: Str) | forget(name: Str) | session_store(name: Str, value: Str) | session_forget(name: Str) | turn_field(name: Str, text: Str) | write_file(path: Str, text: Str) | read_sessions(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_entries(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_usage(state: Str = "", next: FnName<Fn(Str, SessionUsage) -> List<CommandEffect>>) | read_options(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_themes(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_highlight(group: Str, state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_env(name: Str, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CommandEffect>>) | read_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CommandEffect>>) | read_session_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CommandEffect>>) | read_clock(state: Str = "", next: FnName<Fn(Str, Clock) -> List<CommandEffect>>) | read_file(path: Str, state: Str = "", next: FnName<Fn(Str, FileReply) -> List<CommandEffect>>) | http(url: Str, method: Str = "GET", headers: Map<Str, Str> = {}, body: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, HttpReply) -> List<CommandEffect>>) | run(program: Str, args: List<Str> = [], stdin: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, RunReply) -> List<CommandEffect>>)
 ## `ask` opens a dialog on the client that ran the command and hands
 ## `state` and the answer to `next`, whose effects follow. The answer is
 ## the `value` of the picked choice, `yes` for a confirmed question, or
@@ -237,14 +237,14 @@ type StatusEffect = badge(text: Str)
 ## now, after `delay_ms`, or every `every_ms`, which is at least 50. A
 ## pending run of the same timer is replaced, and `cancel` drops it. A
 ## timer whose handler fails does not run again.
-type Effect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str) | store(name: Str, value: Str) | forget(name: Str) | session_store(name: Str, value: Str) | session_forget(name: Str) | turn_field(name: Str, text: Str) | write_file(path: Str, text: Str) | read_sessions(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_entries(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_usage(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_options(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_themes(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_highlight(group: Str, state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_env(name: Str, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<Effect>>) | read_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<Effect>>) | read_session_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<Effect>>) | read_clock(state: Str = "", next: FnName<Fn(Str, Clock) -> List<Effect>>) | read_file(path: Str, state: Str = "", next: FnName<Fn(Str, FileReply) -> List<Effect>>) | http(url: Str, method: Str = "GET", headers: Map<Str, Str> = {}, body: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, HttpReply) -> List<Effect>>) | run(program: Str, args: List<Str> = [], stdin: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, RunReply) -> List<Effect>>)
+type Effect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str) | store(name: Str, value: Str) | forget(name: Str) | session_store(name: Str, value: Str) | session_forget(name: Str) | turn_field(name: Str, text: Str) | write_file(path: Str, text: Str) | read_sessions(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_entries(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_usage(state: Str = "", next: FnName<Fn(Str, SessionUsage) -> List<Effect>>) | read_options(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_themes(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_highlight(group: Str, state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_env(name: Str, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<Effect>>) | read_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<Effect>>) | read_session_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<Effect>>) | read_clock(state: Str = "", next: FnName<Fn(Str, Clock) -> List<Effect>>) | read_file(path: Str, state: Str = "", next: FnName<Fn(Str, FileReply) -> List<Effect>>) | http(url: Str, method: Str = "GET", headers: Map<Str, Str> = {}, body: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, HttpReply) -> List<Effect>>) | run(program: Str, args: List<Str> = [], stdin: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, RunReply) -> List<Effect>>)
 ## A timer handler receives the payload it was armed with.
 ## An effect with `next` asks for something and hands `state` and the
 ## answer to the function `next`, whose effects follow. In a command the
 ## effects after it wait for the answer. Elsewhere `read_file`, `http`
 ## and `run` let them go on, and `next` runs when the answer is there.
-## `read_sessions`, `read_entries`, `read_usage`, `read_options`,
-## `read_themes` and `read_highlight` answer with JSON text.
+## `read_sessions`, `read_entries`, `read_options`, `read_themes` and
+## `read_highlight` answer with JSON text.
 ## `read_env(name)` answers with a variable of the session's environment
 ## and needs the grant `env:<name>`.
 ## `store(name, value)` keeps a text between runs of kage, `forget(name)`
@@ -271,6 +271,49 @@ type RunReply = exited(code: Int, stdout: Str, stderr: Str, truncated: Bool) | f
 struct Clock {
     unix_ms: Int
     local: Str
+}
+## Tokens of one reply or of several. The four do not overlap.
+struct TokenCount {
+    input: Int
+    output: Int
+    cache_read: Int
+    cache_write: Int
+}
+## One finished reply of the model. `cost` is in USD, and none when kage
+## knows no price. Both times count from sending the request, and
+## `first_token_ms` is none for a reply without text, thinking or calls.
+struct ModelReply {
+    id: Str
+    usage: TokenCount
+    model: Str
+    effort: Option<Str>
+    cost: Option<Float>
+    first_token_ms: Option<Int>
+    took_ms: Int
+}
+## How good a cost is. It is `incomplete` when some replies had no price.
+type CostStatus = recorded | estimated | incomplete
+## The answer to `read_usage`, also while a run goes on. The window is 0
+## when kage does not know it. `cache_expires_at` is when the provider
+## drops the cached prompt, in Unix milliseconds.
+struct SessionUsage {
+    total: TokenCount
+    context_used: Int
+    context_window: Int
+    context_estimated: Bool
+    cost: Float
+    cost_status: CostStatus
+    model: Str
+    effort: Option<Str>
+    limits: List<UsageLimit>
+    cache_expires_at: Option<Int>
+}
+## A usage limit the provider sent with the latest reply, as the percent
+## used and the time it is whole again, in Unix milliseconds.
+struct UsageLimit {
+    name: Str
+    used_percent: Float
+    resets_at: Option<Int>
 }
 ## The session effects act on the session the handler was called for.
 ## `fork(at)` forks it at the entry whose id starts with `at`, or at the
@@ -317,14 +360,14 @@ struct SlotRow {
 ## A hook handler takes the event's plain payload text in `run`, or
 ## its tagged input in `run_event`; exactly one of the two is set.
 ## A real host dispatch carries the event's own payload under the
-## `host` tag, or the spelled fields of `turn_end` and `agent_end`
-## when the payload has them; an emit's delivery carries the
+## `host` tag, or the spelled fields of `turn_end`, `agent_end` and
+## `message_end` when the payload has them; an emit's delivery carries the
 ## emitter's payload under the `emitted` tag, so a handler never
 ## reads a host field an emission did not supply. `matched` is the
 ## match value and `payload` the whole payload JSON; an emitted
 ## delivery names the emitter and carries the payload text in `data`.
 ## A custom event delivers the plain payload text, like `run`.
-type HookInput = host(event: Str, matched: Str, payload: Str) | turn_end(index: Int, had_tool_calls: Bool) | agent_end(ok: Bool) | emitted(origin: Str, emitter: Str, event: Str, matched: Str, data: Str)
+type HookInput = host(event: Str, matched: Str, payload: Str) | turn_end(index: Int, had_tool_calls: Bool) | agent_end(ok: Bool) | message_end(reply: ModelReply) | emitted(origin: Str, emitter: Str, event: Str, matched: Str, data: Str)
 struct Hook {
     run: Option<FnName<Fn(Str) -> List<Effect>>>
     run_event: Option<FnName<Fn(HookInput) -> List<Effect>>>
@@ -349,7 +392,7 @@ struct Command {
 ## could stand there instead. `value` takes the place of `replaces`,
 ## which is how the text before the cursor ends, or of its last word.
 ## The popup shows `label`, or else the value, and `detail` beside it.
-type CompleteEffect = offer(value: Str, label: Str = "", detail: Str = "", replaces: Option<Str> = none) | read_sessions(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_entries(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_usage(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_options(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_themes(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_highlight(group: Str, state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_env(name: Str, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CompleteEffect>>) | read_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CompleteEffect>>) | read_session_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CompleteEffect>>) | read_clock(state: Str = "", next: FnName<Fn(Str, Clock) -> List<CompleteEffect>>) | read_file(path: Str, state: Str = "", next: FnName<Fn(Str, FileReply) -> List<CompleteEffect>>) | http(url: Str, method: Str = "GET", headers: Map<Str, Str> = {}, body: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, HttpReply) -> List<CompleteEffect>>) | run(program: Str, args: List<Str> = [], stdin: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, RunReply) -> List<CompleteEffect>>)
+type CompleteEffect = offer(value: Str, label: Str = "", detail: Str = "", replaces: Option<Str> = none) | read_sessions(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_entries(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_usage(state: Str = "", next: FnName<Fn(Str, SessionUsage) -> List<CompleteEffect>>) | read_options(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_themes(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_highlight(group: Str, state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_env(name: Str, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CompleteEffect>>) | read_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CompleteEffect>>) | read_session_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CompleteEffect>>) | read_clock(state: Str = "", next: FnName<Fn(Str, Clock) -> List<CompleteEffect>>) | read_file(path: Str, state: Str = "", next: FnName<Fn(Str, FileReply) -> List<CompleteEffect>>) | http(url: Str, method: Str = "GET", headers: Map<Str, Str> = {}, body: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, HttpReply) -> List<CompleteEffect>>) | run(program: Str, args: List<Str> = [], stdin: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, RunReply) -> List<CompleteEffect>>)
 struct Completion {
     run: FnName<Fn(Str) -> List<CompleteEffect>>
 }

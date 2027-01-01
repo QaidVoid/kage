@@ -168,7 +168,7 @@ you typed.
 | `compact` | asks for a compaction | |
 | `read_sessions(state, next)` | [asks](#asking-for-something) for the open sessions as JSON | |
 | `read_entries(state, next)` | asks for the session's entries as JSON | `session_write` |
-| `read_usage(state, next)` | asks for the token usage as JSON | |
+| `read_usage(state, next)` | asks for the [numbers of the session](#numbers-of-a-session) | |
 | `set_option(name, value)` | sets an [option](/guide/config) of the running kage, with the value as text | |
 | `highlight(group, fg, bg, bold, italic, underline, dim, reverse, link)` | styles a highlight group | |
 | `read_options(state, next)` | asks for the option values as JSON | |
@@ -264,6 +264,57 @@ once. At most 16 can be busy in a project.
   that hold secrets, such as `.env`.
 - A package keeps at most 1 MiB, and no other package sees its texts.
   They are not encrypted, so do not keep secrets there.
+
+## numbers of a session
+
+`message_end` tells how one reply of the model went. A turn with tool
+calls has several replies. This hook, set with `run_event` in
+`init.stav`, shows the speed of the latest:
+
+```stav
+fn ended(input: HookInput) -> List<Effect> = match input {
+  message_end(reply) => [turn_field("speed", speed(reply))]
+  _ => []
+}
+
+fn speed(reply: ModelReply) -> Str =
+  let ms = reply.took_ms - (reply.first_token_ms ?? 0)
+  in if ms > 0 { "#{reply.usage.output * 1000 / ms} t/s" } else { "" }
+```
+
+A `ModelReply` has these fields:
+
+| Field | Value |
+| --- | --- |
+| `id` | the id of the message |
+| `usage` | the tokens of the reply, as `input`, `output`, `cache_read` and `cache_write` |
+| `model` | the model that answered, such as `anthropic/claude-opus-5-6` |
+| `effort` | the thinking level, or `none` |
+| `cost` | the price of the reply in USD, or `none` when kage knows no price |
+| `first_token_ms` | the time from sending the request to the first text, thinking or tool call, or `none` |
+| `took_ms` | the time from sending the request to the end of the reply |
+
+`read_usage` answers with the totals of the session, also while a run
+goes on, as a `SessionUsage`:
+
+| Field | Value |
+| --- | --- |
+| `total` | the tokens so far, as in `usage` above |
+| `context_used`, `context_window` | the tokens in the context and how many fit. The window is 0 when kage does not know it |
+| `context_estimated` | whether `context_used` is an estimate, as it is after a compaction |
+| `cost` | the cost so far in USD |
+| `cost_status` | `recorded`, `estimated`, or `incomplete` when some replies had no price |
+| `model`, `effort` | the model and thinking level of the session |
+| `limits` | the usage limits the provider sent with the latest reply, each with a `name`, `used_percent` from 0 to 100, and `resets_at` or `none` |
+| `cache_expires_at` | when the provider drops the cached prompt, or `none` when it does not say or nothing is cached |
+
+The times are in Unix milliseconds, like `unix_ms` of `read_clock`. The
+limits are named after what they count, such as `requests`, `tokens` or
+`input_tokens`. Those of a ChatGPT subscription are named after their
+window, such as `5h` or `7d`. Anthropic, OpenAI and compatible providers
+that send the same headers report limits. Only Anthropic's own API says
+how long it keeps the cache. Limits and cache are empty until the first
+reply after you open a session or switch its model.
 
 ## dialogs
 

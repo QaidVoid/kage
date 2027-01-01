@@ -44,6 +44,36 @@ pub struct TokenUsage {
     pub cache_write: u64,
 }
 
+/// How one reply of the model went: its timing, and the limits the
+/// provider reported with it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReplyStats {
+    /// Milliseconds from sending the request to the first piece of text,
+    /// thinking, media or a tool call. `None` when the reply had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    /// Milliseconds from sending the request to the end of the reply.
+    #[serde(default)]
+    pub took_ms: u64,
+    /// The provider's usage limits. Empty when it reports none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<RateLimit>,
+}
+
+/// One usage limit of the account a request ran on, as the provider
+/// reported it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RateLimit {
+    /// What is limited, such as `requests`, `input_tokens`, or `5h` for
+    /// the use within a window of five hours.
+    pub name: String,
+    /// The share already used, from 0 to 100.
+    pub used_percent: f64,
+    /// When the limit is whole again, where the provider says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// Output of a single tool execution carried back through the event stream.
 ///
 /// Tools may also emit progress via a separate channel during execution; this
@@ -443,6 +473,9 @@ pub enum LoopEvent {
         /// truncation is never mistaken for a complete answer.
         #[serde(default)]
         stop_reason: StopReason,
+        /// The timing of the reply and the limits that came with it.
+        #[serde(default)]
+        stats: ReplyStats,
     },
     /// Usage charged for a rejected provider response. Durable.
     ///
@@ -612,6 +645,7 @@ mod tests {
                 cache_write: 20,
             },
             stop_reason: StopReason::MaxTokens,
+            stats: crate::ReplyStats::default(),
         };
         let s = serde_json::to_string(&ev).unwrap();
         let back: LoopEvent = serde_json::from_str(&s).unwrap();
@@ -645,6 +679,7 @@ mod tests {
                 cache_write: 0,
             },
             stop_reason: StopReason::Other,
+            stats: crate::ReplyStats::default(),
         };
         let mut json = serde_json::to_value(&ev).unwrap();
         json.as_object_mut().unwrap().remove("stop_reason");

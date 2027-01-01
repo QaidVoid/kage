@@ -12217,6 +12217,7 @@ fn provider_retry_rolls_back_only_provisional_tool_ids() {
             id,
             usage: TokenUsage::default(),
             stop_reason: CoreStopReason::ToolUse,
+            stats: kage_core::ReplyStats::default(),
         };
         bridge_event(&mut bridge, h.id, retry_event());
         bridge_event(&mut bridge, h.id, LoopEvent::MessageStart { id: completed });
@@ -12596,6 +12597,7 @@ fn a_reused_tool_id_in_a_new_attempt_announces_a_fresh_call() {
                     id,
                     usage: TokenUsage::default(),
                     stop_reason: CoreStopReason::ToolUse,
+                    stats: kage_core::ReplyStats::default(),
                 },
             );
             bridge_event(

@@ -25,6 +25,8 @@ use kage_core::protocol::TurnField;
 use kage_core::sync::lock;
 use kage_core::{MessageId, SessionId};
 use kage_tools::Tool;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use stav::Value;
 
@@ -37,6 +39,7 @@ use crate::events::{SessionOpDecision, carries_context};
 use crate::hooks::{self, HookEntry, HookMode, HookRegistry, SharedHookRegistry};
 use crate::invocation::Invocation;
 use crate::mcp::SharedMcpRestart;
+use crate::numbers::{ModelReply, SessionUsage};
 use crate::options::Options;
 use crate::registry::{ArgKind, ArgSpec, Registry, SharedRegistry, parse_args, serialize_args};
 use crate::session_effects::{self, SessionAction, SessionPerformer, requires_session_write};
@@ -209,6 +212,11 @@ enum Work {
     Timer(usize, Timer),
 }
 
+/// `payload` read as a `T`, as the value a handler takes.
+fn typed<T: Serialize + DeserializeOwned>(payload: &Json) -> Option<Value> {
+    stav::to_value(&T::deserialize(payload).ok()?).ok()
+}
+
 /// The tagged input of a `run_event` handler. A field an event does not
 /// carry keeps the whole payload under the `host` tag.
 fn hook_input(event: &Event, payload: &str) -> Value {
@@ -239,6 +247,10 @@ fn hook_input(event: &Event, payload: &str) -> Value {
         && let Some(ok) = field("ok").and_then(Json::as_bool)
     {
         ("agent_end", vec![("ok", Value::Bool(ok))])
+    } else if event.name == "message_end"
+        && let Some(reply) = typed::<ModelReply>(&event.payload)
+    {
+        ("message_end", vec![("reply", reply)])
     } else {
         let fields = vec![
             ("event", text(&event.name)),
@@ -985,6 +997,12 @@ impl Shared {
             Request::Highlight(group) => {
                 let style = lock(&self.options.highlights).resolve(group);
                 json(serde_json::json!(style))
+            }
+            Request::Session(SessionAction::ReadUsage) => {
+                let usage = self.session(caller, &SessionAction::ReadUsage)?;
+                let usage: SessionUsage =
+                    serde_json::from_str(&usage).map_err(|err| err.to_string())?;
+                stav::to_value(&usage).map_err(|err| err.to_string())?
             }
             Request::Session(action) => Value::Str(self.session(caller, action)?),
             Request::Env(name) => match self.environment(caller).var(name) {

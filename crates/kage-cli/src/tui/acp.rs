@@ -549,6 +549,7 @@ fn message_end() -> AppEvent {
         id: MessageId::new(),
         usage: kage_core::TokenUsage::default(),
         stop_reason: kage_core::StopReason::EndTurn,
+        stats: kage_core::ReplyStats::default(),
     }
     .into()
 }

@@ -14,6 +14,7 @@ fn collect(events: Vec<ProviderEvent>) -> (Result<TurnResult, TurnFailure>, Vec<
     let result = collect_turn(
         None,
         "mock:m",
+        std::time::Instant::now(),
         Box::new(events.into_iter().map(Ok)),
         &CancelFlag::new(),
         &mut |event| emitted.push(event),
@@ -139,9 +140,16 @@ fn cancellation_at_the_terminal_event_keeps_reported_usage() {
     .into_iter()
     .inspect(move |_| cancelling.cancel());
     let mut emitted = Vec::new();
-    let result = collect_turn(None, "mock:m", Box::new(stream), &cancel, &mut |event| {
-        emitted.push(event);
-    });
+    let result = collect_turn(
+        None,
+        "mock:m",
+        Instant::now(),
+        Box::new(stream),
+        &cancel,
+        &mut |event| {
+            emitted.push(event);
+        },
+    );
     assert!(matches!(
         result,
         Err(TurnFailure::Fatal(LoopError::Cancelled))

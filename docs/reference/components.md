@@ -758,7 +758,7 @@ agent:general = Agent {
 | `hook:message_start` | `NoSettings` | model began an assistant message |  |  |
 | `hook:message_update` | `NoSettings` | model emitted a text delta |  |  |
 | `hook:message_end` | `NoSettings` | model finished an assistant turn |  |  |
-| `hook:after_provider_response` | `NoSettings` | provider stream closed (id + usage) |  |  |
+| `hook:after_provider_response` | `NoSettings` | provider stream closed, with the payload of message_end |  |  |
 | `hook:tool_call` | `NoSettings` | a tool invocation began |  |  |
 | `hook:tool_update` | `NoSettings` | mid-execution tool progress |  |  |
 | `hook:tool_result` | `NoSettings` | a tool produced output |  |  |

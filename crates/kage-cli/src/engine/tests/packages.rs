@@ -561,3 +561,71 @@ fn values_kept_with_a_session_follow_a_rewind_and_a_fork() {
     let error = run(&runtime, &format!("go {large}"), child.header().session).unwrap_err();
     assert!(error.contains("at most 64 KiB"), "{error}");
 }
+
+/// A package asks at the end of each reply, while the run goes on.
+#[test]
+fn the_numbers_of_a_reply_can_be_read_while_the_run_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = tool_turn("gate");
+    first.insert(
+        0,
+        Ok(ProviderEvent::RateLimits {
+            limits: vec![kage_core::RateLimit {
+                name: "tokens".to_owned(),
+                used_percent: 25.0,
+                resets_at: chrono::DateTime::from_timestamp(1_200, 0),
+            }],
+        }),
+    );
+    *first.last_mut().unwrap() = Ok(ProviderEvent::MessageEnd {
+        stop_reason: StopReason::ToolUse,
+        usage: TokenUsage {
+            input: 30,
+            output: 12,
+            ..TokenUsage::default()
+        },
+    });
+    let h = harness(MockProvider::sequence(vec![
+        text_turn("hello"),
+        first,
+        text_turn("done"),
+    ]));
+    let runtime = package(
+        &h,
+        &[
+            Capability::HookEvents,
+            Capability::Context,
+            Capability::SessionWrite,
+        ],
+        "said = { event = \"message_end\" }",
+        r##"fn said(input: HookInput) -> List<Effect> = match input {
+  message_end(reply) => [read_usage(state = "#{reply.model} #{reply.usage.output}", next = got)]
+  _ => []
+}
+fn got(state: Str, usage: SessionUsage) -> List<Effect> =
+  [session_store("seen", "#{state} of #{usage.total.output}, #{toJson(usage.limits)}")]"##,
+        "hook said { run_event = m.said }",
+    );
+    let (id, _) = recorded(&h, dir.path(), &runtime);
+    prompt(&h.engine, id, "work", Delivery::Steer);
+    wait_for(&h.events, is_tool_start);
+
+    let seen = || {
+        let action = SessionAction::ReadKept {
+            package: "demo".to_owned(),
+        };
+        let kept = EngineSessions(h.engine.commander())
+            .perform(id, &action)
+            .unwrap();
+        let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        kept["seen"].as_str().unwrap_or_default().to_owned()
+    };
+    let wanted = r#"mock/m 12 of 14, [{"name":"tokens","resets_at":1200000,"used_percent":25}]"#;
+    let deadline = Instant::now() + WAIT;
+    while seen() != wanted {
+        assert!(Instant::now() < deadline, "{}", seen());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.release.send(()).unwrap();
+    until_runs_end(&h.events, 1);
+}

@@ -536,7 +536,7 @@ fn a_read_hands_its_result_to_next() {
             "peek",
             &[Capability::SessionStatus],
             "",
-            r"fn go(input: Str) -> List<CommandEffect> = [read_usage(next = got)]
+            r"fn go(input: Str) -> List<CommandEffect> = [read_sessions(next = got)]
 fn got(state: Str, p: Str) -> List<CommandEffect> = [badge(p)]",
             "command go { run = m.go }",
         )

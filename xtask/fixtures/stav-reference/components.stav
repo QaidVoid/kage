@@ -1364,7 +1364,7 @@ struct Components {
     hook_message_update: NoSettings as "hook:message_update" = NoSettings {}
     ## model finished an assistant turn
     hook_message_end: NoSettings as "hook:message_end" = NoSettings {}
-    ## provider stream closed (id + usage)
+    ## provider stream closed, with the payload of message_end
     hook_after_provider_response: NoSettings as "hook:after_provider_response" = NoSettings {}
     ## a tool invocation began
     hook_tool_call: NoSettings as "hook:tool_call" = NoSettings {}

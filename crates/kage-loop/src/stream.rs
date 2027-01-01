@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use kage_core::{
-    Content, LoopError, LoopEvent, MediaSource, Message, MessageId, Modality, Role,
+    Content, LoopError, LoopEvent, MediaSource, Message, MessageId, Modality, ReplyStats, Role,
     ThinkingSignature, TokenUsage, ToolCallId,
 };
 use kage_provider::{EventStream, ProviderError, ProviderEvent};
@@ -55,7 +55,8 @@ pub(crate) struct PendingToolCall {
 /// Drain `stream` into a finished message + tool-call manifest, emitting
 /// [`LoopEvent`]s along the way. Thinking signatures are stamped with
 /// `model`, the model the request went to. Each thinking block records
-/// how long it ran, from its first delta to the event that closes it.
+/// how long it ran, from its first delta to the event that closes it. The
+/// reply is timed from `sent`, when the request went out.
 ///
 /// The cancellation flag is polled between provider events. If it trips,
 /// the iterator is dropped (which signals the underlying HTTP request to
@@ -64,11 +65,12 @@ pub(crate) struct PendingToolCall {
 pub(crate) fn collect_turn<F: FnMut(LoopEvent)>(
     parent: Option<MessageId>,
     model: &str,
+    sent: Instant,
     stream: EventStream,
     cancel: &kage_core::CancelFlag,
     emit: &mut F,
 ) -> Result<TurnResult, TurnFailure> {
-    let mut assembler = Assembler::new(parent, model);
+    let mut assembler = Assembler::new(parent, model, sent);
     let mut started = false;
 
     for event in stream {
@@ -107,7 +109,23 @@ fn handle_event<F: FnMut(LoopEvent)>(
         }
     };
 
+    if matches!(
+        event,
+        ProviderEvent::TextDelta { .. }
+            | ProviderEvent::ThinkingDelta { .. }
+            | ProviderEvent::RedactedThinking { .. }
+            | ProviderEvent::Media { .. }
+            | ProviderEvent::ToolCallStart { .. }
+    ) {
+        let waited = assembler.sent;
+        assembler
+            .stats
+            .first_token_ms
+            .get_or_insert_with(|| elapsed_ms(waited));
+    }
+
     match event {
+        ProviderEvent::RateLimits { limits } => assembler.stats.limits = limits,
         ProviderEvent::MessageStart => {
             ensure_started(emit);
         }
@@ -194,6 +212,11 @@ fn handle_event<F: FnMut(LoopEvent)>(
     Ok(None)
 }
 
+/// Whole milliseconds since `start`.
+fn elapsed_ms(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Mutable message-assembly state for one turn.
 struct Assembler {
     message_id: MessageId,
@@ -204,10 +227,12 @@ struct Assembler {
     partial_args: std::collections::HashMap<ToolCallId, String>,
     tool_calls: Vec<PendingToolCall>,
     thinking_since: Option<Instant>,
+    sent: Instant,
+    stats: ReplyStats,
 }
 
 impl Assembler {
-    fn new(parent: Option<MessageId>, model: &str) -> Self {
+    fn new(parent: Option<MessageId>, model: &str, sent: Instant) -> Self {
         Self {
             message_id: MessageId::new(),
             parent,
@@ -217,6 +242,8 @@ impl Assembler {
             partial_args: std::collections::HashMap::new(),
             tool_calls: Vec::new(),
             thinking_since: None,
+            sent,
+            stats: ReplyStats::default(),
         }
     }
 
@@ -389,10 +416,12 @@ impl Assembler {
             return Err(TurnFailure::Provider(error));
         }
         self.end_thinking();
+        self.stats.took_ms = elapsed_ms(self.sent);
         emit(LoopEvent::MessageEnd {
             id: self.message_id,
             usage,
             stop_reason,
+            stats: std::mem::take(&mut self.stats),
         });
         Ok(TurnResult {
             message: Message {
@@ -425,7 +454,7 @@ mod tests {
             .stream(StreamRequest::new("m", vec![]), &cancel)
             .unwrap();
         let mut emitted = Vec::new();
-        collect_turn(None, "m", stream, &cancel, &mut |ev| {
+        collect_turn(None, "m", Instant::now(), stream, &cancel, &mut |ev| {
             emitted.push(ev);
         })
         .unwrap()
@@ -440,11 +469,56 @@ mod tests {
             .stream(StreamRequest::new("m", vec![]), &cancel)
             .unwrap();
         let mut emitted = Vec::new();
-        let res = collect_turn(None, "m", stream, &cancel, &mut |ev| {
+        let res = collect_turn(None, "m", Instant::now(), stream, &cancel, &mut |ev| {
             emitted.push(ev);
         })
         .unwrap();
         (res, emitted)
+    }
+
+    #[test]
+    fn a_reply_ends_with_its_timing_and_the_limits_of_the_provider() {
+        let limits = vec![kage_core::RateLimit {
+            name: "tokens".into(),
+            used_percent: 25.0,
+            resets_at: None,
+        }];
+        let events = vec![
+            ProviderEvent::RateLimits {
+                limits: limits.clone(),
+            },
+            ProviderEvent::MessageStart,
+            ProviderEvent::TextDelta { delta: "hi".into() },
+            ProviderEvent::MessageEnd {
+                stop_reason: StopReason::EndTurn,
+                usage: TokenUsage::default(),
+            },
+        ];
+        let slow = events.into_iter().map(|event| {
+            if !matches!(event, ProviderEvent::RateLimits { .. }) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(event)
+        });
+        let mut ended = None;
+        collect_turn(
+            None,
+            "m",
+            Instant::now(),
+            Box::new(slow),
+            &CancelFlag::new(),
+            &mut |event| {
+                if let LoopEvent::MessageEnd { stats, .. } = event {
+                    ended = Some(stats);
+                }
+            },
+        )
+        .unwrap();
+        let stats = ended.expect("the reply ended");
+        assert_eq!(stats.limits, limits);
+        let first = stats.first_token_ms.expect("the reply had text");
+        assert!(first >= 20, "the start of the message is no text: {first}");
+        assert!(stats.took_ms >= first + 10);
     }
 
     fn end_event() -> ProviderEvent {
@@ -719,7 +793,15 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(delay));
             Ok(event)
         }));
-        let result = collect_turn(None, "m", stream, &CancelFlag::new(), &mut |_| {}).unwrap();
+        let result = collect_turn(
+            None,
+            "m",
+            Instant::now(),
+            stream,
+            &CancelFlag::new(),
+            &mut |_| {},
+        )
+        .unwrap();
         let durations: Vec<Option<u64>> = result
             .message
             .content
@@ -887,7 +969,7 @@ mod tests {
         let stream = mock
             .stream(StreamRequest::new("m", vec![]), &cancel)
             .unwrap();
-        let res = collect_turn(None, "m", stream, &cancel, &mut |_| {});
+        let res = collect_turn(None, "m", Instant::now(), stream, &cancel, &mut |_| {});
         assert!(matches!(
             res,
             Err(TurnFailure::Fatal(LoopError::Provider { .. }))
@@ -907,7 +989,7 @@ mod tests {
         let stream = mock
             .stream(StreamRequest::new("m", vec![]), &cancel)
             .unwrap();
-        let res = collect_turn(None, "m", stream, &cancel, &mut |_| {});
+        let res = collect_turn(None, "m", Instant::now(), stream, &cancel, &mut |_| {});
         assert!(matches!(
             res,
             Err(TurnFailure::Fatal(LoopError::Provider { .. }))
@@ -925,7 +1007,7 @@ mod tests {
         let stream = mock
             .stream(StreamRequest::new("m", vec![]), &cancel)
             .unwrap();
-        let res = collect_turn(None, "m", stream, &cancel, &mut |_| {});
+        let res = collect_turn(None, "m", Instant::now(), stream, &cancel, &mut |_| {});
         assert!(matches!(res, Err(TurnFailure::Fatal(LoopError::Cancelled))));
     }
 
@@ -938,7 +1020,7 @@ mod tests {
         let stream = mock
             .stream(StreamRequest::new("m", vec![]), &cancel)
             .unwrap();
-        let res = collect_turn(None, "m", stream, &cancel, &mut |_| {});
+        let res = collect_turn(None, "m", Instant::now(), stream, &cancel, &mut |_| {});
         // The original ProviderError is preserved (not stringified) so
         // the run loop can classify it; Auth is not transient.
         match res {
@@ -956,7 +1038,7 @@ mod tests {
         let stream = mock
             .stream(StreamRequest::new("m", vec![]), &cancel)
             .unwrap();
-        match collect_turn(None, "m", stream, &cancel, &mut |_| {}) {
+        match collect_turn(None, "m", Instant::now(), stream, &cancel, &mut |_| {}) {
             Err(TurnFailure::Provider(e)) => assert!(e.is_transient()),
             other => panic!("expected a transient Provider failure, got {other:?}"),
         }
@@ -973,7 +1055,15 @@ mod tests {
         let stream = mock
             .stream(StreamRequest::new("m", vec![]), &cancel)
             .unwrap();
-        let res = collect_turn(Some(parent), "m", stream, &cancel, &mut |_| {}).unwrap();
+        let res = collect_turn(
+            Some(parent),
+            "m",
+            Instant::now(),
+            stream,
+            &cancel,
+            &mut |_| {},
+        )
+        .unwrap();
         assert_eq!(res.message.parent, Some(parent));
     }
 }

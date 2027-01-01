@@ -14,6 +14,7 @@ use kage_core::config::KeybindingsConfig;
 use kage_core::permissions::PermissionAction;
 use kage_core::{Content, LoopEvent, Message, ToolOutput, sync::lock};
 use kage_loop::{CompactionPrep, Hooks, StreamRequest, TurnSummary};
+use kage_plugin::numbers::ModelReply;
 use kage_plugin::{
     LogLevel, PackageSource, PluginRuntime, SharedHostLog, SharedOptions,
     session_plugins::SessionPlugins, slots::default_specs,
@@ -116,13 +117,25 @@ fn log_plugin_error(rt: &dyn SessionPlugins, args: std::fmt::Arguments<'_>) {
     lock(&sink).log(LogLevel::Error, &args.to_string());
 }
 
+/// What the runner knows about a reply of the model.
+pub(crate) struct ReplyFacts<'a> {
+    /// The provider-qualified model that answered.
+    pub model: &'a str,
+    /// The thinking level the request asked for.
+    pub effort: Option<&'a str>,
+    /// What the reply cost in USD, when the model is priced.
+    pub cost: Option<f64>,
+}
+
 /// Fire the plugin events that mirror a loop event: message, tool, and
 /// turn lifecycle. Each event is skipped when nobody subscribes to it.
 /// `tool_names` maps tool call ids to tool names for the run, so
-/// `tool_result` carries the name its patterns match against.
+/// `tool_result` carries the name its patterns match against. `reply`
+/// adds what a loop event does not know to the end of a message.
 pub(crate) fn forward_event(
     rt: &dyn SessionPlugins,
     event: &LoopEvent,
+    reply: &ReplyFacts<'_>,
     tool_names: &mut HashMap<String, String>,
 ) {
     let fire = |name: &str, payload: serde_json::Value| {
@@ -142,20 +155,22 @@ pub(crate) fn forward_event(
                 }),
             );
         }
-        LoopEvent::MessageEnd { id, usage, .. } => {
+        LoopEvent::MessageEnd {
+            id, usage, stats, ..
+        } => {
             let end = wanted("message_end");
             let response = wanted("after_provider_response");
             if !end && !response {
                 return;
             }
-            let payload = json!({
-                "id": id.to_string(),
-                "usage": {
-                    "input": usage.input,
-                    "output": usage.output,
-                    "cache_read": usage.cache_read,
-                    "cache_write": usage.cache_write,
-                },
+            let payload = json!(ModelReply {
+                id: id.to_string(),
+                usage: *usage,
+                model: reply.model.to_owned(),
+                effort: reply.effort.map(str::to_owned),
+                cost: reply.cost,
+                first_token_ms: stats.first_token_ms,
+                took_ms: stats.took_ms,
             });
             if end {
                 fire("message_end", payload.clone());

@@ -16,7 +16,7 @@
 //! ```
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kage_core::{CancelFlag, Content, LoopError, LoopEvent, Message, MessageId, Role, ToolCallId};
 use kage_provider::{Provider, ProviderError, StreamRequest};
@@ -706,10 +706,11 @@ fn stream_one_attempt<F: FnMut(LoopEvent)>(
     emit: &mut F,
 ) -> Result<TurnResult, TurnFailure> {
     let model = req.model.clone();
+    let sent = Instant::now();
     let stream = provider
         .stream(req, cancel)
         .map_err(TurnFailure::Provider)?;
-    collect_turn(parent, &model, stream, cancel, emit)
+    collect_turn(parent, &model, sent, stream, cancel, emit)
 }
 
 /// Backoff before retry `attempt` (1-based). A provider `retry_after`

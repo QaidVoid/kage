@@ -1052,6 +1052,7 @@ mod tests {
                 id: complete,
                 usage: TokenUsage::default(),
                 stop_reason: StopReason::EndTurn,
+                stats: kage_core::ReplyStats::default(),
             },
         );
         let failed = id();
@@ -1147,6 +1148,7 @@ mod tests {
             id: id(),
             usage: TokenUsage::default(),
             stop_reason: StopReason::EndTurn,
+            stats: kage_core::ReplyStats::default(),
         });
         let buf = buf.lock().unwrap();
         let blocks = buf.blocks();
@@ -1171,6 +1173,7 @@ mod tests {
             id: id(),
             usage: TokenUsage::default(),
             stop_reason: StopReason::MaxTokens,
+            stats: kage_core::ReplyStats::default(),
         });
         let buf = buf.lock().unwrap();
         let blocks = buf.blocks();

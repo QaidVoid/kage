@@ -90,6 +90,7 @@ fn main() {
         match ev {
             Ok(
                 ProviderEvent::MessageStart
+                | ProviderEvent::RateLimits { .. }
                 | ProviderEvent::ThinkingSignature { .. }
                 | ProviderEvent::RedactedThinking { .. },
             ) => {}

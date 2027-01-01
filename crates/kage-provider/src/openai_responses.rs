@@ -316,8 +316,10 @@ impl OpenAiResponsesProvider {
             ));
         }
 
-        let reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
+        let (parts, body) = response.into_parts();
+        let reader: Box<dyn Read + Send> = Box::new(body.into_reader());
         let inner: EventStream = Box::new(ResponsesStream::new(reader, cancel.clone()));
+        let inner = crate::limits::with_limits(inner, &parts.headers);
         Ok(crate::cancelable::make_cancelable(
             inner,
             cancel.clone(),

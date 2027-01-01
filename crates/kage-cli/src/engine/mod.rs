@@ -39,6 +39,7 @@ mod mailbox_tool;
 mod mcp;
 pub(crate) mod media_tool;
 mod music_tool;
+mod numbers;
 mod plan_tool;
 mod plugin_tools;
 mod question_tool;
@@ -650,6 +651,8 @@ struct Session {
     /// A model switched to during a run, recorded at the next run start.
     model_changed: bool,
     usage: Usage,
+    /// What plugins read, shared with the run in flight.
+    numbers: numbers::SharedNumbers,
     /// Time spent in this host's runs of the session, summed across
     /// runs, as an agent's report records it.
     run_time: Duration,
@@ -1012,6 +1015,7 @@ impl Dispatcher {
                 thinking_changed: false,
                 model_changed: false,
                 usage,
+                numbers: numbers::SharedNumbers::default(),
                 run_time: Duration::ZERO,
                 cancel,
                 steering: Arc::default(),
@@ -1768,7 +1772,6 @@ impl Dispatcher {
         };
         session.packages.prompt = work.prompt();
         let tools = run_tools(session, id, &self.tx, question);
-        let limits = run_limits(session, root);
         let worktree = session.link.as_ref().and_then(|l| l.worktree.clone());
         let checkpoint = checkpoint(id, session, &work, &cx);
         let run = Run {
@@ -1779,6 +1782,7 @@ impl Dispatcher {
             cx,
             recorder,
             usage: session.usage,
+            numbers: Arc::clone(&session.numbers),
             loop_cfg: session.loop_cfg,
             cancel: session.cancel.clone(),
             gate,
@@ -1787,7 +1791,7 @@ impl Dispatcher {
             plugins: session.plugins.clone(),
             mcp,
             bus: Arc::clone(&self.bus),
-            limits,
+            limits: run_limits(session, root),
             worktree,
             checkpoint,
         };
@@ -1951,15 +1955,9 @@ impl Dispatcher {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
-        session.idle = Some(Idle { cx, recorder });
-        record_late_title(&self.bus, id, session);
         session.usage = usage;
-        session.state.working = !session.shells.is_empty();
-        // A set flag on an idle session would cancel any run its agents
-        // start, through the tree.
-        session.cancel.reset();
-        session.sync_state();
-        let state = session.state.clone();
+        let idle = Idle { cx, recorder };
+        let state = come_to_rest(&self.bus, &self.registry, id, session, idle);
         self.publish_run_end(id, outcome, turn, requeued);
         self.settle_turn(id, turn);
         let next = if self.shutting_down {
@@ -2675,6 +2673,31 @@ fn notice(bus: &Bus, id: SessionId, level: NoticeLevel, text: String) {
             transient: false,
         },
     );
+}
+
+/// Give `session` back what its run held, and return the state it is in
+/// then. A model chosen during the run applies from here on.
+///
+/// The cancel flag is cleared, because a set flag on an idle session would
+/// cancel any run its agents start, through the tree.
+fn come_to_rest(
+    bus: &Bus,
+    registry: &ProviderRegistry,
+    id: SessionId,
+    session: &mut Session,
+    mut idle: Idle,
+) -> SessionState {
+    if session.model_changed {
+        let model = &session.state.model;
+        fit_context(&mut idle.cx, registry, model, session.output_cap);
+        show_window(bus, id, &mut session.usage, idle.cx.context_window);
+    }
+    session.idle = Some(idle);
+    record_late_title(bus, id, session);
+    session.state.working = !session.shells.is_empty();
+    session.cancel.reset();
+    session.sync_state();
+    session.state.clone()
 }
 
 /// Put `window` on `usage` and tell clients when it changed, so the

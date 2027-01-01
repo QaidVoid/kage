@@ -51,8 +51,8 @@ pub use config::{
 pub use cost_status::CostStatus;
 pub use error::{Error, Result};
 pub use event::{
-    LoopError, LoopEvent, ModelCost, StopReason, TokenCost, TokenUsage, ToolMedia, ToolOutput,
-    ToolUpdate,
+    LoopError, LoopEvent, ModelCost, RateLimit, ReplyStats, StopReason, TokenCost, TokenUsage,
+    ToolMedia, ToolOutput, ToolUpdate,
 };
 pub use message::{
     Content, MAX_TOOL_RESULT_BYTES, MediaSource, Message, MessageId, Role, ThinkingSignature,

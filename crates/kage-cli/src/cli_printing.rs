@@ -130,6 +130,7 @@ mod json_print_tests {
                 ..TokenUsage::default()
             },
             stop_reason: StopReason::EndTurn,
+            stats: kage_core::ReplyStats::default(),
         });
         assert_eq!(parsed["type"], "message_end");
         assert_eq!(parsed["usage"]["input"], 12);

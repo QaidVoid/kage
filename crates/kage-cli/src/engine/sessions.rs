@@ -1149,6 +1149,7 @@ impl super::Dispatcher {
         );
         session.usage = initial_usage.unwrap_or_else(|| super::usage_of(&cx));
         session.usage.context_window = cx.context_window;
+        session.numbers = super::numbers::SharedNumbers::default();
         session.state.thinking = cx.thinking_level;
         super::fit_to_model(&mut session.state, &self.registry);
         session.thinking_changed = false;

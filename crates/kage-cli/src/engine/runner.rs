@@ -14,7 +14,7 @@ use kage_core::protocol::{HostEvent, McpServerInfo, NoticeLevel, RunOutcome, Usa
 use kage_core::sync::lock;
 use kage_core::{
     CancelFlag, Content, CostStatus, LoopError, LoopEvent, Message, MessageId, ModelCost,
-    SessionId, TokenCost, TokenUsage, ToolOutput,
+    SessionId, ThinkingLevel, TokenCost, TokenUsage, ToolOutput,
 };
 use kage_loop::{AgentContext, Hooks, LoopConfig};
 use kage_mcp::expand::ExpandError;
@@ -27,11 +27,12 @@ use super::Input;
 use super::bus::Bus;
 use super::checkpoints::Turn;
 use super::mcp::{McpDone, ToolDelta};
+use super::numbers::SharedNumbers;
 use super::recorder::Recorder;
 use super::tool_calls::GatedCalls;
 use super::worktree::Worktree;
 use crate::permissions::PermissionGate;
-use crate::plugins::PluginEventHooks;
+use crate::plugins::{PluginEventHooks, ReplyFacts, forward_event};
 
 /// Prompts submitted while a run is in flight, delivered at the next
 /// turn boundary. Full prompt content, images included.
@@ -173,6 +174,8 @@ pub(super) struct Run {
     pub cx: AgentContext,
     pub recorder: Option<Recorder>,
     pub usage: Usage,
+    /// The same totals and more, for plugins to read during the run.
+    pub numbers: SharedNumbers,
     pub loop_cfg: LoopConfig,
     pub cancel: CancelFlag,
     pub gate: PermissionGate,
@@ -215,6 +218,7 @@ impl Run {
             }
             None => (None, None),
         };
+        lock(&self.numbers).usage = self.usage;
         let worktree = self.worktree.clone();
         let session = self.session;
         let prompt = self.work.prompt();
@@ -303,50 +307,50 @@ impl Run {
         let price = kage_provider::model_cost(self.provider.as_ref(), &self.cx.model);
         let model = format!("{}/{}", self.provider.metadata().id, self.cx.model);
         let mut tool_names = HashMap::new();
+        let canonical = kage_core::canonical_model(&model);
+        let effort = self.cx.reasoning.resolve(self.cx.thinking_level);
+        let cache_ttl = self.provider.cache_ttl();
         let mut emit = |event: LoopEvent| {
-            if let Some(rt) = self.plugins.as_deref() {
-                crate::plugins::forward_event(rt, &event, &mut tool_names);
-            }
             let amount = match &event {
                 LoopEvent::MessageEnd { usage, .. } | LoopEvent::RejectedUsage { usage } => {
                     attempt_cost(usage, price)
                 }
                 _ => None,
             };
+            let accounted = account(&mut self.usage, &event, amount);
+            {
+                let mut numbers = lock(&self.numbers);
+                numbers.usage = self.usage;
+                numbers.heard(&canonical, &event, cache_ttl);
+            }
+            if let Some(rt) = self.plugins.as_deref() {
+                let reply = ReplyFacts {
+                    model: &canonical,
+                    effort: effort.map(ThinkingLevel::as_str),
+                    cost: amount.map(|cost| cost.amount),
+                };
+                forward_event(rt, &event, &reply, &mut tool_names);
+            }
             if let Some(rec) = self.recorder.as_mut() {
                 let recorded = rec.observe(&event, &model, amount.map(|cost| cost.amount));
                 super::report_write(&self.bus, session, recorded);
             }
             let attempt_usage = match &event {
-                LoopEvent::MessageEnd { usage: turn, .. } => {
-                    self.usage.context_used =
-                        turn.input + turn.output + turn.cache_read + turn.cache_write;
-                    self.usage.context_estimated = false;
-                    Some(*turn)
+                LoopEvent::MessageEnd { usage, .. } | LoopEvent::RejectedUsage { usage } => {
+                    Some(*usage)
                 }
-                LoopEvent::RejectedUsage { usage } => Some(*usage),
-                _ => None,
-            };
-            let compacted = match &event {
-                LoopEvent::Compaction { estimate, .. } if *estimate > 0 => Some(*estimate),
                 _ => None,
             };
             self.bus.publish(session, event);
-            if let Some(estimate) = compacted {
-                self.usage.context_used = estimate;
-                self.usage.context_estimated = true;
+            if accounted {
                 self.bus
                     .publish(session, HostEvent::UsageUpdated { usage: self.usage });
             }
-            if let Some(turn) = attempt_usage {
-                add_usage(&mut self.usage, &turn, amount);
-                self.bus
-                    .publish(session, HostEvent::UsageUpdated { usage: self.usage });
-                if let Some(budget) = &self.limits.budget
-                    && budget.add(turn.input + turn.output)
-                {
-                    let _ = done.send(Input::BudgetSpent { root: budget.root });
-                }
+            if let Some(turn) = attempt_usage
+                && let Some(budget) = &self.limits.budget
+                && budget.add(turn.input + turn.output)
+            {
+                let _ = done.send(Input::BudgetSpent { root: budget.root });
             }
         };
 
@@ -532,6 +536,25 @@ fn attempt_cost(usage: &TokenUsage, price: Option<ModelCost>) -> Option<AttemptC
     })
 }
 
+/// Bring `usage` up to date with `event`, whose tokens cost `amount`.
+/// Whether the event changed it.
+fn account(usage: &mut Usage, event: &LoopEvent, amount: Option<AttemptCost>) -> bool {
+    match event {
+        LoopEvent::MessageEnd { usage: turn, .. } => {
+            usage.context_used = turn.input + turn.output + turn.cache_read + turn.cache_write;
+            usage.context_estimated = false;
+            add_usage(usage, turn, amount);
+        }
+        LoopEvent::RejectedUsage { usage: turn } => add_usage(usage, turn, amount),
+        LoopEvent::Compaction { estimate, .. } if *estimate > 0 => {
+            usage.context_used = *estimate;
+            usage.context_estimated = true;
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Fold an attempt's usage and captured cost into the session totals
 /// without changing the context estimate.
 fn add_usage(usage: &mut Usage, turn: &TokenUsage, amount: Option<AttemptCost>) {
@@ -663,15 +686,8 @@ mod tests {
             context_estimated: true,
             ..Usage::default()
         };
-        for (index, stop_reason) in [
-            StopReason::EndTurn,
-            StopReason::MaxTokens,
-            StopReason::EndTurn,
-            StopReason::EndTurn,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let (end, cut) = (StopReason::EndTurn, StopReason::MaxTokens);
+        for (index, stop_reason) in [end, cut, end, end].into_iter().enumerate() {
             let valid = index == 2;
             let tokens = TokenUsage {
                 input: 7,
@@ -722,6 +738,7 @@ mod tests {
                     ..Limits::default()
                 },
                 worktree: None,
+                numbers: SharedNumbers::default(),
             };
             let finished = run.execute(&done);
             assert_eq!(finished.outcome == RunOutcome::Completed, valid);
@@ -773,6 +790,7 @@ mod tests {
             cx: AgentContext::new("m", ""),
             recorder: None,
             usage: Usage::default(),
+            numbers: SharedNumbers::default(),
             loop_cfg: LoopConfig::default(),
             cancel: CancelFlag::new(),
             gate: PermissionGate::new(PermissionsConfig::default()),

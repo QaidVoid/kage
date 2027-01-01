@@ -1319,6 +1319,7 @@ mod tests {
                     cache_write: 0,
                 },
                 stop_reason: crate::StopReason::MaxTokens,
+                stats: crate::ReplyStats::default(),
             },
             LoopEvent::MessageAppended {
                 message: Arc::new(rich_message()),

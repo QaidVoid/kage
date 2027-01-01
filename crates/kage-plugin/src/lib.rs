@@ -42,6 +42,7 @@ pub mod lifecycle;
 pub mod mcp;
 pub mod messages;
 pub mod notices;
+pub mod numbers;
 pub(crate) mod options;
 pub mod package;
 pub mod projections;

@@ -67,7 +67,8 @@ pub enum SessionAction {
     /// Answer with the `{id,kind,role?,ts}` entries of the session's
     /// ancestry as JSON. Gated.
     ReadEntries,
-    /// Answer with the usage as a JSON object. Grant-free.
+    /// Answer with a [`SessionUsage`](crate::numbers::SessionUsage) as JSON.
+    /// Grant-free.
     ReadUsage,
     /// Show a field on the line that closes a turn and save it with the
     /// session. Gated as something the package shows.

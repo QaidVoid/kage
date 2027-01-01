@@ -49,7 +49,7 @@ pub const KNOWN_EVENTS: &[(&str, &str, &str)] = &[
     (
         "after_provider_response",
         "notification",
-        "provider stream closed (id + usage)",
+        "provider stream closed, with the payload of message_end",
     ),
     ("tool_call", "notification", "a tool invocation began"),
     ("tool_update", "notification", "mid-execution tool progress"),

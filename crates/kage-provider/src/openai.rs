@@ -210,7 +210,8 @@ impl Provider for OpenAiProvider {
             ));
         }
 
-        let reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
+        let (parts, body) = response.into_parts();
+        let reader: Box<dyn Read + Send> = Box::new(body.into_reader());
         let mut stream = OpenAiStream::new(reader, cancel.clone());
         if interleaved == Some(ReasoningField::ReasoningDetails) {
             stream = stream.keeping_reasoning_details();
@@ -218,7 +219,7 @@ impl Provider for OpenAiProvider {
         if req.produces.contains(kage_core::Modality::Image) {
             stream = stream.fetching_linked_images(origin(&self.base_url));
         }
-        let inner: EventStream = Box::new(stream);
+        let inner = crate::limits::with_limits(Box::new(stream), &parts.headers);
         Ok(crate::cancelable::make_cancelable(
             inner,
             cancel.clone(),

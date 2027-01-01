@@ -156,6 +156,7 @@ fn all_loop_events_roundtrip() {
             id: mid,
             usage: TokenUsage::default(),
             stop_reason: StopReason::EndTurn,
+            stats: kage_core::ReplyStats::default(),
         },
         LoopEvent::Compaction {
             kept: 5,

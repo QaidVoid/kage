@@ -5612,6 +5612,21 @@ fn a_model_switch_refreshes_the_context_window() {
 }
 
 #[test]
+fn a_model_switch_during_a_run_shows_the_new_window_when_the_run_ends() {
+    let mock = MockProvider::sequence(vec![tool_turn("gate"), text_turn("done")]);
+    let h = harness_on(windowed(mock, 500_000));
+    let id = SessionId::new();
+    h.open(id, None);
+    set_model(&h.engine, id, "mock/other");
+    prompt(&h.engine, id, "go", Delivery::Steer);
+    wait_for(&h.events, is_tool_start);
+
+    set_model(&h.engine, id, "mock/m");
+    h.release.send(()).unwrap();
+    wait_for(&h.events, |e| window_of(e) == Some(500_000));
+}
+
+#[test]
 fn a_loaded_session_reports_its_own_model_window() {
     let dir = tempfile::tempdir().unwrap();
     let first = harness_on(windowed(MockProvider::replaying(text_turn("ok")), 500_000));

@@ -456,6 +456,12 @@ impl Provider for AnthropicProvider {
         true
     }
 
+    /// Requests ask for Anthropic's default cache, which lives for five
+    /// minutes. Other endpoints that speak the protocol promise nothing.
+    fn cache_ttl(&self) -> Option<std::time::Duration> {
+        (self.base_url == DEFAULT_BASE_URL).then_some(std::time::Duration::from_secs(5 * 60))
+    }
+
     fn stream(
         &self,
         req: StreamRequest,
@@ -490,9 +496,11 @@ impl Provider for AnthropicProvider {
             ));
         }
 
-        let reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
+        let (parts, body) = response.into_parts();
+        let reader: Box<dyn Read + Send> = Box::new(body.into_reader());
         let mut inner: EventStream = Box::new(AnthropicStream::new(reader, cancel.clone()));
         inner = uncached_input(inner, self.input_includes_cache);
+        inner = crate::limits::with_limits(inner, &parts.headers);
         Ok(crate::cancelable::make_cancelable(
             inner,
             cancel.clone(),

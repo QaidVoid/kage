@@ -47,6 +47,12 @@ pub(crate) fn without_cached_input_if_included(usage: TokenUsage) -> TokenUsage 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ProviderEvent {
+    /// The account's usage limits, from the headers of the reply. Comes
+    /// before every other event, and only when the provider reports any.
+    RateLimits {
+        /// The limits, in the provider's order.
+        limits: Vec<kage_core::RateLimit>,
+    },
     /// Provider acknowledged the request and is starting a response.
     MessageStart,
     /// Incremental text body delta.

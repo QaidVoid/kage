@@ -19,6 +19,7 @@ pub mod headers;
 pub mod http;
 pub mod images;
 pub mod interrupt;
+mod limits;
 pub mod media;
 pub mod metadata;
 mod multipart;
@@ -106,6 +107,13 @@ pub trait Provider: Send + Sync + std::fmt::Debug {
     /// different billing policy can override it independently of their model list.
     fn cost(&self, model: &str) -> Option<ModelCost> {
         default_model_cost(self, model)
+    }
+
+    /// How long the provider keeps a cached prompt, counted from the
+    /// start of the latest request that wrote or read it. `None` when the
+    /// provider does not promise a time.
+    fn cache_ttl(&self) -> Option<std::time::Duration> {
+        None
     }
 
     /// Whether this provider sends `Content::Thinking` blocks back to

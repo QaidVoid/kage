@@ -26,6 +26,7 @@ use super::sessions::{fork_session, short_id};
 use super::{Commander, Dispatcher, Input, SessionId};
 use kage_core::environment::Environment;
 use kage_core::protocol::{Command, CommandKind, Delivery, HostEvent, TurnEnd, TurnField};
+use kage_core::sync::lock;
 use kage_core::{Content, Message, MessageId, Role};
 
 /// How long a package waits for the engine. A fork of a long session
@@ -438,12 +439,23 @@ impl Dispatcher {
     ) -> Result<String, String> {
         match action {
             SessionAction::ReadUsage => {
-                let usage = self
+                let session = self
                     .sessions
                     .get(&id)
-                    .map(|s| s.usage)
                     .ok_or_else(|| "no live session is attached".to_owned())?;
-                serde_json::to_string(&usage).map_err(|err| format!("read_usage: {err}"))
+                let numbers = lock(&session.numbers);
+                let mut usage = if session.idle.is_some() {
+                    session.usage
+                } else {
+                    numbers.usage
+                };
+                let model = &session.state.model;
+                if let Some(window) = crate::runtime_env::context_window_for(&self.registry, model)
+                {
+                    usage.context_window = window;
+                }
+                let answer = numbers.answer(&usage, &session.state);
+                serde_json::to_string(&answer).map_err(|err| format!("read_usage: {err}"))
             }
             SessionAction::ReadSessions => {
                 let sessions: Vec<serde_json::Value> = self

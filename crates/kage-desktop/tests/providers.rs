@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use kage_client::Frame;
 use kage_desktop::store::Store;
-use kage_desktop::transport::State;
+use kage_desktop::transport::{Event, State};
 use kage_desktop::ui::bridge::AppState;
 use kage_desktop::ui::overlays::Splash;
 use kage_desktop::ui::root_view;
@@ -901,6 +901,21 @@ fn a_disabled_mcp_server_is_shown_as_disabled() {
     let (app, _state) = mount_at(3);
     assert!(find(&app, "resting").is_some());
     assert!(find(&app, "Disabled").is_some());
+}
+
+#[test]
+fn the_connection_page_follows_the_connection() {
+    let (mut app, state) = mount_at(6);
+    state.apply_event(&Event::State(State::Connected));
+    sync(&mut app, &state);
+    assert!(find(&app, "Connected").is_some());
+    state.apply_event(&Event::State(State::Reconnecting {
+        attempt: 2,
+        delay: std::time::Duration::from_secs(4),
+    }));
+    sync(&mut app, &state);
+    assert!(find(&app, "Connected").is_none());
+    assert!(find(&app, "Reconnecting").is_some());
 }
 
 #[test]

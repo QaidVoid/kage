@@ -1106,7 +1106,7 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
             permissions(store, &handles.permission_mode, &handles.tool_rules).into_any()
         }
         Section::Plugins => plugins(store, &handles.engine_tick).into_any(),
-        Section::Connection => connection(store).into_any(),
+        Section::Connection => connection(store, &handles.engine_tick),
         Section::Keyboard => super::keyboard::page(
             store,
             &handles.keys,
@@ -5812,124 +5812,157 @@ fn package_row(
     }
     row_element
 }
-/// Connection: how the client reaches the engine, and whether it is up.
-fn connection(store: &Rc<StoreCell>) -> AnyElement {
-    let store_ref = store.borrow();
-    let link = store_ref.link();
-    let link_name = link.name;
-    let endpoint = link.detail.clone();
-    let connect = store_ref.connect().clone();
-    let state = store_ref.state();
-    let version = state
-        .agent
-        .as_ref()
-        .and_then(|agent| agent.version.clone())
-        .map_or_else(|| "unknown".to_owned(), |version| format!("kage {version}"));
-    let steer = state.steer_available();
-    let load = state
-        .capabilities
-        .as_ref()
-        .is_some_and(|caps| caps.load_session);
-    let open = state.sessions.values().filter(|s| s.opened).count();
-    let saved = store_ref.prefs().kage_path.clone();
-    drop(store_ref);
+/// What the Connection page says, read from the store in one go.
+#[derive(Clone, Debug)]
+struct ConnectionFacts {
+    /// The engine command on the other end.
+    name: &'static str,
+    /// Where it runs.
+    endpoint: String,
+    /// The engine this app starts, when it starts one.
+    binary: Option<String>,
+    /// How the connection stands, in a word and a color.
+    status: (&'static str, ColorToken),
+    /// What is known about the connection beside that.
+    detail: String,
+}
 
-    let mut features: Vec<&str> = Vec::new();
-    if steer {
-        features.push("steer");
+impl ConnectionFacts {
+    fn read(store: &crate::store::Store) -> Self {
+        use crate::transport::State;
+
+        let link = store.link();
+        let state = store.state();
+        let (status, trouble) = match store.connect() {
+            State::Connected => (("Connected", KAGE_OK), None),
+            State::Connecting => (("Connecting", KAGE_WARN), None),
+            State::Reconnecting { attempt, .. } => (
+                ("Reconnecting", KAGE_WARN),
+                Some(format!("Attempt {attempt}")),
+            ),
+            State::Refused(why) => (("Refused", KAGE_DANGER), Some(why.clone())),
+            State::Closed => (("Closed", KAGE_FAINT), None),
+        };
+        let version = state.agent.as_ref().and_then(|agent| agent.version.clone());
+        let load = state.capabilities.as_ref();
+        let sessions = super::sidebar::sidebar_entries(store).len();
+        let detail: Vec<String> = [
+            trouble,
+            version.map(|version| format!("kage {version}")),
+            Some(match sessions {
+                1 => "1 session".to_owned(),
+                _ => format!("{sessions} sessions"),
+            }),
+            state
+                .steer_available()
+                .then(|| "Can steer a run".to_owned()),
+            load.is_some_and(|caps| caps.load_session)
+                .then(|| "Can open saved sessions".to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        Self {
+            name: link.name,
+            endpoint: link.detail.clone(),
+            binary: started_binary(store),
+            status,
+            detail: detail.join(" \u{b7} "),
+        }
     }
-    if load {
-        features.push("session/load");
+}
+
+/// The engine this app starts, when it does not connect to a server.
+#[cfg(not(target_arch = "wasm32"))]
+fn started_binary(store: &crate::store::Store) -> Option<String> {
+    if store.link().name != "kage rpc" {
+        return None;
     }
-    let detail = format!(
-        "{endpoint} \u{b7} {version} \u{b7} {open} sessions{}",
-        if features.is_empty() {
-            String::new()
-        } else {
-            format!(" \u{b7} {}", features.join(", "))
-        }
-    );
-    let (word, dot) = match &connect {
-        crate::transport::State::Connected => ("Connected", Tone::ok()),
-        crate::transport::State::Connecting => ("Connecting", Tone::warn()),
-        crate::transport::State::Reconnecting { .. } => ("Reconnecting", Tone::warn()),
-        crate::transport::State::Refused(_) => ("Refused", Tone::danger()),
-        crate::transport::State::Closed => ("Closed", Tone::faint()),
-    };
-    let binary = if link_name == "kage rpc" {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let program = engine_program(saved.as_deref());
-            if program == "kage" {
-                "kage from the PATH".to_owned()
-            } else {
-                program
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = saved;
-            "unknown".to_owned()
-        }
+    let program = engine_program(store.prefs().kage_path.as_deref());
+    Some(if program == "kage" {
+        "kage from the PATH".to_owned()
     } else {
-        "unknown".to_owned()
+        program
+    })
+}
+
+/// A browser starts no engine.
+#[cfg(target_arch = "wasm32")]
+fn started_binary(_store: &crate::store::Store) -> Option<String> {
+    None
+}
+
+/// Connection: how the client reaches the engine, and whether it is up.
+fn connection(store: &Rc<StoreCell>, engine_tick: &RwSignal<u64>) -> AnyElement {
+    let (tick, now, store) = (engine_tick.clone(), Rc::clone(store), Rc::clone(store));
+    rebuild_on(
+        move || {
+            tick.get();
+            format!("{:?}", ConnectionFacts::read(&now.borrow()))
+        },
+        move || connection_facts(ConnectionFacts::read(&store.borrow())),
+    )
+    .into_any()
+}
+
+/// The Connection page for `facts`.
+fn connection_facts(facts: ConnectionFacts) -> AnyElement {
+    let value = |text: String| {
+        mono_text(text, 12.0)
+            .max_width(pct(100.0))
+            .text_color(KAGE_INK)
     };
+    let mut transport = settings_box().child(preference_row(
+        "Connect with",
+        "The desktop app starts kage rpc or connects to a server. A browser uses the kage serve it came from.",
+        small_badge(facts.name, Tone::ok()),
+    ));
+    if let Some(binary) = facts.binary {
+        transport = transport.child(preference_row(
+            "Engine",
+            "The kage this app starts: the one shipped beside it, else the one picked at setup.",
+            value(binary),
+        ));
+    }
+    transport = transport.child(preference_row(
+        "Endpoint",
+        "Where the engine runs. The token is never shown.",
+        value(facts.endpoint),
+    ));
+    let (word, color) = facts.status;
+    let status = row()
+        .min_height(px(58.0))
+        .align_items(Align::Center)
+        .padding_xy(Size {
+            width: 16.0,
+            height: 12.0,
+        })
+        .gap(Size {
+            width: 8.0,
+            height: 0.0,
+        })
+        .child(status_dot(color))
+        .child(
+            column()
+                .grow(1.0)
+                .min_width(px(0.0))
+                .gap(Size {
+                    width: 0.0,
+                    height: 2.0,
+                })
+                .child(label(word).font_size(13.0).text_color(KAGE_INK))
+                .child(label(facts.detail).font_size(12.0).text_color(KAGE_MUTED)),
+        );
     column()
         .gap(Size {
             width: 0.0,
             height: 10.0,
         })
-        .child(
-            settings_group(
-                "Transport",
-                settings_box()
-                    .child(preference_row(
-                        "Connect with",
-                        "Chosen when the client starts: the desktop app spawns kage rpc or dials a server, the browser attaches to the kage serve it came from",
-                        small_badge(link_name, Tone::ok()),
-                    ))
-                    .child(preference_row(
-                        "kage binary",
-                        "The engine this app spawns: the one shipped beside it, else the one the setup screen picked",
-                        mono_text(binary, 12.0).text_color(KAGE_INK),
-                    ))
-                    .child(preference_row(
-                        "Endpoint",
-                        "The token rides the kage.<token> subprotocol and is never shown",
-                        mono_text(endpoint, 12.0).text_color(KAGE_INK),
-                    )),
-            ),
-        )
-        .child(
-            settings_group(
-                "Status",
-                settings_box().child(
-                    row()
-                        .min_height(px(58.0))
-                        .align_items(Align::Center)
-                        .padding_xy(Size {
-                            width: 16.0,
-                            height: 12.0,
-                        })
-                        .gap(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
-                        .child(status_dot(dot.fg))
-                        .child(
-                            column()
-                                .gap(Size {
-                                    width: 0.0,
-                                    height: 2.0,
-                                })
-                                .child(label(word).font_size(13.0).text_color(KAGE_INK))
-                                .child(label(detail).font_size(12.0).text_color(KAGE_MUTED)),
-                        ),
-                ),
-            ),
-        )
+        .child(settings_group("Transport", transport))
+        .child(settings_group("Status", settings_box().child(status)))
         .into_any()
 }
+
 /// Archived Sessions: every archived id with a Restore button.
 fn archived(store: &Rc<StoreCell>) -> AnyElement {
     let ids: Vec<String> = store.borrow().prefs().archived.iter().cloned().collect();

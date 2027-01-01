@@ -360,6 +360,10 @@ impl ComposerDraft {
         let store = Rc::clone(store);
         RenderEffect::new(move || {
             changed();
+            let refused = store.inner.borrow_mut().take_refused_prompt(|| draft.get());
+            if let Some(refused) = refused {
+                draft.set(refused);
+            }
             let next = store.inner.borrow_mut().follow_draft(|| draft.get());
             if let Some(next) = next {
                 draft.set(next);

@@ -14,7 +14,7 @@
 //! until the next drain, which the shell performs on every frame.
 
 use kage_client::wire::{
-    ChangedFiles, ContentBlock, FsEntry, FsListResult, FsOp, FsReadResult, NoticeTone,
+    ChangedFiles, ContentBlock, FsEntry, FsListResult, FsOp, FsReadResult, NoticeTone, PastPrompt,
     PermissionOption, PermissionOptionKind, PromptDelivery, PromptRef, RewindWhat,
     SessionConfigOption, SessionConfigSelectOption, UiCommand, UiCompletion,
 };
@@ -24,6 +24,7 @@ use kage_client::{
 };
 use kage_core::keymap::Key;
 use kage_core::permissions::PermissionMode;
+use kage_core::user_text::{self, UserText};
 
 use crate::gate::{self, Report};
 use crate::modes::{PLAN_MODE, active_mode, next_mode_value};
@@ -256,7 +257,12 @@ fn put_back(command: &str, files: &[String], changed: &[String]) -> String {
 /// An earlier prompt being edited.
 #[derive(Debug)]
 struct PromptEdit {
+    /// The prompt as the transcript showed it when the edit began.
     before: PromptRef,
+    /// The request whose answer names its entry.
+    lookup: u64,
+    /// Its entry, which stays the same whatever else is sent.
+    at: Option<String>,
     /// What the composer held before, for when the edit is over.
     draft: Draft,
 }
@@ -268,6 +274,28 @@ struct Resend {
     request: u64,
     session: String,
     prompt: Draft,
+    /// The edit it ends, without the draft, which the composer shows again.
+    edit: PromptEdit,
+}
+
+/// Where `named` is among the `prompts` of a session.
+fn find_prompt(prompts: &[PastPrompt], named: &PromptRef) -> Option<usize> {
+    let is_named = |prompt: &PastPrompt| {
+        let text = prompt.prompt.iter().find_map(ContentBlock::as_text);
+        text == named.text.as_deref()
+            || text.is_some_and(|text| {
+                let parts = user_text::split(text);
+                let Some(UserText::Typed(words)) = parts.first() else {
+                    return false;
+                };
+                named.text.as_ref() == Some(words)
+            })
+    };
+    let later = usize::try_from(named.later.unwrap_or(0)).unwrap_or(usize::MAX);
+    (0..prompts.len())
+        .rev()
+        .filter(|at| is_named(&prompts[*at]))
+        .nth(later)
 }
 
 /// What the rewind dialog asks about.
@@ -404,6 +432,9 @@ pub struct Store {
     /// A welcome prompt whose session failed to open, for the composer
     /// to take back.
     returned_prompt: Option<Draft>,
+    /// An edited prompt the host did not take, for the composer to show
+    /// again.
+    refused_prompt: Option<Draft>,
     /// The session whose draft the composer shows, `None` for the welcome
     /// pane.
     drafted: Option<String>,
@@ -592,6 +623,7 @@ impl Store {
             opening: None,
             left: Vec::new(),
             returned_prompt: None,
+            refused_prompt: None,
             drafted: None,
             welcome_draft: Draft::default(),
             opened: None,
@@ -1065,7 +1097,15 @@ impl Store {
     /// Puts `prompt`, which never reached the model of `session`, back
     /// into that session's composer, above what was typed there since.
     fn return_prompt(&mut self, session: &str, prompt: &[ContentBlock]) {
-        let prompt = Draft::from_blocks(prompt);
+        self.put_above(session, Draft::from_blocks(prompt));
+        self.note(
+            NoticeTone::Info,
+            "Your message did not reach the model, so it is back in the prompt box.",
+        );
+    }
+
+    /// Puts `prompt` into the composer of `session`, above what it holds.
+    fn put_above(&mut self, session: &str, prompt: Draft) {
         if self.active.as_deref() == Some(session) {
             let kept = self.returned_prompt.take().unwrap_or_default();
             self.returned_prompt = Some(prompt.above(kept));
@@ -1074,10 +1114,6 @@ impl Store {
             let draft = prompt.above(kept.unwrap_or_default());
             self.client.set_draft(session, draft);
         }
-        self.note(
-            NoticeTone::Info,
-            "Your message did not reach the model, so it is back in the prompt box.",
-        );
     }
 
     /// Whether kage can be reached. When it cannot, says so, and the prompt
@@ -1417,6 +1453,9 @@ impl Store {
             if let Change::Released { id } = change {
                 self.reopen_released(id);
             }
+            if let Change::Replaced { id } = change {
+                self.check_edit(id);
+            }
             if let Change::Transcript { id } = change
                 && self.active.as_deref() != Some(id.as_str())
                 && landed.as_deref() != Some(id.as_str())
@@ -1482,7 +1521,10 @@ impl Store {
                 Change::Prompts {
                     session_id,
                     prompts,
-                } => self.settle_prompts(session_id, prompts),
+                } => {
+                    self.settle_edit(session_id, prompts);
+                    self.settle_prompts(session_id, prompts);
+                }
                 Change::Rewound {
                     session_id,
                     what,
@@ -1571,7 +1613,14 @@ impl Store {
                     }
                     let refused = self.resending.take_if(|it| it.request == *request);
                     if let Some(refused) = refused {
-                        self.returned_prompt = Some(refused.prompt);
+                        self.edit_again(refused);
+                    }
+                    let lost = self
+                        .edits
+                        .iter()
+                        .find(|(_, edit)| edit.lookup == *request && edit.at.is_none());
+                    if let Some(id) = lost.map(|(id, _)| id.clone()) {
+                        self.end_edit(&id);
                     }
                     if self
                         .fs_reading
@@ -1914,9 +1963,6 @@ impl Store {
         {
             self.give_back(lost.prompt);
         }
-        if let Some(lost) = self.resending.take() {
-            self.returned_prompt = Some(lost.prompt);
-        }
         self.loads.clear();
         self.reloads.clear();
         self.whole = None;
@@ -1953,6 +1999,14 @@ impl Store {
         for (id, cwd) in open {
             let cwd = cwd.unwrap_or_else(|| self.cwd.clone());
             self.load(&id, &cwd, false);
+        }
+        if let Some(lost) = self.resending.take() {
+            self.edit_again(lost);
+        }
+        let unnamed = self.edits.iter().filter(|(_, edit)| edit.at.is_none());
+        let unnamed: Vec<String> = unnamed.map(|(id, _)| id.clone()).collect();
+        for id in unnamed {
+            self.end_edit(&id);
         }
     }
 
@@ -2265,9 +2319,14 @@ impl Store {
     /// Starts editing the prompt at item `prompt` of the active session
     /// and returns its text for the composer, which holds `draft`. The next
     /// prompt sent there takes its place. An external agent cannot go back,
-    /// so its session only gets the text.
+    /// so its session only gets the text. `None` while an edited prompt is
+    /// still on its way.
     pub fn edit_prompt(&mut self, prompt: usize, draft: Draft) -> Option<Draft> {
         let session = self.active_session()?;
+        let resent = self.resending.as_ref();
+        if resent.is_some_and(|resend| resend.session == session.id) {
+            return None;
+        }
         let TranscriptItem::User { content, .. } = session.items.get(prompt)? else {
             return None;
         };
@@ -2278,9 +2337,96 @@ impl Store {
                 Some(edit) => edit.draft,
                 None => draft,
             };
-            self.edits.insert(id, PromptEdit { before, draft });
+            let lookup = self.client.session_prompts(&id);
+            self.expect(lookup, "Your earlier message cannot be replaced");
+            let edit = PromptEdit {
+                before,
+                lookup,
+                at: None,
+                draft,
+            };
+            self.edits.insert(id, edit);
         }
         Some(text)
+    }
+
+    /// Goes on with the edit that `refused` was to end, in the session it
+    /// belongs to.
+    fn edit_again(&mut self, refused: Resend) {
+        let Resend {
+            session,
+            prompt,
+            mut edit,
+            ..
+        } = refused;
+        edit.lookup = self.client.session_prompts(&session);
+        if self.drafted.as_ref() == Some(&session) {
+            self.refused_prompt = Some(prompt);
+        } else {
+            edit.draft = self.state().draft(&session).cloned().unwrap_or_default();
+            self.client.set_draft(&session, prompt);
+        }
+        self.edits.insert(session, edit);
+    }
+
+    /// The edited prompt the host did not take, to show in the composer
+    /// again. What the composer shows until then, `shown`, comes back once
+    /// the edit is over. Call it before [`Self::follow_draft`].
+    pub fn take_refused_prompt(&mut self, shown: impl FnOnce() -> Draft) -> Option<Draft> {
+        let prompt = self.refused_prompt.take()?;
+        let session = self.drafted.as_ref();
+        let Some(edit) = session.and_then(|id| self.edits.get_mut(id)) else {
+            return Some(prompt.above(shown()));
+        };
+        edit.draft = shown();
+        Some(prompt)
+    }
+
+    /// Names the entry of the prompt being edited in `session`, or ends the
+    /// edit when that prompt is no longer among its `prompts`.
+    fn settle_edit(&mut self, session: &str, prompts: &[PastPrompt]) {
+        let Some(edit) = self.edits.get_mut(session) else {
+            return;
+        };
+        let found = match &edit.at {
+            Some(at) => prompts.iter().position(|prompt| prompt.at == *at),
+            None => find_prompt(prompts, &edit.before),
+        };
+        edit.at = found.map(|found| prompts[found].at.clone());
+        if edit.at.is_none() {
+            self.end_edit(session);
+        }
+    }
+
+    /// Checks that the prompt being edited in `session` is still there,
+    /// after its conversation was replaced.
+    fn check_edit(&mut self, session: &str) {
+        let Some(edit) = self.edits.get(session) else {
+            return;
+        };
+        if edit.at.is_none() {
+            self.end_edit(session);
+            return;
+        }
+        let lookup = self.client.session_prompts(session);
+        if let Some(edit) = self.edits.get_mut(session) {
+            edit.lookup = lookup;
+        }
+    }
+
+    /// Ends the edit in `session` because its prompt cannot be found, and
+    /// puts what the composer held before above the edited text.
+    fn end_edit(&mut self, session: &str) {
+        let Some(edit) = self.edits.remove(session) else {
+            return;
+        };
+        if edit.draft != Draft::default() {
+            self.put_above(session, edit.draft);
+        }
+        self.note(
+            NoticeTone::Info,
+            "kage cannot find the message you were editing any more. Sending adds a new one.",
+        );
     }
 
     /// The prompts of the active session, each once and the newest first.
@@ -2321,7 +2467,7 @@ impl Store {
     /// Takes the conversation of the active session back to before the
     /// prompt being edited, and sends `prompt` in its place. The files stay
     /// as they are. Returns what the composer held before the edit, or
-    /// `None` when a run is in flight, which the user is told.
+    /// `None` when that cannot be done yet, which the user is told.
     pub fn resend(&mut self, prompt: Draft) -> Option<Draft> {
         let running = self.active_session().is_some_and(Session::in_flight);
         if running || self.resending.is_some() {
@@ -2332,21 +2478,30 @@ impl Store {
             return None;
         }
         let session = self.active.clone()?;
-        let edit = self.edits.remove(&session)?;
+        let Some(at) = self.edits.get(&session)?.at.clone() else {
+            self.note(
+                NoticeTone::Info,
+                "kage is still looking up your earlier message. Send this again in a moment.",
+            );
+            return None;
+        };
+        let mut edit = self.edits.remove(&session)?;
         let request = self.client.rewind_session(
             &session,
-            Some(edit.before),
             None,
+            Some(at),
             RewindWhat::Conversation,
             ChangedFiles::Ask,
         );
         self.expect(request, "The conversation did not go back");
+        let earlier = std::mem::take(&mut edit.draft);
         self.resending = Some(Resend {
             request,
             session,
             prompt,
+            edit,
         });
-        Some(edit.draft)
+        Some(earlier)
     }
 
     /// Starts asking about a rewind of the active session to just before
@@ -2393,20 +2548,11 @@ impl Store {
     }
 
     /// Finds the files of the prompts the asked rewind drops.
-    fn settle_prompts(&mut self, session: &str, prompts: &[kage_client::wire::PastPrompt]) {
+    fn settle_prompts(&mut self, session: &str, prompts: &[PastPrompt]) {
         let Some(ask) = self.rewind.as_mut().filter(|ask| ask.session == session) else {
             return;
         };
-        let text = |prompt: &kage_client::wire::PastPrompt| {
-            let mut blocks = prompt.prompt.iter();
-            blocks.find_map(|block| block.as_text().map(str::to_owned))
-        };
-        let later = usize::try_from(ask.before.later.unwrap_or(0)).unwrap_or(usize::MAX);
-        let first = (0..prompts.len())
-            .rev()
-            .filter(|at| text(&prompts[*at]) == ask.before.text)
-            .nth(later);
-        let files: BTreeSet<&String> = first
+        let files: BTreeSet<&String> = find_prompt(prompts, &ask.before)
             .map_or(&[][..], |first| &prompts[first..])
             .iter()
             .flat_map(|prompt| &prompt.files)
@@ -6545,6 +6691,92 @@ mod tests {
             store.take_returned_prompt().is_none(),
             "nothing was rewound"
         );
+    }
+
+    /// Answers the listing of the prompts that was asked for, with entry ids
+    /// from 0 on.
+    fn list_prompts(store: &mut Store, texts: &[&str]) {
+        let asked = requests(store.take_outgoing()).into_iter();
+        let (id, ..) = asked
+            .into_iter()
+            .find(|(_, method, _)| method == "_kage/session/prompts")
+            .expect("the prompts are asked for");
+        let prompts: Vec<_> = texts
+            .iter()
+            .enumerate()
+            .map(|(at, text)| {
+                serde_json::json!({
+                    "at": at.to_string(), "prompt": [{"type": "text", "text": text}],
+                })
+            })
+            .collect();
+        store.absorb(Frame::Success {
+            id,
+            result: serde_json::json!({ "prompts": prompts }),
+        });
+    }
+
+    /// Tells the store that the conversation of `s1` was replaced.
+    fn replace(store: &mut Store) {
+        store.absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: serde_json::json!({"sessionId": "s1", "update":
+                {"sessionUpdate": "_kage/session_replaced"}}),
+        });
+    }
+
+    #[test]
+    fn an_edit_replaces_its_own_prompt_though_the_same_text_was_sent_since() {
+        let mut store = three_prompts();
+        let last = store.active_session().unwrap().items.len() - 1;
+        let edited = store.edit_prompt(last, Draft::from("held")).unwrap();
+        assert!(
+            store.resend(edited.clone()).is_none(),
+            "nothing names the prompt yet"
+        );
+        list_prompts(&mut store, &["again", "next", "again"]);
+        replace(&mut store);
+        list_prompts(&mut store, &["again", "next", "again", "again"]);
+        assert_eq!(store.resend(edited).unwrap().text, "held");
+        let (_, method, params) = requests(store.take_outgoing()).remove(0);
+        assert_eq!(method, "_kage/session/rewind");
+        assert_eq!(params["at"], "2");
+    }
+
+    #[test]
+    fn an_edit_ends_once_its_prompt_is_gone() {
+        let mut store = three_prompts();
+        let _ = store.follow_draft(Draft::default);
+        let last = store.active_session().unwrap().items.len() - 1;
+        store.edit_prompt(last, Draft::from("held")).unwrap();
+        list_prompts(&mut store, &["again", "next", "again"]);
+        replace(&mut store);
+        assert!(store.edits_prompt());
+        list_prompts(&mut store, &["again"]);
+        assert!(!store.edits_prompt());
+        assert_eq!(store.take_returned_prompt().unwrap().text, "held");
+    }
+
+    #[test]
+    fn a_refused_edit_goes_on_in_its_own_session() {
+        let mut store = three_prompts();
+        let _ = store.follow_draft(Draft::default);
+        let edited = store.edit_prompt(1, Draft::default()).unwrap();
+        list_prompts(&mut store, &["again", "next", "again"]);
+        let _ = store.resend(edited.clone()).unwrap();
+        let (rewind, ..) = requests(store.take_outgoing()).remove(0);
+        store.show_welcome();
+        let _ = store.follow_draft(|| Draft::from("typed since"));
+        store.absorb(Frame::Failure {
+            id: rewind,
+            error: kage_client::RpcError::new(-32603, "a run is in flight"),
+        });
+        assert!(store.take_returned_prompt().is_none());
+        assert!(store.take_refused_prompt(Draft::default).is_none());
+        assert_eq!(store.state().draft("s1"), Some(&edited));
+        store.set_active("s1");
+        assert!(store.edits_prompt());
+        assert_eq!(store.cancel_edit().unwrap().text, "typed since");
     }
 
     #[test]

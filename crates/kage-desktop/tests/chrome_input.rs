@@ -1305,14 +1305,37 @@ fn an_edited_message_takes_the_place_of_the_earlier_one() {
     click(&mut app, "Cancel");
     assert_eq!(shown(), "for later");
 
+    let _ = state.store.borrow_mut().take_outgoing();
     edit(&mut app);
+    let outgoing = || state.store.borrow_mut().take_outgoing();
+    let prompts = json!({"prompts": [
+        {"at": "first", "prompt": [{"type": "text", "text": FIRST_PROMPT}]},
+        {"at": "second", "prompt": [{"type": "text", "text": SECOND_PROMPT}]},
+    ]});
+    let (id, _) = request(outgoing(), "_kage/session/prompts");
+    state.apply_event(&Event::Frame(Frame::Success {
+        id,
+        result: prompts.clone(),
+    }));
     key(&mut app, Key::Enter);
     assert_eq!(shown(), "for later");
-    let (asked, params) = request(
-        state.store.borrow_mut().take_outgoing(),
-        "_kage/session/rewind",
-    );
-    assert_eq!(params["before"]["text"], FIRST_PROMPT);
+    let (asked, _) = request(outgoing(), "_kage/session/rewind");
+    state.apply_event(&Event::Frame(Frame::Failure {
+        id: asked,
+        error: kage_client::RpcError::new(-32603, "a run is in flight"),
+    }));
+    app.frame();
+    assert_eq!(shown(), format!("{FIRST_PROMPT}!"));
+    click(&mut app, SECOND_PROMPT);
+    assert_eq!(shown(), "");
+    click(&mut app, FIRST_PROMPT);
+    state.composer_focus.request_focus(None);
+    app.frame();
+
+    key(&mut app, Key::Enter);
+    assert_eq!(shown(), "for later");
+    let (asked, params) = request(outgoing(), "_kage/session/rewind");
+    assert_eq!(params["at"], "first");
     state.apply_event(&Event::Frame(Frame::Success {
         id: asked,
         result: json!({"prompt": [{"type": "text", "text": FIRST_PROMPT}]}),

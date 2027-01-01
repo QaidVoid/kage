@@ -1020,6 +1020,26 @@ fn typing_goes_to_the_prompt_once_nothing_else_takes_it() {
 }
 
 #[test]
+fn a_long_prompt_scrolls_and_leaves_the_send_button_in_view() {
+    let (mut app, state) = shell();
+    state
+        .draft
+        .set("one more line\n".repeat(60).as_str().into());
+    for _ in 0..3 {
+        app.frame();
+    }
+    let bounds_of = |app: &App, wanted: &str| {
+        app.semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some(wanted))
+            .map(|node| node.bounds)
+            .expect("the control is on screen")
+    };
+    let send = bounds_of(&app, "Send or interrupt");
+    assert!(send.y1 < 760.0, "the send button is at {send:?}");
+}
+
+#[test]
 fn undo_brings_back_the_prompt_a_suggestion_took_the_place_of() {
     let (mut app, state) = shell();
     click_at(&mut app, 56.0, 48.0);

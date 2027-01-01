@@ -96,6 +96,8 @@ const TOOLBAR_INSETS: Edges<f32> = Edges {
 
 /// The prompt field's height floor, as the egui composer sets it.
 const FIELD_MIN_H: f32 = 30.0;
+/// The part of the window a long prompt fills before it scrolls.
+const FIELD_MAX_SHARE: f32 = 0.35;
 
 /// The toolbar's height, the send circle's diameter.
 pub const SEND_D: f32 = 32.0;
@@ -760,6 +762,10 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         .focus_target(&state.composer_focus)
         .placeholder(placeholder)
         .min_height(px(FIELD_MIN_H))
+        .max_height(|| {
+            let window = smudge::core::window::size().height;
+            px((window * FIELD_MAX_SHARE).max(FIELD_MIN_H * 2.0))
+        })
         .on_editor_key(move |editor, event| {
             if !event.pressed {
                 return Handled::No;

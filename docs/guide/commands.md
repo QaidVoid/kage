@@ -72,7 +72,7 @@ The table lists every built-in command.
 | `/redo [keep\|overwrite]` | Take back the last `/restore` |
 | `/keybindings` / `/keys`  | Show every key and change it by pressing the new one (see [changing keys](/guide/keybindings#changing-keys)) |
 | `/keybindings list`       | List active key mappings per mode with their owners |
-| `/attach [path]` / `/img` | Attach a png, jpeg, gif or webp image to the next prompt: a file `path`, or the OS clipboard image when no path is given. A notification warns when the model does not accept images. To include a text file, mention it as `@path` in the prompt instead |
+| `/attach [path]` / `/img` | Attach a png, jpeg, gif or webp image to the next prompt: a file `path`, or the OS clipboard image when no path is given. The images and pastes of one message can have 4.5 MB together. A notification warns when the model does not accept images. To include a text file, mention it as `@path` in the prompt instead |
 | `/mouse [on\|off\|toggle]` | Control terminal mouse capture                |
 | `/fold all`               | Fold every block                                |
 | `/unfold all`             | Unfold every block                              |

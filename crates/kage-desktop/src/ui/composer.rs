@@ -588,11 +588,11 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     // Sends the draft, or steers the running turn when `steer` is set and the
     // agent advertises it. A package's or a built-in slash command runs
     // instead of prompting, and takes its pastes as text while the images wait
-    // for the next prompt. The text stays when nothing took it: while a
-    // session opens for an earlier prompt, when a command needs a session that
-    // is missing or got arguments it does not take, and when another kage
-    // process records the session. The transcript goes to its end to show what
-    // was sent.
+    // for the next prompt. The text stays when nothing took it: when it is too
+    // large, while a session opens for an earlier prompt, when a command needs
+    // a session that is missing or got arguments it does not take, and when
+    // another kage process records the session. The transcript goes to its end
+    // to show what was sent.
     move |steer: bool| {
         let mut prompt = draft.get();
         if names_command(&store.borrow(), &prompt.text) {
@@ -605,6 +605,14 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
             || store.borrow().active_read_only().is_some()
             || !store.borrow_mut().reachable()
         {
+            return;
+        }
+        if !prompt.fits() {
+            let room = super::draft::room();
+            store.borrow_mut().note(
+                NoticeTone::Warn,
+                format!("Your message is too large to send. {room}."),
+            );
             return;
         }
         let mut cleared = true;

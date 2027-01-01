@@ -108,10 +108,12 @@ gives the model its path, so the agent reads it in parts. The prompt shows
 offers to put the text into the prompt instead or to remove it.
 
 Paste an image into the prompt box, or drop image files on the window, to
-send them with your next message. kage takes PNG, JPEG, GIF and WebP up to
-10 MB each. A line over the prompt box lists each image and removes it
-again, and **Image** in the plus menu takes the one you copied. In a
-browser only dropping works, because pasting there gives text alone.
+send them with your next message. kage takes PNG, JPEG, GIF and WebP. The
+images and pastes of one message can have 4.5 MB together, and a message
+above that stays in the prompt box. A line over the prompt box lists each
+image and removes it again, and **Image** in the plus menu takes the one
+you copied. In a browser only dropping works, because pasting there gives
+text alone.
 
 ## slash commands
 

@@ -18,6 +18,23 @@ pub(crate) struct EditorSnapshot {
     history_stash: Option<String>,
 }
 
+/// Whether one prompt can carry `text` with `pastes` and `images`.
+fn fits_one_message<'a>(
+    text: &str,
+    pastes: &[Paste],
+    images: impl Iterator<Item = &'a crate::image::AttachedImage>,
+) -> bool {
+    let pastes = pastes
+        .iter()
+        .filter(|paste| text.contains(&paste.placeholder()))
+        .map(|paste| &*paste.text);
+    let images = images.filter_map(|image| match &image.source {
+        kage_core::MediaSource::Base64 { data } => Some(data.as_str()),
+        _ => None,
+    });
+    kage_client::fits_one_prompt([text].into_iter().chain(pastes).chain(images))
+}
+
 impl EditorSnapshot {
     /// The draft content taken with the snapshot. A key that changes
     /// focus files it under the view it came from, leaving the view
@@ -122,6 +139,25 @@ impl InputState {
         self.content.cursor += marker.len();
         self.content.attached.push((id, image));
         self.content.undo_dirty = true;
+    }
+
+    /// Whether `image` still goes along with the draft in one message.
+    pub(crate) fn has_room_for(&self, image: &crate::image::AttachedImage) -> bool {
+        let text = &self.content.text;
+        let shown = image_marker_ids(text);
+        let attached = self.content.attached.iter();
+        let images = attached
+            .filter(|(id, _)| shown.contains(id))
+            .map(|(_, image)| image)
+            .chain([image]);
+        fits_one_message(text, &self.content.pastes, images)
+    }
+
+    /// Whether `text`, just taken with [`Self::take_prompt`], goes in one
+    /// message with the pastes and images that wait to be taken.
+    pub(crate) fn taken_fits(&self, text: &str) -> bool {
+        let images = self.content.attached.iter().map(|(_, image)| image);
+        fits_one_message(text, &self.content.pastes, images)
     }
 
     /// Queued images still referenced by a chip in the prompt.

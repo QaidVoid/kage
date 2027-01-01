@@ -253,8 +253,16 @@ impl App {
 
     /// Queue `att` for the next prompt and say so, warning when the
     /// active model is known not to accept images: the engine drops
-    /// them from the prompt rather than let the provider fail.
+    /// them from the prompt rather than let the provider fail. An image
+    /// that makes the prompt too large to send is refused.
     fn attach(&mut self, att: crate::image::AttachedImage) {
+        if !self.input.has_room_for(&att) {
+            self.push_error(format!(
+                "The image was not attached, because the message would be too large. {}",
+                crate::image::room()
+            ));
+            return;
+        }
         let note = att.placeholder();
         self.input.attach_image(att);
         let text_only = self.session_usage.as_ref().and_then(|usage| {

@@ -2,7 +2,8 @@
 
 use std::rc::Rc;
 
-use kage_client::{Frame, RequestId};
+use kage_client::wire::BlobContent;
+use kage_client::{Draft, Frame, MAX_PROMPT_BYTES, RequestId};
 use kage_desktop::prefs::Prefs;
 use kage_desktop::store::Store;
 use kage_desktop::transport::{Event, State};
@@ -1429,6 +1430,41 @@ fn a_pasted_image_goes_along_with_or_without_words() {
     app.frame();
     assert_eq!(state.composer_text.get().to_string(), "cells of a sheet");
     assert!(!shows(&app, LINE));
+}
+
+#[test]
+fn a_message_too_large_to_send_stays_in_the_prompt() {
+    let (mut app, state) = shell();
+    let _ = state.store.borrow_mut().take_outgoing();
+    let image = BlobContent {
+        data: "A".repeat(MAX_PROMPT_BYTES),
+        mime_type: "image/png".to_owned(),
+        uri: None,
+    };
+    state.draft.set(Draft {
+        images: vec![image],
+        ..Draft::from("look")
+    });
+    app.set_clipboard(Box::new(CopiedImage { text: None }));
+    state.composer_focus.request_focus(None);
+    app.frame();
+    chord(&mut app, "v");
+    app.frame();
+    assert_eq!(state.draft.get().images.len(), 1, "there is no room for it");
+    key(&mut app, Key::Enter);
+    assert!(state.store.borrow_mut().take_outgoing().is_empty());
+    assert_eq!(state.draft.get().text, "look");
+    let notes = state.store.borrow_mut().take_notes();
+    let told = |says: &str| notes.iter().any(|note| note.text.starts_with(says));
+    assert!(told(
+        "The image is not added: your message would be too large"
+    ));
+    assert!(told("Your message is too large to send."));
+
+    state.draft.set(Draft::from("look"));
+    app.frame();
+    key(&mut app, Key::Enter);
+    request(state.store.borrow_mut().take_outgoing(), "session/prompt");
 }
 
 #[test]

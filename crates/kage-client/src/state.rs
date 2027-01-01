@@ -777,6 +777,27 @@ impl PermissionAsk {
     }
 }
 
+/// The most one prompt may take on the wire, with its text, its pastes and
+/// its images together: 6 MiB. A host closes a connection that sends it a
+/// message above 8 MiB.
+pub const MAX_PROMPT_BYTES: usize = 6 * 1024 * 1024;
+
+/// The most bytes of an image that fits a prompt, where base64 adds a third.
+pub const MAX_IMAGE_BYTES: usize = MAX_PROMPT_BYTES / 4 * 3;
+
+/// Whether one prompt can carry `parts`: its text, the texts of its pastes
+/// and the base64 data of its images. See [`MAX_PROMPT_BYTES`].
+#[must_use]
+pub fn fits_one_prompt<'a>(parts: impl IntoIterator<Item = &'a str>) -> bool {
+    let encoded = |byte: u8| match byte {
+        b'"' | b'\\' | b'\n' | b'\r' | b'\t' => 2,
+        0..0x20 => 6,
+        _ => 1,
+    };
+    let bytes = parts.into_iter().flat_map(str::bytes);
+    bytes.map(encoded).sum::<usize>() <= MAX_PROMPT_BYTES
+}
+
 /// A prompt the user has not sent: its text, the long pastes whose
 /// placeholders stand in it, and the images that go along.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -835,6 +856,18 @@ impl Draft {
             pastes: [self.pastes, below.pastes].concat(),
             images: self.images,
         }
+    }
+
+    /// Whether this prompt is small enough to send.
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        let pastes = self
+            .pastes
+            .iter()
+            .filter(|paste| self.text.contains(&paste.placeholder()))
+            .map(|paste| &*paste.text);
+        let images = self.images.iter().map(|image| image.data.as_str());
+        fits_one_prompt([self.text.as_str()].into_iter().chain(pastes).chain(images))
     }
 
     /// The blocks a client sends for this prompt: its text, the pastes
@@ -1211,6 +1244,36 @@ mod tests {
         let both = Draft::from("look").above(below).above(Draft::default());
         assert_eq!(both.blocks(), [ContentBlock::text("look"), image("B")]);
         assert_eq!(alone.above(both).blocks().len(), 3);
+    }
+
+    #[test]
+    fn a_prompt_that_fits_stays_under_what_a_host_accepts() {
+        let filled = |text: &str| Draft {
+            images: vec![BlobContent {
+                data: "A".repeat(MAX_PROMPT_BYTES / 2),
+                mime_type: "image/png".into(),
+                uri: None,
+            }],
+            ..Draft::from(text)
+        };
+        let lines = "\n".repeat(MAX_PROMPT_BYTES / 4);
+        let full = filled(&lines);
+        assert!(full.fits());
+        assert!(serde_json::to_string(&full.blocks()).unwrap().len() < 8 * 1024 * 1024);
+        assert!(!filled(&format!("{lines}\n")).fits());
+
+        let paste = Paste::new(1, "x".repeat(MAX_PROMPT_BYTES));
+        let held = Draft {
+            text: paste.placeholder(),
+            pastes: vec![paste],
+            ..Draft::default()
+        };
+        assert!(!held.fits());
+        let gone = Draft {
+            text: "no paste".into(),
+            ..held
+        };
+        assert!(gone.fits(), "a paste without its placeholder is not sent");
     }
 
     #[test]

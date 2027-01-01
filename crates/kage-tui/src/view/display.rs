@@ -29,7 +29,6 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::diff::{DiffLook, SPLIT_WIDTH, hunk_rows};
 use super::widget::{BlockWidget, RenderCtx};
 use super::{DECORATION_MARKER, Emphasis, GUTTER};
-use crate::image::MAX_IMAGE_BYTES;
 use crate::theme::Theme;
 use kage_core::diff::PAGE_LINES;
 
@@ -61,6 +60,8 @@ const FACT_GAP: &str = " \u{b7} ";
 const MAX_LEVELS: usize = 8;
 /// Why an image past a bound has no preview.
 const TOO_LARGE: &str = "the image is too large to preview";
+/// Most bytes of an image that is previewed.
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// Longest side of an image that is decoded.
 const MAX_IMAGE_SIDE: u32 = 4096;
 /// Most bytes the pixels of a decoded image take.

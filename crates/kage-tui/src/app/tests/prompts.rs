@@ -124,6 +124,35 @@ fn submit_carries_attached_images() {
 }
 
 #[test]
+fn a_message_too_large_to_send_stays_in_the_draft() {
+    let (tx, rx) = mpsc::channel();
+    let mut app = app_with_defaults(shared_buffer(), tx);
+    let image = |bytes: usize| crate::image::AttachedImage {
+        source: kage_core::MediaSource::Base64 {
+            data: "A".repeat(bytes),
+        },
+        mime: "image/png".into(),
+        label: "shot.png".into(),
+        bytes,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shot.png");
+    std::fs::write(&path, b"\x89PNG\r\n\x1a\nthe rest of a picture").unwrap();
+    app.input.attach_image(image(kage_client::MAX_PROMPT_BYTES));
+    app.attach_image_path(path.to_str());
+    assert_eq!(app.input.attached().len(), 1, "there is no room for it");
+
+    for c in "look".chars() {
+        app.handle_key(key(c));
+    }
+    let typed = app.input.text().to_owned();
+    app.handle_key(code(KeyCode::Enter));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.input.text(), typed);
+    assert_eq!(app.input.attached().len(), 1);
+}
+
+#[test]
 fn a_stopped_worker_keeps_the_draft_and_its_images() {
     let (tx, rx) = mpsc::channel();
     drop(rx);

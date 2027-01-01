@@ -10,7 +10,8 @@ impl App {
     /// prompts, so the text goes back into the draft. A finished agent
     /// view takes no input at all, command or prompt, so the text goes
     /// back there too; an MCP prompt command still goes to the main
-    /// session. A draft starting with `/` is a command instead, run
+    /// session. A prompt too large for one message goes back as well. A
+    /// draft starting with `/` is a command instead, run
     /// through the command executor; an unknown one goes back into the
     /// draft with the reason shown. Returns the exit requested by a
     /// command, if any.
@@ -40,10 +41,28 @@ impl App {
             self.notify(super::actions::SUBAGENT_QUEUE_REFUSAL);
             return None;
         }
+        if !self.fits_one_message(&text) {
+            return None;
+        }
         let images = self.input.take_attached();
         let pastes = self.input.take_pastes();
         self.send_prompt(text, images, pastes, queue, self.focus);
         None
+    }
+
+    /// Whether `text`, just taken from the draft, goes in one message with
+    /// its pastes and images. When it does not, it is back in the draft and
+    /// the user knows why.
+    fn fits_one_message(&mut self, text: &str) -> bool {
+        let fits = self.input.taken_fits(text);
+        if !fits {
+            self.input.give_back(text);
+            self.push_error(format!(
+                "The message was not sent, because it is too large. {}",
+                crate::image::room()
+            ));
+        }
+        fits
     }
 
     /// Say that the agent on screen has finished and takes no input.
@@ -76,6 +95,9 @@ impl App {
         let text = self.input.take_prompt()?;
         if text.starts_with('/') || self.focus.is_some() || self.mcp_expands(&text) {
             return self.handle_submit(text, false);
+        }
+        if !self.fits_one_message(&text) {
+            return None;
         }
         let images = self.input.take_attached();
         let pastes = self.input.take_pastes();

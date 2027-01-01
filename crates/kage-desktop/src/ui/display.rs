@@ -102,8 +102,8 @@ const COLUMN_MIN: f32 = 64.0;
 const COLUMN_MAX: f32 = 240.0;
 /// The tallest an image is shown.
 const IMAGE_MAX_H: f32 = 280.0;
-/// Most bytes of an image that is shown, or sent with a prompt.
-pub(super) const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// Most bytes of an image that is decoded.
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// Why an image past [`MAX_IMAGE_BYTES`] is not shown.
 const TOO_LARGE: &str = "it is too large";
 

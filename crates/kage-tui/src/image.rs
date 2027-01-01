@@ -10,12 +10,8 @@
 use std::path::Path;
 
 use base64::Engine as _;
+use kage_client::MAX_IMAGE_BYTES;
 use kage_core::MediaSource;
-
-/// Largest image accepted, in bytes. Beyond this the base64 payload
-/// bloats the request and providers reject it anyway; refuse early
-/// with a clear message instead of failing mid-turn.
-pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 /// One image queued on the prompt, ready to become a
 /// [`kage_core::Content::Image`] block on submit.
@@ -55,6 +51,14 @@ impl AttachedImage {
 }
 
 pub use kage_core::image::sniff_mime;
+
+/// How much goes along with one message.
+pub(crate) fn room() -> String {
+    format!(
+        "Its images and pastes can have {} together.",
+        human_bytes(MAX_IMAGE_BYTES)
+    )
+}
 
 /// Build an attachment from raw image bytes (clipboard or file).
 ///

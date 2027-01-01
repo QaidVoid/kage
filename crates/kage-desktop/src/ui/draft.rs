@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use kage_client::Draft;
 use kage_client::paste::{self, Paste};
 use kage_client::wire::{BlobContent, NoticeTone};
+use kage_client::{Draft, MAX_IMAGE_BYTES};
 use kage_core::image::{human_bytes, sniff_mime};
 use smudge::core::clipboard::{self, PastedImage};
 use smudge::core::dropped_file::{DroppedFile, ReadError};
@@ -20,7 +20,6 @@ use smudge::prelude::*;
 use smudge::text::{CaretRange, Editor, TextDocument};
 
 use super::StoreCell;
-use super::display::MAX_IMAGE_BYTES;
 use super::kage_palette::{KAGE_HOVER, KAGE_MUTED};
 
 /// What the line over the composer says while an earlier prompt is edited.
@@ -325,10 +324,6 @@ impl ComposerDraft {
     }
 
     fn add_image(&self, name: &str, bytes: &[u8], store: &StoreCell) {
-        if bytes.len() > MAX_IMAGE_BYTES {
-            refuse(store, name, &too_large());
-            return;
-        }
         let Some(mime) = sniff_mime(bytes) else {
             refuse(
                 store,
@@ -337,13 +332,24 @@ impl ComposerDraft {
             );
             return;
         };
-        self.images.update(|images| {
-            images.push(BlobContent {
-                data: STANDARD.encode(bytes),
-                mime_type: mime.to_owned(),
-                uri: None,
-            });
-        });
+        let image = |data| BlobContent {
+            data,
+            mime_type: mime.to_owned(),
+            uri: None,
+        };
+        let mut draft = self.get();
+        draft.images.push(image(STANDARD.encode(bytes)));
+        if bytes.len() > MAX_IMAGE_BYTES {
+            refuse(store, name, &too_large());
+        } else if draft.fits() {
+            self.images.set(draft.images);
+        } else {
+            refuse(
+                store,
+                name,
+                &format!("your message would be too large to send. {}", room()),
+            );
+        }
     }
 
     /// Keeps the draft with the session it was typed in, puts returned
@@ -463,6 +469,14 @@ fn image_says(image: &BlobContent) -> String {
 
 fn too_large() -> String {
     format!("it is larger than {}", human_bytes(MAX_IMAGE_BYTES))
+}
+
+/// How much goes along with one message.
+pub(super) fn room() -> String {
+    format!(
+        "Its images and pastes can have {} together",
+        human_bytes(MAX_IMAGE_BYTES)
+    )
 }
 
 /// Says that the image `name` stays out of the prompt, and why.

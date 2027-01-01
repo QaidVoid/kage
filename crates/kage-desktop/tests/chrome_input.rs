@@ -737,7 +737,7 @@ fn show_question(app: &mut App, state: &AppState, session: &str, id: u64) {
 }
 
 #[test]
-fn own_words_go_along_with_the_picked_choices() {
+fn own_words_go_along_with_the_picked_choices_also_after_a_look_at_another_session() {
     let (mut app, state) = shell();
     show_question(&mut app, &state, "first", 901);
     past_type_ahead(&mut app);
@@ -745,6 +745,12 @@ fn own_words_go_along_with_the_picked_choices() {
     click(&mut app, "Answer in your own words...");
     type_text(&mut app, "and medium");
 
+    show_ask(&mut app, &state, "second", 902);
+    click(&mut app, SECOND_PROMPT);
+    app.frame();
+    assert!(shows(&app, "1. Allow"));
+    click(&mut app, FIRST_PROMPT);
+    app.frame();
     click(&mut app, "Done (2)");
     let answer = answer_to(&state, 901).expect("the question is answered");
     assert_eq!(answer["outcome"]["optionId"], "choice-1");

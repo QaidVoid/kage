@@ -313,7 +313,8 @@ impl DetailState {
     }
 
     /// What was typed and picked for the approval `id` so far. It is kept
-    /// until the approval is answered, also while the card shows another.
+    /// until the approval is answered, also while the card shows another or
+    /// another session is open.
     #[must_use]
     pub fn ask_draft(&self, id: &RequestId) -> AskDraft {
         let mut drafts = self.ask_drafts.borrow_mut();
@@ -1395,7 +1396,8 @@ pub fn approval_card(
     let (session_id, ask) = (session.to_owned(), ask.clone());
     let byline = data.state().asker_byline(&session_id);
     let open_asks: HashSet<RequestId> = data
-        .active_asks()
+        .state()
+        .open_asks()
         .into_iter()
         .map(|(_, ask)| ask.request_id.clone())
         .collect();

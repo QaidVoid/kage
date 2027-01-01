@@ -432,6 +432,7 @@ impl AppState {
         let workbench_open = RwSignal::new(false);
         let workbench_tab = RwSignal::new(0);
         let workbench_agent = RwSignal::new(None);
+        let composer_focus = FocusTarget::default();
         let agent_jump = super::detail::AgentJump {
             open: workbench_open.clone(),
             tab: workbench_tab.clone(),
@@ -523,8 +524,10 @@ impl AppState {
             vim_command_open: RwSignal::new(false),
             vim_command: RwSignal::new(String::new()),
             vim: Rc::new(RefCell::new(Vim::new())),
-            detail: DetailState::with_cursor(vim_cursor).with_agent_jump(agent_jump),
-            composer_focus: FocusTarget::default(),
+            detail: DetailState::with_cursor(vim_cursor)
+                .with_agent_jump(agent_jump)
+                .with_prompt(composer_focus.clone()),
+            composer_focus,
             help_open: RwSignal::new(false),
             esc_armed: RwSignal::new(None),
             mention_asked: RwSignal::new(None),

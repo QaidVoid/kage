@@ -12,18 +12,22 @@
 //! transcript builds once and passes to each row.
 
 use super::StoreCell;
-use std::collections::HashSet;
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 
-use kage_client::wire::{ApprovalMeta, PermissionOptionKind, QuestionPrompt, SubagentState};
+use kage_client::wire::{
+    ApprovalMeta, PermissionOptionKind, QuestionChoice, QuestionPrompt, SubagentState,
+};
 use kage_client::{
     PermissionAsk, PermissionDecision, RequestId, SUBJECT_KEYS, Session, Subagent, ToolCallItem,
     TranscriptItem,
 };
 use kage_core::permissions::RuleSet;
 use serde_json::Value;
+use smudge::core::element::FocusTarget;
 use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
 use smudge::markdown::{MarkdownSource, markdown_blocks};
@@ -38,6 +42,7 @@ use super::kage_palette::{
 use crate::store::{EXIT_PLAN_TOOL, PlanChoice, Store, plan_review};
 
 use super::AppState;
+use super::overlays::small_icon_button;
 use super::tool_output::{DETAIL_LINE, OUTPUT_MAX_H, detail_box};
 
 use super::bridge::{TranscriptRow, transcript_lines_from_store, transcript_rows_from_store};
@@ -223,22 +228,46 @@ pub struct DetailState {
     pub revise_open: RwSignal<Option<usize>>,
     /// The text typed into the revise field.
     pub revise_text: RwSignal<String>,
-    /// The text typed into an approval's own-words field.
-    pub answer_text: RwSignal<String>,
-    /// The field an approval shows below its options.
-    pub approval_field: RwSignal<Option<ApprovalField>>,
-    /// The text of that field.
-    pub approval_text: RwSignal<String>,
-    /// Why the text of that field was not taken.
-    pub approval_error: RwSignal<Option<String>>,
-    /// The choices toggled on a multi-select question.
-    pub picks: RwSignal<Vec<usize>>,
+    /// The approval the card shows while it is open. The card falls back to
+    /// the first open one.
+    pub shown_ask: RwSignal<Option<RequestId>>,
+    /// What was typed and picked for each open approval.
+    ask_drafts: Rc<RefCell<HashMap<RequestId, AskDraft>>>,
     /// Whether one of the detail fields holds the keyboard.
     pub typing: RwSignal<bool>,
     /// The row the vim cursor rail points at.
     pub cursor: RwSignal<Option<usize>>,
     /// The workbench signals an agent card opens a member through.
     pub agent_jump: AgentJump,
+    /// The prompt box, which gets the keyboard back from the approval card.
+    prompt: FocusTarget,
+}
+
+/// What the user typed or picked for an approval without answering it yet.
+#[derive(Clone)]
+pub struct AskDraft {
+    /// The text of the own-words field.
+    pub answer: RwSignal<String>,
+    /// The field that shows below the options.
+    pub field: RwSignal<Option<ApprovalField>>,
+    /// The text of that field.
+    pub text: RwSignal<String>,
+    /// Why the text of that field was not taken.
+    pub error: RwSignal<Option<String>>,
+    /// The choices toggled on a multi-select question.
+    pub picks: RwSignal<Vec<usize>>,
+}
+
+impl AskDraft {
+    fn new() -> Self {
+        Self {
+            answer: RwSignal::new(String::new()),
+            field: RwSignal::new(None),
+            text: RwSignal::new(String::new()),
+            error: RwSignal::new(None),
+            picks: RwSignal::new(Vec::new()),
+        }
+    }
 }
 
 /// What the text of an approval's field is for.
@@ -283,14 +312,29 @@ impl DetailState {
         self.cursor.set(None);
     }
 
-    /// Clears what was typed or picked for another ask, for a card that
-    /// mounts.
-    fn start_ask(&self) {
-        self.answer_text.set(String::new());
-        self.approval_field.set(None);
-        self.approval_error.set(None);
-        self.picks.set(Vec::new());
-        self.typing.set(false);
+    /// What was typed and picked for the approval `id` so far. It is kept
+    /// until the approval is answered, also while the card shows another.
+    #[must_use]
+    pub fn ask_draft(&self, id: &RequestId) -> AskDraft {
+        let mut drafts = self.ask_drafts.borrow_mut();
+        drafts
+            .entry(id.clone())
+            .or_insert_with(AskDraft::new)
+            .clone()
+    }
+
+    /// The approval of `asks` the card shows, and its place among them.
+    fn shown<'a>(
+        &self,
+        asks: Vec<(&'a str, &'a PermissionAsk)>,
+    ) -> Option<(usize, &'a str, &'a PermissionAsk)> {
+        let shown = self.shown_ask.get();
+        let at = asks
+            .iter()
+            .position(|(_, ask)| Some(&ask.request_id) == shown.as_ref())
+            .unwrap_or(0);
+        let (session, ask) = asks.into_iter().nth(at)?;
+        Some((at, session, ask))
     }
 
     /// Creates the signals one transcript's detail rows read.
@@ -300,11 +344,8 @@ impl DetailState {
             fold: RwSignal::new(FoldState::default()),
             revise_open: RwSignal::new(None),
             revise_text: RwSignal::new(String::new()),
-            answer_text: RwSignal::new(String::new()),
-            approval_field: RwSignal::new(None),
-            approval_text: RwSignal::new(String::new()),
-            approval_error: RwSignal::new(None),
-            picks: RwSignal::new(Vec::new()),
+            shown_ask: RwSignal::new(None),
+            ask_drafts: Rc::default(),
             typing: RwSignal::new(false),
             cursor: RwSignal::new(None),
             agent_jump: AgentJump {
@@ -312,6 +353,7 @@ impl DetailState {
                 tab: RwSignal::new(0),
                 agent: RwSignal::new(None),
             },
+            prompt: FocusTarget::default(),
         }
     }
 
@@ -325,6 +367,12 @@ impl DetailState {
             cursor,
             ..Self::new()
         }
+    }
+
+    /// Gives the keyboard to `prompt` once the last approval is answered.
+    #[must_use]
+    pub fn with_prompt(self, prompt: FocusTarget) -> Self {
+        Self { prompt, ..self }
     }
 
     /// Opens agent members in the app's own workbench.
@@ -1271,9 +1319,10 @@ pub(super) fn language_for(path: &str) -> String {
     .to_owned()
 }
 
-/// How long a new approval card ignores the keyboard, so that keys meant
-/// for the prompt do not answer it.
-const TYPE_AHEAD_GUARD: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long the options of a new approval card answer nothing, so that a key
+/// meant for the prompt or a click meant for the card before it does not pick
+/// one.
+const ANSWER_GUARD: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// The window height the approval card leaves to the top bar, the prompt
 /// box and some of the conversation.
@@ -1291,21 +1340,23 @@ fn approval_detail_height() -> f32 {
 }
 
 /// The place of the approval card over the prompt box. Answering one ask
-/// shows the next, and nothing shows while none is open.
+/// shows the next, and nothing shows while none is open. Another ask that
+/// comes in does not take the place of the one on the card.
 pub(super) fn approval_dock(state: &AppState) -> impl IntoElement + use<> {
     let (asks, tick) = (Rc::clone(&state.store), state.transcript_rows.clone());
     let store = Rc::clone(&state.store);
     let rows = state.transcript_rows.clone();
     let lines = state.transcript_lines.clone();
     let detail = state.detail.clone();
+    let shown = state.detail.clone();
     let draft = state.composer_text.clone();
     for_each(
         move || {
             tick.with(|_| ());
             let data = asks.borrow();
-            let first = data.active_asks().into_iter().next();
-            first
-                .map(|(_, ask)| (ask.request_id.clone(), format!("{ask:?}")))
+            shown
+                .shown(data.active_asks())
+                .map(|(_, _, ask)| (ask.request_id.clone(), format!("{ask:?}")))
                 .into_iter()
                 .collect::<Vec<_>>()
         },
@@ -1335,13 +1386,16 @@ pub(super) fn approval_dock(state: &AppState) -> impl IntoElement + use<> {
     .width(pct(100.0))
 }
 
-/// The approval card of the oldest open ask of the active session.
+/// The approval card of one open ask of the active session: the one the
+/// user is at, else the oldest.
 ///
 /// Draws nothing while no ask is open. A plain ask offers its options as
 /// buttons and the number keys 1 to 9; a question offers its choices,
 /// an own-words field and Skip, with choices toggling on a multi-select
-/// question until Done sends them. The card takes the keyboard when
-/// `takes_focus` is set, and answers no key in its first moments.
+/// question until Done sends them. With several asks open, the card counts
+/// them and moves between them with its buttons or the left and right keys.
+/// The card takes the keyboard when `takes_focus` is set, and its options
+/// answer nothing in its first moments.
 pub fn approval_card(
     store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
@@ -1350,15 +1404,21 @@ pub fn approval_card(
     takes_focus: bool,
 ) -> Option<AnyElement> {
     let data = store.borrow();
-    let (session_id, ask) = data
+    let (_, session, ask) = view.shown(data.active_asks())?;
+    let (session_id, ask) = (session.to_owned(), ask.clone());
+    let byline = data.state().asker_byline(&session_id);
+    let open_asks: HashSet<RequestId> = data
         .active_asks()
         .into_iter()
-        .next()
-        .map(|(session, ask)| (session.to_owned(), ask.clone()))?;
-    let byline = data.state().asker_byline(&session_id);
+        .map(|(_, ask)| ask.request_id.clone())
+        .collect();
     drop(data);
 
-    view.start_ask();
+    view.ask_drafts
+        .borrow_mut()
+        .retain(|id, _| open_asks.contains(id));
+    view.shown_ask.set(Some(ask.request_id.clone()));
+    view.typing.set(false);
     let title = ask_title(&ask);
     let subject = subject_of(&ask).filter(|subject| !title.contains(subject.as_str()));
     let reason = reason_of(&ask);
@@ -1368,15 +1428,22 @@ pub fn approval_card(
         rows: rows.clone(),
         lines: lines.clone(),
         view: view.clone(),
-        session: session_id.clone(),
+        draft: view.ask_draft(&ask.request_id),
+        session: session_id,
         ask: ask.clone(),
+        opened: smudge::core::timer::now(),
     };
     let keyed = open.clone();
-    let opened = smudge::core::timer::now();
     let key_handler = move |event: &smudge::core::input::KeyEvent| {
-        use smudge::core::input::Handled;
-        let shown = smudge::core::timer::now().saturating_duration_since(opened);
-        if keyed.view.typing.get() || event.repeat || shown < TYPE_AHEAD_GUARD {
+        use smudge::core::input::{Handled, Key};
+        if keyed.view.typing.get() {
+            return Handled::No;
+        }
+        if event.pressed && matches!(event.key, Key::ArrowLeft | Key::ArrowRight) {
+            keyed.step(event.key == Key::ArrowRight);
+            return Handled::Yes;
+        }
+        if event.repeat || !keyed.ready() {
             return Handled::No;
         }
         let action = match digit_from_key(event) {
@@ -1385,7 +1452,7 @@ pub fn approval_card(
         };
         match action {
             Some(DigitAction::Toggle(index)) => {
-                keyed.view.picks.update(|picks| toggle_pick(picks, index));
+                keyed.draft.picks.update(|picks| toggle_pick(picks, index));
             }
             Some(DigitAction::Answer(index)) => keyed.press(index),
             Some(DigitAction::Edit) => keyed.edit_command(),
@@ -1411,27 +1478,51 @@ pub fn approval_card(
                 .align_items(Align::Center)
                 .child(label(title).font_weight(600))
                 .child(spacer().grow(1.0))
-                .child(label(byline.unwrap_or_default()).text_color(ColorToken::TEXT_MUTED)),
+                .child(label(byline.unwrap_or_default()).text_color(ColorToken::TEXT_MUTED))
+                .child(ask_steps(&open)),
         );
 
     if takes_focus {
         card = card.autofocus();
     }
     if let Some(question) = &ask.question {
-        card = card.child(question_body(
-            store,
-            rows,
-            lines,
-            view,
-            &session_id,
-            &ask,
-            question,
-        ));
+        card = card.child(question_body(&open, question));
     } else {
         card = card.child(ask_body(&open, subject, reason));
     }
 
     Some(card.into_any())
+}
+
+/// Which of the open asks the card shows, with buttons to the ones beside
+/// it. Takes no room while only one is open.
+fn ask_steps(open: &OpenAsk) -> impl IntoElement + use<> {
+    let place = {
+        let open = open.clone();
+        Memo::new(move || open.place())
+    };
+    let several = place.clone();
+    let step = |icon, name, forward| {
+        let open = open.clone();
+        small_icon_button(icon, name, move || open.step(forward))
+    };
+    let (previous, next) = (
+        step("chevron-left", "Previous approval", false),
+        step("chevron-right", "Next approval", true),
+    );
+    row()
+        .gap(ROW_GAP)
+        .align_items(Align::Center)
+        .hidden(move || several.get().1 < 2)
+        .child(previous)
+        .child(
+            label(move || {
+                let (at, count) = place.get();
+                format!("{} of {count}", at + 1)
+            })
+            .text_color(ColorToken::TEXT_MUTED),
+        )
+        .child(next)
 }
 
 /// The ask an approval card shows, with what an answer needs.
@@ -1441,21 +1532,63 @@ struct OpenAsk {
     rows: RwSignal<Vec<TranscriptRow>>,
     lines: RwSignal<Vec<String>>,
     view: DetailState,
+    draft: AskDraft,
     session: String,
     ask: PermissionAsk,
+    /// When the card came up.
+    opened: web_time::Instant,
 }
 
 impl OpenAsk {
-    fn reply(&self, decision: PermissionDecision) {
-        reply(
-            &self.store,
-            &self.rows,
-            &self.lines,
-            &self.view,
-            &self.session,
-            self.ask.request_id.clone(),
-            decision,
-        );
+    /// Whether the card was up for long enough to be answered.
+    fn ready(&self) -> bool {
+        smudge::core::timer::now().saturating_duration_since(self.opened) >= ANSWER_GUARD
+    }
+
+    /// The place of this ask among the open ones, and how many there are.
+    fn place(&self) -> (usize, usize) {
+        self.rows.with(|_| ());
+        let data = self.store.borrow();
+        let asks = data.active_asks();
+        let id = &self.ask.request_id;
+        let at = asks.iter().position(|(_, ask)| ask.request_id == *id);
+        (at.unwrap_or(0), asks.len())
+    }
+
+    /// Shows the next open ask, or the one before, round and round.
+    fn step(&self, forward: bool) {
+        let (at, count) = self.place();
+        if count < 2 {
+            return;
+        }
+        let to = (at + if forward { 1 } else { count - 1 }) % count;
+        let next = {
+            let data = self.store.borrow();
+            let asks = data.active_asks();
+            asks.get(to).map(|(_, ask)| ask.request_id.clone())
+        };
+        self.view.shown_ask.set(next);
+    }
+
+    /// Sends an answer that took one press, unless the card only just came
+    /// up.
+    fn answer(&self, decision: &PermissionDecision) {
+        if self.ready() {
+            self.reply(decision);
+        }
+    }
+
+    /// Sends the answer and refreshes the rows the transcript reads.
+    fn reply(&self, decision: &PermissionDecision) {
+        let id = self.ask.request_id.clone();
+        self.store
+            .borrow_mut()
+            .reply_permission(&self.session, id, decision);
+        self.view.typing.set(false);
+        if self.store.borrow().active_asks().is_empty() {
+            self.view.prompt.request_focus(None);
+        }
+        refresh(&self.store, &self.rows, &self.lines);
     }
 
     /// Answers with the option or choice at `index`. The option that saves
@@ -1474,7 +1607,7 @@ impl OpenAsk {
         if let Some((set, rules)) = rules {
             self.open_field(ApprovalField::Rules(set), &RuleSet::joined(rules));
         } else if let Some(decision) = choice_decision(&self.ask, index) {
-            self.reply(decision);
+            self.answer(&decision);
         }
     }
 
@@ -1491,20 +1624,20 @@ impl OpenAsk {
 
     /// Shows the field for `what`, or closes it when it shows already.
     fn open_field(&self, what: ApprovalField, text: &str) {
-        self.view.approval_error.set(None);
-        if self.view.approval_field.get() == Some(what) {
-            self.view.approval_field.set(None);
+        self.draft.error.set(None);
+        if self.draft.field.get() == Some(what) {
+            self.draft.field.set(None);
             self.view.typing.set(false);
             return;
         }
-        self.view.approval_text.set(text.to_owned());
-        self.view.approval_field.set(Some(what));
+        self.draft.text.set(text.to_owned());
+        self.draft.field.set(Some(what));
     }
 
     /// Answers with the text of the open field.
     fn send_field(&self) {
-        let text = self.view.approval_text.get().trim().to_owned();
-        let Some(what) = self.view.approval_field.get() else {
+        let text = self.draft.text.get().trim().to_owned();
+        let Some(what) = self.draft.field.get() else {
             return;
         };
         if text.is_empty() {
@@ -1530,12 +1663,12 @@ impl OpenAsk {
                     },
                 ),
                 Err(why) => {
-                    self.view.approval_error.set(Some(why));
+                    self.draft.error.set(Some(why));
                     return;
                 }
             },
         };
-        self.reply(PermissionDecision::Approval {
+        self.reply(&PermissionDecision::Approval {
             option_id: option_id.to_owned(),
             approval,
         });
@@ -1543,14 +1676,14 @@ impl OpenAsk {
 
     /// Refuses with the text of the own-words field, for the model.
     fn send_words(&self) {
-        let text = self.view.answer_text.get().trim().to_owned();
+        let text = self.draft.answer.get().trim().to_owned();
         let Some(option_id) = reject_option_id(&self.ask).map(str::to_owned) else {
             return;
         };
         if text.is_empty() {
             return;
         }
-        self.reply(if self.ask.approval().is_some() {
+        let decision = if self.ask.approval().is_some() {
             PermissionDecision::Approval {
                 option_id,
                 approval: ApprovalMeta {
@@ -1563,7 +1696,8 @@ impl OpenAsk {
                 option_id,
                 feedback: text,
             }
-        });
+        };
+        self.reply(&decision);
     }
 }
 
@@ -1622,7 +1756,7 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
     }
     body = body.child(options);
 
-    let shown = open.view.approval_field.clone();
+    let shown = open.draft.field.clone();
     let field = open.clone();
     body = body.child(for_each(
         move || shown.get().into_iter().collect(),
@@ -1634,7 +1768,7 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
         let pressed = open.clone();
         let entered = open.clone();
         let typing = open.view.typing.clone();
-        let field = text_input(open.view.answer_text.clone())
+        let field = text_input(open.draft.answer.clone())
             .placeholder("Reject with feedback...")
             .grow(1.0)
             .on_focus_within(move |focused| typing.set(focused))
@@ -1673,7 +1807,7 @@ fn approval_field(open: &OpenAsk, what: ApprovalField) -> AnyElement {
     let typing = open.view.typing.clone();
     let entered = open.clone();
     let pressed = open.clone();
-    let field = text_area(open.view.approval_text.clone())
+    let field = text_area(open.draft.text.clone())
         .min_lines(1)
         .grow(1.0)
         .padding(px(8.0))
@@ -1690,8 +1824,8 @@ fn approval_field(open: &OpenAsk, what: ApprovalField) -> AnyElement {
                 Handled::No
             }
         });
-    let failed = open.view.approval_error.clone();
-    let reason = open.view.approval_error.clone();
+    let failed = open.draft.error.clone();
+    let reason = open.draft.error.clone();
     column()
         .gap(CARD_GAP)
         .child(label(help).text_color(ColorToken::TEXT_MUTED))
@@ -1720,16 +1854,7 @@ fn approval_field(open: &OpenAsk, what: ApprovalField) -> AnyElement {
 
 /// A question ask: the header, the question, its choices, an own-words
 /// field, Done for a multi-select question and Skip.
-#[allow(clippy::too_many_arguments)]
-fn question_body(
-    store: &Rc<StoreCell>,
-    rows: &RwSignal<Vec<TranscriptRow>>,
-    lines: &RwSignal<Vec<String>>,
-    view: &DetailState,
-    session_id: &str,
-    ask: &PermissionAsk,
-    question: &QuestionPrompt,
-) -> AnyElement {
+fn question_body(open: &OpenAsk, question: &QuestionPrompt) -> AnyElement {
     let mut body = column().gap(CARD_GAP);
     if !question.header.is_empty() {
         body = body.child(
@@ -1739,140 +1864,42 @@ fn question_body(
         );
     }
     body = body.child(label(question.question.clone()).font_weight(600));
-
     for (index, choice) in question.options.iter().enumerate() {
-        let number = if index < 9 {
-            format!("{}. ", index + 1)
-        } else {
-            String::new()
-        };
-        if question.multi_select {
-            // The whole row toggles, the description included, and the
-            // leading number is the digit key that toggles it too.
-            let picked = view.picks.clone();
-            let reads = view.picks.clone();
-            let text = choice.label.clone();
-            let description = choice.description.clone();
-            body = body.child(
-                panel()
-                    .column()
-                    .gap(Size {
-                        width: 0.0,
-                        height: 2.0,
-                    })
-                    .padding(px(4.0))
-                    .corner_radius(4.0)
-                    .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                    .activate_on_keys()
-                    .accessible_label(text.clone())
-                    .cursor(Cursor::Pointer)
-                    .on_press(move || {
-                        picked.update(|picks| toggle_pick(picks, index));
-                    })
-                    .child(label(move || {
-                        format!(
-                            "{number}{} {text}",
-                            if reads.get().contains(&index) {
-                                "[x]"
-                            } else {
-                                "[ ]"
-                            },
-                        )
-                    }))
-                    .child(label(description).text_color(ColorToken::TEXT_MUTED)),
-            );
-            continue;
-        }
-        let choice_label = format!("{number}{}", choice.label);
-        let store = Rc::clone(store);
-        let rows = rows.clone();
-        let lines = lines.clone();
-        let view = view.clone();
-        let session = session_id.to_owned();
-        let request = ask.request_id.clone();
-        let description = choice.description.clone();
-        body = body.child(
-            panel()
-                .column()
-                .gap(Size {
-                    width: 0.0,
-                    height: 2.0,
-                })
-                .padding(px(4.0))
-                .corner_radius(4.0)
-                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                .activate_on_keys()
-                .accessible_label(choice_label.clone())
-                .cursor(Cursor::Pointer)
-                .on_press(move || {
-                    reply(
-                        &store,
-                        &rows,
-                        &lines,
-                        &view,
-                        &session,
-                        request.clone(),
-                        PermissionDecision::Option(format!("choice-{index}")),
-                    );
-                })
-                .child(label(choice_label))
-                .child(label(description).text_color(ColorToken::TEXT_MUTED)),
-        );
+        body = body.child(question_choice(open, question, index, choice));
     }
 
-    let mut actions = row().gap(ROW_GAP).align_items(Align::Center);
-    let typing = view.typing.clone();
-    let field = text_input(view.answer_text.clone())
+    let typing = open.view.typing.clone();
+    let entered = open.clone();
+    let field = text_input(open.draft.answer.clone())
         .placeholder("Answer in your own words...")
         .grow(1.0)
         .on_focus_within(move |focused| typing.set(focused))
-        .on_key_first({
-            let store = Rc::clone(store);
-            let rows = rows.clone();
-            let lines = lines.clone();
-            let view = view.clone();
-            let session = session_id.to_owned();
-            let request = ask.request_id.clone();
-            move |event| {
-                use smudge::core::input::{Handled, Key};
-                if !event.pressed || event.key != Key::Enter {
-                    return Handled::No;
-                }
-                let text = view.answer_text.get();
-                if text.trim().is_empty() {
-                    return Handled::No;
-                }
-                reply(
-                    &store,
-                    &rows,
-                    &lines,
-                    &view,
-                    &session,
-                    request.clone(),
-                    PermissionDecision::Answer {
-                        option_id: "choice-0".to_owned(),
-                        answer: vec![text.trim().to_owned()],
-                    },
-                );
-                Handled::Yes
+        .on_key_first(move |event| {
+            use smudge::core::input::{Handled, Key};
+            if !event.pressed || event.key != Key::Enter {
+                return Handled::No;
             }
+            let text = entered.draft.answer.get();
+            if text.trim().is_empty() {
+                return Handled::No;
+            }
+            entered.reply(&PermissionDecision::Answer {
+                option_id: "choice-0".to_owned(),
+                answer: vec![text.trim().to_owned()],
+            });
+            Handled::Yes
         });
-    actions = actions.child(field);
+    let mut actions = row().gap(ROW_GAP).align_items(Align::Center).child(field);
 
     if question.multi_select {
-        let store = Rc::clone(store);
-        let rows = rows.clone();
-        let lines = lines.clone();
-        let view_done = view.clone();
-        let done_picks = view_done.picks.clone();
-        let session = session_id.to_owned();
-        let request = ask.request_id.clone();
+        let count = open.draft.picks.clone();
+        let pressed = open.clone();
         let choices = question.options.clone();
-        let done = button(move || format!("Done ({})", done_picks.get().len()))
+        let done = button(move || format!("Done ({})", count.get().len()))
             .primary()
             .cursor(Cursor::Pointer)
             .on_press(move || {
-                let picks = view_done.picks.get();
+                let picks = pressed.draft.picks.get();
                 let labels: Vec<String> = picks
                     .iter()
                     .filter_map(|index| choices.get(*index))
@@ -1882,43 +1909,80 @@ fn question_body(
                     return;
                 }
                 let first = picks.first().copied().unwrap_or(0);
-                reply(
-                    &store,
-                    &rows,
-                    &lines,
-                    &view_done,
-                    &session,
-                    request.clone(),
-                    PermissionDecision::Answer {
-                        option_id: format!("choice-{first}"),
-                        answer: labels,
-                    },
-                );
+                pressed.reply(&PermissionDecision::Answer {
+                    option_id: format!("choice-{first}"),
+                    answer: labels,
+                });
             });
         actions = actions.child(done);
     }
 
-    if let Some(skip) = reject_option_id(ask).map(str::to_owned) {
-        let store = Rc::clone(store);
-        let rows = rows.clone();
-        let lines = lines.clone();
-        let view = view.clone();
-        let session = session_id.to_owned();
-        let request = ask.request_id.clone();
-        actions = actions.child(button("Skip").cursor(Cursor::Pointer).on_press(move || {
-            reply(
-                &store,
-                &rows,
-                &lines,
-                &view,
-                &session,
-                request.clone(),
-                PermissionDecision::Option(skip.clone()),
-            );
-        }));
+    if let Some(skip) = reject_option_id(&open.ask).map(str::to_owned) {
+        let pressed = open.clone();
+        actions = actions.child(
+            button("Skip")
+                .cursor(Cursor::Pointer)
+                .on_press(move || pressed.answer(&PermissionDecision::Option(skip.clone()))),
+        );
     }
 
     body.child(actions).into_any()
+}
+
+/// One choice of a question. The whole row takes a press, the description
+/// included, and the leading number is the digit key that does the same. A
+/// choice of a multi-select question toggles, any other answers.
+fn question_choice(
+    open: &OpenAsk,
+    question: &QuestionPrompt,
+    index: usize,
+    choice: &QuestionChoice,
+) -> impl IntoElement + use<> {
+    let number = if index < 9 {
+        format!("{}. ", index + 1)
+    } else {
+        String::new()
+    };
+    let text = choice.label.clone();
+    let multi = question.multi_select;
+    let named = if multi {
+        text.clone()
+    } else {
+        format!("{number}{text}")
+    };
+    let pressed = open.clone();
+    let picks = open.draft.picks.clone();
+    panel()
+        .column()
+        .gap(Size {
+            width: 0.0,
+            height: 2.0,
+        })
+        .padding(px(4.0))
+        .corner_radius(4.0)
+        .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+        .activate_on_keys()
+        .accessible_label(named)
+        .cursor(Cursor::Pointer)
+        .on_press(move || {
+            if multi {
+                pressed
+                    .draft
+                    .picks
+                    .update(|picks| toggle_pick(picks, index));
+            } else {
+                pressed.answer(&PermissionDecision::Option(format!("choice-{index}")));
+            }
+        })
+        .child(label(move || {
+            let mark = match (multi, picks.get().contains(&index)) {
+                (false, _) => "",
+                (true, true) => "[x] ",
+                (true, false) => "[ ] ",
+            };
+            format!("{number}{mark}{text}")
+        }))
+        .child(label(choice.description.clone()).text_color(ColorToken::TEXT_MUTED))
 }
 
 /// The decision a choice at `index` answers with.
@@ -1940,23 +2004,6 @@ fn toggle_pick(picks: &mut Vec<usize>, index: usize) {
         picks.push(index);
         picks.sort_unstable();
     }
-}
-
-/// Answers `request` and refreshes the rows the transcript reads.
-fn reply(
-    store: &Rc<StoreCell>,
-    rows: &RwSignal<Vec<TranscriptRow>>,
-    lines: &RwSignal<Vec<String>>,
-    view: &DetailState,
-    session: &str,
-    request: RequestId,
-    decision: PermissionDecision,
-) {
-    store
-        .borrow_mut()
-        .reply_permission(session, request, &decision);
-    view.start_ask();
-    refresh(store, rows, lines);
 }
 
 /// Reads the active session's rows and lines into their signals.

@@ -1002,16 +1002,25 @@ fn capture_a_command_approval() {
             {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
         ]}),
     });
+    state.store.borrow_mut().absorb(Frame::Request {
+        id: kage_client::RequestId::Number(903),
+        method: "session/request_permission".to_owned(),
+        params: json!({"sessionId": "drive",
+        "toolCall": {"toolCallId": "fetch-ask", "title": "web_fetch", "status": "pending"},
+        "options": [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"}]}),
+    });
     state.refresh();
     settle(&mut app);
     snap(&mut app, "45-command-approval");
-    state
+    let asked = state
         .detail
-        .approval_text
-        .set("cargo test; git push".to_owned());
-    state
-        .detail
-        .approval_field
+        .shown_ask
+        .get()
+        .expect("the card shows the ask");
+    let draft = state.detail.ask_draft(&asked);
+    draft.text.set("cargo test; git push".to_owned());
+    draft
+        .field
         .set(Some(kage_desktop::ui::detail::ApprovalField::Rules(
             kage_core::permissions::RuleSet::Commands,
         )));

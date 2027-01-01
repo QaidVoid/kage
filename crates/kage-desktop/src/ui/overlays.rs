@@ -357,13 +357,17 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
                                 .font_family(FontFamily::Monospace)
                                 .text_color(super::kage_palette::KAGE_FAINT),
                         )
-                        .child(find_button(
+                        .child(small_icon_button(
                             "chevron-up",
                             "Previous match (Shift+Enter)",
                             prev,
                         ))
-                        .child(find_button("chevron-down", "Next match (Enter)", next))
-                        .child(find_button("x", "Close (Esc)", close)),
+                        .child(small_icon_button(
+                            "chevron-down",
+                            "Next match (Enter)",
+                            next,
+                        ))
+                        .child(small_icon_button("x", "Close (Esc)", close)),
                 )
         },
     )
@@ -459,7 +463,7 @@ fn find_icon(name: &'static str, side: f32) -> Element<ImageView> {
 }
 
 /// One of the find bar's quiet 20px icon buttons.
-fn find_button(
+pub(super) fn small_icon_button(
     name: &'static str,
     accessible: &'static str,
     on_press: impl FnMut() + 'static,

@@ -598,7 +598,7 @@ fn show_ask_about(app: &mut App, state: &AppState, session: &str, id: u64, comma
     app.frame();
 }
 
-/// Waits until a new approval card takes keys.
+/// Waits until a new approval card takes answers.
 fn past_type_ahead(app: &mut App) {
     std::thread::sleep(std::time::Duration::from_millis(450));
     app.frame();
@@ -687,6 +687,64 @@ fn the_field_of_an_approval_belongs_to_what_opened_it() {
         answer["_meta"]["kage"]["approval"]["command"],
         "cargo test -qq"
     );
+}
+
+#[test]
+fn the_card_moves_between_open_approvals_and_keeps_what_was_typed() {
+    let (mut app, state) = shell();
+    show_ask_about(&mut app, &state, "first", 901, "make one");
+    assert!(!shows(&app, "1 of 1"), "one approval needs no count");
+    show_ask_about(&mut app, &state, "first", 902, "make two");
+    assert!(shows(&app, "1 of 2") && shows(&app, "make one"));
+    click(&mut app, "Reject with feedback...");
+    type_text(&mut app, "use just");
+
+    click(&mut app, "Next approval");
+    assert!(shows(&app, "2 of 2") && shows(&app, "make two"));
+    show_ask_about(&mut app, &state, "first", 903, "make three");
+    assert!(
+        shows(&app, "2 of 3") && shows(&app, "make two"),
+        "a new approval does not take the place of the one on the card"
+    );
+
+    click(&mut app, "Previous approval");
+    click(&mut app, "Send feedback");
+    let answer = answer_to(&state, 901).expect("the first approval is answered");
+    assert!(answer.to_string().contains("use just"), "{answer}");
+}
+
+#[test]
+fn a_click_for_one_approval_does_not_answer_the_next() {
+    let (mut app, state) = shell();
+    show_ask(&mut app, &state, "first", 901);
+    show_ask(&mut app, &state, "first", 902);
+    click(&mut app, "1. Allow");
+    assert_eq!(answer_to(&state, 901), None, "the card only just came up");
+    past_type_ahead(&mut app);
+    click(&mut app, "1. Allow");
+    app.frame();
+    click(&mut app, "1. Allow");
+    let sent = state.store.borrow_mut().take_outgoing();
+    let answered: Vec<_> = sent
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::Success { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answered, [RequestId::Number(901)]);
+}
+
+#[test]
+fn the_prompt_takes_the_keyboard_once_every_approval_is_answered() {
+    let (mut app, state) = shell();
+    show_ask(&mut app, &state, "first", 901);
+    past_type_ahead(&mut app);
+    type_text(&mut app, "1");
+    assert!(answer_to(&state, 901).is_some());
+    app.frame();
+    type_text(&mut app, "next");
+    assert_eq!(state.composer_text.get().to_string(), "next");
 }
 
 #[test]

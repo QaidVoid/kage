@@ -407,6 +407,41 @@ fn reinitializing_keeps_unsent_drafts_and_held_prompts() {
     assert!(session.items.is_empty(), "the transcript is gone");
 }
 
+/// No end of a run arrives for one that ended while the connection was
+/// gone, so a prompt that waits for it goes out once the session is open.
+#[test]
+fn a_waiting_prompt_goes_out_once_the_session_is_open_again_and_idle() {
+    for busy in [false, true] {
+        let mut client = opened();
+        let run =
+            |phase: &str| update("s1", &json!({"sessionUpdate": "_kage/run", "phase": phase}));
+        client.handle(run("start"));
+        let held = client.prompt("s1", vec![ContentBlock::text("later")]);
+        assert_eq!(held, PromptOutcome::Queued);
+        let init = client.initialize(ClientCapabilities::default(), None);
+        client.handle(Frame::Success {
+            id: n(init),
+            result: json!({"protocolVersion": 1, "agentCapabilities": {}}),
+        });
+        let (load, _) = client.load_session("s1", "/srv/proj", &[], None);
+        let _ = client.take_outgoing();
+        if busy {
+            client.handle(run("start"));
+        }
+        client.handle(Frame::Success {
+            id: n(load),
+            result: json!({}),
+        });
+        let sent = client.take_outgoing();
+        assert_eq!(sent.is_empty(), busy, "{sent:?}");
+        if busy {
+            client.handle(run("end"));
+            assert_eq!(client.take_outgoing().len(), 1);
+        }
+        assert!(client.state().session("s1").unwrap().queue.is_empty());
+    }
+}
+
 /// A request the old connection left pending does not answer after a
 /// reinitialize, so it cannot recreate the session it belonged to.
 #[test]

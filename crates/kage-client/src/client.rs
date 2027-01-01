@@ -1889,14 +1889,14 @@ impl Client {
         id
     }
 
-    /// Sends the oldest queued prompt of a run that just ended, if
-    /// there is one, and returns whether it did: the prompt is in the
-    /// transcript then.
+    /// Sends the oldest queued prompt, if there is one and no run goes on,
+    /// and returns whether it did: the prompt is in the transcript then.
     fn flush_queue(&mut self, session_id: &str) -> bool {
-        if self.session_mut(session_id).queue.is_empty() {
+        let session = self.session_mut(session_id);
+        if session.running || session.in_run || session.queue.is_empty() {
             return false;
         }
-        let queued = self.session_mut(session_id).queue.remove(0);
+        let queued = session.queue.remove(0);
         self.send_prompt(session_id, queued.prompt, None, true);
         true
     }
@@ -1914,8 +1914,7 @@ impl Client {
         let mut changes = vec![Change::Session {
             id: session_id.to_owned(),
         }];
-        let free = !self.session_mut(session_id).in_run;
-        if free && self.flush_queue(session_id) {
+        if self.flush_queue(session_id) {
             changes.push(Change::Transcript {
                 id: session_id.to_owned(),
             });
@@ -2376,7 +2375,9 @@ impl Client {
     /// The open's answer replaces whatever config answers were still
     /// in flight from before it, so only a later change may move the
     /// options again. A config answer that already landed after the
-    /// open was sent stays in place.
+    /// open was sent stays in place. A queued prompt whose run ended while
+    /// the connection was gone is sent now, unless a prompt from before it
+    /// comes back to the user.
     fn apply_open(&mut self, id: u64, session_id: String, result: Value) -> Vec<Change> {
         match answer::<kage_acp_wire::LoadSessionResponse>(id, result, "session open result") {
             Err(failed) => {
@@ -2406,6 +2407,14 @@ impl Client {
                 }
                 self.settle_calls(&session_id);
                 let mut changes = self.return_lost(&session_id);
+                if changes.is_empty()
+                    && self.session_mut(&session_id).read_only.is_none()
+                    && self.flush_queue(&session_id)
+                {
+                    changes.push(Change::Transcript {
+                        id: session_id.clone(),
+                    });
+                }
                 changes.push(Change::Session { id: session_id });
                 changes
             }
@@ -2700,11 +2709,10 @@ impl Client {
         let closes_turn = run.turn.is_some();
         let session = self.session_mut(session_id);
         session.mark_run(run);
-        let free = !session.running && !session.in_run;
         let mut changes = vec![Change::Session {
             id: session_id.into(),
         }];
-        let sent = free && self.flush_queue(session_id);
+        let sent = self.flush_queue(session_id);
         if sent || closes_turn {
             changes.push(Change::Transcript {
                 id: session_id.into(),

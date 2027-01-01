@@ -3633,11 +3633,21 @@ impl ProviderPanel {
                             )
                         }
                     }))
-                    .child(settings_row(
-                        "Base URL",
-                        "The endpoint root.",
-                        framed(text_input(self.url.clone()).placeholder("https://")),
-                    ))
+                    .child(if !self.registered.get() {
+                        settings_row(
+                            "Base URL",
+                            "The endpoint root.",
+                            framed(text_input(self.url.clone()).placeholder("https://")),
+                        )
+                    } else {
+                        settings_row(
+                            "Base URL",
+                            "Only to send requests through another address.",
+                            framed(
+                                text_input(self.url.clone()).placeholder("The address kage knows"),
+                            ),
+                        )
+                    })
                     .child(settings_row(
                         "Key source",
                         "An environment variable, a key typed once, or none.",

@@ -1256,9 +1256,161 @@ fn ran(name: Str, reply: RunReply) -> List<Effect> = []"#,
     let payload = serde_json::json!({ "ok": true });
     loaded.host.notify("agent_end", &payload, None);
     drop(loaded);
-    let until = Instant::now() + WAIT;
-    while !project.dir.path().join("ended").exists() {
-        assert!(Instant::now() < until, "the hook was dropped");
+    until("the hook was dropped", || {
+        project.dir.path().join("ended").exists()
+    });
+}
+
+/// Wait until `done`, or fail with `problem`.
+#[cfg(unix)]
+fn until(problem: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "{problem}");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// A package that shows a badge, styles a group, sets a timer and runs a
+/// program that waits for the file `go`.
+#[cfg(unix)]
+fn busy_package(project: Project) -> Project {
+    project.package(
+        "busy",
+        &[
+            Capability::SessionStatus,
+            Capability::HookEvents,
+            Capability::Run("sh".to_owned()),
+        ],
+        "hooks = { first = { event = \"agent_end\", once = true } }",
+        r#"
+fn start(input: Str) -> List<CommandEffect> = [
+  badge("working"),
+  highlight("BusyNote", fg = "red"),
+  defer("beat", delay_ms = 400),
+  defer("job", delay_ms = 0),
+]
+fn job(p: Str) -> List<Effect> = [
+  run("sh", ["-c", "touch started; while [ ! -e go ]; do sleep 0.01; done"], next = ran),
+]
+fn beat(p: Str) -> List<Effect> = [highlight("BusyNote", fg = "green")]
+fn ran(s: Str, reply: RunReply) -> List<Effect> = [badge("program ended")]
+fn first(p: Str) -> List<Effect> = [badge("first")]"#,
+        "command start { run = m.start }\ntimer beat { run = m.beat }\ntimer job { run = m.job }\nhook first { run = m.first }",
+    )
+}
+
+/// An edit to one package leaves the others as they were: what they show
+/// stays, their timers fire, their programs report back, and a handler
+/// that runs once does not run again. The edited one starts fresh.
+#[cfg(unix)]
+#[test]
+fn an_edit_to_one_package_does_not_disturb_the_others() {
+    let badge = "fn show(input: Str) -> List<CommandEffect> = [badge(input)]";
+    let status = &[Capability::SessionStatus];
+    let project =
+        Project::new().package("edited", status, "", badge, "command show { run = m.show }");
+    let project = busy_package(project);
+    let first = project.load().clean();
+    first
+        .host
+        .notify("agent_end", &serde_json::json!({ "ok": true }), None);
+    first.until_badge("busy", "first");
+    first.command("edited.show", "old", None).unwrap();
+    first.command("busy.start", "", None).unwrap();
+    let style = |loaded: &Loaded| lock(&loaded.options.highlights).resolve("BusyNote").fg;
+    assert_eq!(style(&first).as_deref(), Some("red"));
+
+    until("the program did not start", || {
+        project.dir.path().join("started").exists()
+    });
+
+    edit(&project, 0);
+    let second = project.load_after(Some(&first.host)).clean();
+    drop(first);
+    assert_eq!(second.badge("edited"), None);
+    assert_eq!(second.badge("busy").as_deref(), Some("working"));
+    assert_eq!(style(&second).as_deref(), Some("red"));
+
+    let third = project.load_after(Some(&second.host)).clean();
+    drop(second);
+    third
+        .host
+        .notify("agent_end", &serde_json::json!({ "ok": true }), None);
+    until("the timer was lost", || {
+        style(&third).as_deref() == Some("green")
+    });
+    assert_eq!(third.badge("busy").as_deref(), Some("working"));
+    std::fs::write(project.dir.path().join("go"), "").unwrap();
+    third.until_badge("busy", "program ended");
+}
+
+/// Change the package at `index` without changing what it does.
+#[cfg(unix)]
+fn edit(project: &Project, index: usize) {
+    let module = project.sources[index].dir.join("modules/m.stav");
+    let text = std::fs::read_to_string(&module).unwrap();
+    std::fs::write(
+        module,
+        format!("{text}\nfn more(input: Str) -> Str = input\n"),
+    )
+    .unwrap();
+}
+
+/// A run keeps the version it started with, also after a second edit took
+/// that version out of use everywhere else.
+#[cfg(unix)]
+#[test]
+fn a_run_goes_on_with_its_version_after_two_edits() {
+    let badge = "fn show(input: Str) -> List<CommandEffect> = [badge(input)]";
+    let status = &[Capability::SessionStatus];
+    let project =
+        Project::new().package("edited", status, "", badge, "command show { run = m.show }");
+    let project = busy_package(project);
+    let first = project.load().clean();
+    edit(&project, 0);
+    let second = project.load_after(Some(&first.host)).clean();
+    edit(&project, 1);
+    let third = project.load_after(Some(&second.host)).clean();
+    drop(second);
+    let common = &first.host.shared.common[1];
+    until("the replaced host did not end", || {
+        common.hosts.load(Ordering::SeqCst) == 1
+    });
+
+    first.command("busy.start", "", None).unwrap();
+    std::fs::write(project.dir.path().join("go"), "").unwrap();
+    first.until_badge("busy", "program ended");
+    assert_eq!(third.badge("busy"), None);
+}
+
+/// A run that ends after an edit counts once, and a handler that runs once
+/// does so in either host.
+#[cfg(unix)]
+#[test]
+fn the_runs_before_and_after_an_edit_count_together() {
+    let plain = "fn say(input: Str) -> List<CommandEffect> = [show(input)]";
+    let project = Project::new()
+        .package("edited", &[], "", plain, "command say { run = m.say }")
+        .package(
+            "counter",
+            &[Capability::SessionStatus, Capability::HookEvents],
+            "hooks = { first = { event = \"agent_end\", once = true } }",
+            r##"
+fn count(runs: Int) -> List<StatusEffect> = [badge("#{runs} runs")]
+fn first(p: Str) -> List<Effect> = [note("the first run ended")]"##,
+            "on_finish = m.count\nhook first { run = m.first }",
+        );
+    let first = project.load().clean();
+    edit(&project, 0);
+    let second = project.load_after(Some(&first.host)).clean();
+    for loaded in [&first, &second] {
+        loaded
+            .host
+            .notify("agent_end", &serde_json::json!({ "ok": true }), None);
+        loaded.host.settle(WAIT);
+    }
+    assert_eq!(second.badge("counter").as_deref(), Some("2 runs"));
+    let notes = |loaded: &Loaded| loaded.log.snapshot().notifications.len();
+    assert_eq!((notes(&first), notes(&second)), (0, 1));
 }

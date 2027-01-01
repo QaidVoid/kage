@@ -591,7 +591,8 @@ the trust store with what each open project loaded. After a change it
 builds a new runtime and hands it to the project's sessions. The engine
 swaps a session's tools and hooks while no run is in flight. A package
 whose new version does not load keeps its previous one, as long as its
-grants still cover it, and a configuration that cannot be read keeps the
+grants still cover it. A package whose version stays moves its timers,
+badge, slots, styles and options to the new runtime, and a configuration that cannot be read keeps the
 whole runtime.
 
 The keymap starts with the built-in keys from one table in

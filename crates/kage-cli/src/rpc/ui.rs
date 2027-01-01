@@ -116,12 +116,16 @@ fn run_watch(mut watch: Watch) {
         thread::sleep(WATCH);
         looks += 1;
         let mut moved = false;
+        let mut notices = Vec::new();
         if looks.is_multiple_of(RELOAD_EVERY) {
             let current = match watch.session {
                 Some(session) => watch.host.session_runtime(session),
                 None => watch.host.project(Path::new(&watch.cwd)),
             };
             if current.as_ref().map(Arc::as_ptr) != watch.runtime.as_ref().map(Arc::as_ptr) {
+                if let (Some(runtime), Some(marker)) = (&watch.runtime, &watch.marker) {
+                    notices = unread(runtime, marker.notices);
+                }
                 watch.runtime = current;
                 moved = true;
             }
@@ -135,8 +139,7 @@ fn run_watch(mut watch: Watch) {
             Some(marker) if !moved => marker.notices,
             _ => 0,
         };
-        let notices = runtime.map(|runtime| unread(runtime, seen));
-        let notices = notices.unwrap_or_default();
+        notices.extend(runtime.map(|rt| unread(rt, seen)).into_iter().flatten());
         let mut fresh = snapshot_of(runtime);
         watch.marker = now;
         fresh.generation = watch.sent.generation + 1;

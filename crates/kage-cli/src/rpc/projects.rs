@@ -175,7 +175,7 @@ impl Projects {
         };
         let (options, errors) = OptionStore::from_config(&config);
         let inputs = Inputs::of(&config, stamp.plugins);
-        let previous = match held {
+        let held = match held {
             Some(entry) if entry.inputs == inputs => {
                 for error in errors {
                     self.warn(&format!("config: {error}"));
@@ -185,10 +185,14 @@ impl Projects {
                 }
                 return kept(Entry { options, ..entry });
             }
-            held => held.and_then(|entry| entry.runtime),
+            held => held,
         };
+        let previous = held.as_ref().and_then(|entry| entry.runtime.clone());
         let runtime = (self.has_content)(workdir, &config)
             .then(|| (self.load)(workdir, &config, &self.sink, previous));
+        if let (Some(runtime), Some(held)) = (&runtime, &held) {
+            self.update_options(runtime, &held.options, &options);
+        }
         if let (Some(packages), Some(engine)) = (
             runtime.as_deref().and_then(PluginRuntime::packages),
             self.engine.get(),

@@ -85,8 +85,9 @@ kage
 badge for five seconds after each run.
 
 kage loads packages when a session opens, and again when you edit,
-install, grant or remove one. All of them start fresh then, without the
-timers they had set. Saving other settings leaves them at work. An open session switches to the new
+install, grant or remove one. Only that package starts fresh. The
+others go on as they were, with their timers, what they show and the
+programs they started. An open session switches to the new
 version by itself: within about a second when it is idle, or once its
 run ends when it is working. An agent that is already running keeps the
 version it started with. New skills, agents and templates of a package

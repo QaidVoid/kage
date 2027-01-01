@@ -14,28 +14,28 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kage_core::SessionId;
 use kage_core::environment::Environment;
-use kage_core::options::{OPTIONS, OptionSource, lookup, option_to_json};
+use kage_core::options::{OPTIONS, option_to_json};
 use kage_core::sync::lock;
 use kage_tools::Tool;
 use serde_json::Value as Json;
 use stav::Value;
 
+use self::handover::{Common, Lasting};
 use self::outside::{Outside, failed};
 use self::tools::PackageTool;
 use crate::api::{LogLevel, SharedHostLog};
 use crate::effects::{self, Arm, Effect, Emit, Next, Offer, Request};
-use crate::error::PluginError;
 use crate::events::{SessionOpDecision, carries_context};
 use crate::hooks::{self, HookEntry, HookMode, HookRegistry, SharedHookRegistry};
 use crate::mcp::SharedMcpRestart;
-use crate::options::{self, Options};
+use crate::options::Options;
 use crate::registry::{ArgKind, ArgSpec, Registry, SharedRegistry, parse_args, serialize_args};
 use crate::session_effects::{self, SessionAction, SessionPerformer, requires_session_write};
 use crate::slots::Slots;
@@ -130,7 +130,7 @@ pub struct Paths {
 /// The loaded packages of one project. Dropping it and every tool of
 /// [`Self::tools`] drops every pending timer. The events that happened
 /// before are still handled, for at most [`LAST_WORK`], and then its
-/// thread stops.
+/// thread stops. A package that a later [`Self::load`] keeps goes on there.
 pub struct PackageHost {
     shared: Arc<Shared>,
     running: Arc<Running>,
@@ -143,8 +143,9 @@ struct Shared {
     me: Weak<Shared>,
     paths: Paths,
     hidden_env: Vec<String>,
-    stop: Arc<AtomicBool>,
     packages: Vec<Arc<Prepared>>,
+    /// What each package shares with the hosts that have the same version.
+    common: Vec<Arc<Common>>,
     skill_dirs: Vec<PathBuf>,
     errors: Vec<String>,
     registry: SharedRegistry,
@@ -154,8 +155,9 @@ struct Shared {
     options: Options,
     mcp_restarts: SharedMcpRestart,
     sink: SharedHostLog,
-    sessions: Mutex<Option<Box<dyn SessionPerformer>>>,
-    finished: AtomicI64,
+    sessions: Arc<Mutex<Option<Box<dyn SessionPerformer>>>>,
+    lasting: Mutex<Lasting>,
+    finished: Arc<AtomicI64>,
     state: Mutex<State>,
     wake: Condvar,
 }
@@ -267,7 +269,9 @@ impl PackageHost {
     /// and left out. `leader` replaces `<leader>` in its keys.
     ///
     /// When `previous` ran a version of such a package, that version
-    /// stays in use, as long as the grants of today cover it.
+    /// stays in use, as long as the grants of today cover it. Every
+    /// package whose version stays goes on with its timers and what it
+    /// shows.
     ///
     /// # Errors
     ///
@@ -296,7 +300,7 @@ impl PackageHost {
             .iter()
             .map(|source| {
                 let kept = previous.and_then(|host| host.covered_by(source));
-                (source, prepare(source).map(Arc::new), kept)
+                (source, prepare(source, kept.as_ref()), kept)
             })
             .collect();
         for (_, fresh, kept) in &candidates {
@@ -326,12 +330,18 @@ impl PackageHost {
                 packages.push(package);
             }
         }
+        let before = previous.map(|host| &host.shared);
+        let common = packages
+            .iter()
+            .map(|package| before.and_then(|host| host.common_of(package)))
+            .map(Option::unwrap_or_default)
+            .collect();
         let shared = Arc::new_cyclic(|me| Shared {
             me: Weak::clone(me),
             paths,
             hidden_env,
-            stop: Arc::default(),
             packages,
+            common,
             skill_dirs,
             errors,
             registry,
@@ -341,8 +351,13 @@ impl PackageHost {
             options,
             mcp_restarts,
             sink,
-            sessions: Mutex::new(None),
-            finished: AtomicI64::new(0),
+            sessions: before
+                .map(|host| Arc::clone(&host.sessions))
+                .unwrap_or_default(),
+            lasting: Mutex::default(),
+            finished: before
+                .map(|host| Arc::clone(&host.finished))
+                .unwrap_or_default(),
             state: Mutex::default(),
             wake: Condvar::new(),
         });
@@ -355,6 +370,10 @@ impl PackageHost {
                         shared.run(work);
                     }
                 })?;
+        }
+        shared.start_work();
+        if let Some(before) = before {
+            before.hand_over(&shared);
         }
         let running = Arc::new(Running(Arc::clone(&shared)));
         Ok(Self { shared, running })
@@ -714,7 +733,8 @@ impl Shared {
                 .ends
                 .is_some_and(|ends| now >= ends || !state.has_work(now))
             {
-                self.stop.store(true, Ordering::SeqCst);
+                drop(state);
+                self.end_work();
                 return None;
             }
             if let Some(work) = state.take(now) {
@@ -996,23 +1016,16 @@ impl Shared {
             }
             state.running += 1;
         }
-        let host = Weak::clone(&self.me);
+        let host = self.me.upgrade().ok_or("the package is gone")?;
         let started = thread::Builder::new()
             .name("kage-package-io".to_owned())
             .spawn(move || {
                 let value = outside.answer(request);
-                let Some(host) = host.upgrade() else {
-                    return;
-                };
-                let mut state = lock(&host.state);
-                state.running -= 1;
-                state.answers.push_back(Answer {
+                host.answered(Answer {
                     caller,
                     next,
                     value,
                 });
-                drop(state);
-                host.wake.notify_all();
             });
         if let Err(error) = started {
             lock(&self.state).running -= 1;
@@ -1034,7 +1047,7 @@ impl Shared {
         Ok(Outside {
             workdir: workdir.ok_or("no project is open")?,
             environment: self.environment(caller).without(&self.hidden_env, &kept),
-            stop: Arc::clone(&self.stop),
+            stop: Arc::clone(&self.common[caller.package].stop),
         })
     }
 
@@ -1061,7 +1074,6 @@ impl Shared {
         effect: Effect,
         reply: Option<&mut CommandReply>,
     ) -> Result<(), String> {
-        let registration = self.packages[caller.package].registration();
         match effect {
             Effect::Insert(text) => {
                 self.require(caller, "insert", &Capability::DraftInsert)?;
@@ -1080,40 +1092,31 @@ impl Shared {
             Effect::Request { .. } | Effect::Offer(_) => {
                 return Err("it has no answer here".to_owned());
             }
-            Effect::Badge(text) => {
+            Effect::Badge(_) => {
                 self.require(caller, "badge", &Capability::SessionStatus)?;
-                let mut status = lock(&self.status);
-                if text.is_empty() {
-                    status.remove(&registration.owner);
-                } else {
-                    status.insert(registration.owner.clone(), text);
-                }
+                self.last(caller, effect)?;
             }
-            Effect::Note(text) => lock(&self.sink).notify(&text),
+            Effect::Note(_)
+            | Effect::Arm(_)
+            | Effect::Cancel(_)
+            | Effect::SetOption { .. }
+            | Effect::Highlight { .. } => self.last(caller, effect)?,
             Effect::Emit(emit) => self.emit(caller, emit)?,
-            Effect::Arm(arm) => self.arm(caller, arm)?,
-            Effect::Cancel(key) => {
-                lock(&self.state).timers.remove(&(caller.package, key));
-            }
             Effect::Session(action) => {
                 self.session(caller, &action)?;
             }
-            Effect::SetOption { name, value } => self.set_option(caller, &name, &value)?,
-            Effect::Highlight { group, spec } => lock(&self.options.highlights)
-                .set(&group, spec)
-                .map_err(|error| format!("highlight: {error}"))?,
-            Effect::Slot { slot, spec } => {
+            Effect::Slot { .. } => {
                 self.require(caller, "a slot", &Capability::SessionStatus)?;
-                self.slots.set_package(slot, spec);
+                self.last(caller, effect)?;
             }
             Effect::Store { name, value } => store::set(&self.store(caller)?, &name, value)?,
             Effect::WriteFile { path, text } => {
                 self.require(caller, "write_file", &Capability::FsWrite)?;
                 self.outside(caller)?.write_file(&path, &text)?;
             }
-            Effect::RestartMcp(server) => {
+            Effect::RestartMcp(_) => {
                 self.require(caller, "restart_mcp", &Capability::Mcp)?;
-                lock(&self.mcp_restarts).push((caller.session, server));
+                self.last(caller, effect)?;
             }
         }
         Ok(())
@@ -1192,32 +1195,15 @@ impl Shared {
         sessions.perform(session, action)
     }
 
-    fn set_option(&self, caller: Caller, name: &str, value: &str) -> Result<(), String> {
-        if caller.depth >= EMIT_DEPTH {
-            return Err(format!("set_option: more than {EMIT_DEPTH} events deep"));
-        }
-        let change = lookup(name)
-            .and_then(|option| option.parse(value))
-            .map_err(PluginError::from)
-            .and_then(|value| self.options.set(name, value, OptionSource::Package))
-            .map_err(|error| format!("set_option: {error}"))?;
-        if let Some(change) = change {
-            self.enqueue(Event {
-                name: "option_set".to_owned(),
-                matched: Some(name.to_owned()),
-                payload: options::event(&change),
-                session: caller.session,
-                emitter: None,
-                depth: caller.depth + 1,
-            });
-        }
-        Ok(())
-    }
-
     /// The handlers of `event` in run order, with the ones that run
     /// once taken out of the registry.
     fn entries(&self, event: &str, matched: Option<&str>) -> Vec<HookEntry> {
-        lock(&self.hooks).begin(event, matched)
+        let mut entries = lock(&self.hooks).begin(event, matched);
+        entries.retain(|entry| {
+            let package = || self.package(&entry.provenance.owner);
+            !entry.once || package().is_none_or(|package| self.common[package].spend(&entry.id))
+        });
+        entries
     }
 
     fn call_hook(
@@ -1306,11 +1292,16 @@ pub fn declared(source: &PackageSource) -> Option<Descriptor> {
 ///
 /// Returns what is wrong with it, or the grants it lacks.
 pub fn check(source: &PackageSource) -> Result<(), String> {
-    prepare(source).map(drop)
+    prepare(source, None).map(drop)
 }
 
 /// Check one package against what it was granted.
-fn prepare(source: &PackageSource) -> Result<Prepared, String> {
+///
+/// Returns `before` when it is the version on disk.
+fn prepare(
+    source: &PackageSource,
+    before: Option<&Arc<Prepared>>,
+) -> Result<Arc<Prepared>, String> {
     let dir = source.dir.canonicalize().map_err(|e| e.to_string())?;
     let (descriptor, revision) = inspect(&dir, &source.name).map_err(|e| e.to_string())?;
     let missing: Vec<String> = descriptor
@@ -1326,6 +1317,11 @@ fn prepare(source: &PackageSource) -> Result<Prepared, String> {
             source.name
         ));
     }
+    if let Some(before) = before
+        && before.registration().revision == revision
+    {
+        return Ok(Arc::clone(before));
+    }
     let grants: Vec<Capability> = descriptor.requests.iter().cloned().collect();
     let consent = ConsentV1 {
         root: &dir,
@@ -1333,7 +1329,9 @@ fn prepare(source: &PackageSource) -> Result<Prepared, String> {
         revision,
         grants: &grants,
     };
-    Prepared::new(&consent, &[]).map_err(|e| e.to_string())
+    Prepared::new(&consent, &[])
+        .map(Arc::new)
+        .map_err(|e| e.to_string())
 }
 
 /// Merge `package` over the loaded `packages`, or nothing when it takes
@@ -1462,6 +1460,7 @@ fn command_input(specs: &[ArgSpec], command: &str, typed: &str) -> Result<String
     Ok(serialize_args(specs, &parsed))
 }
 
+mod handover;
 mod outside;
 mod process;
 mod store;

@@ -1391,7 +1391,10 @@ impl Store {
             _ => None,
         };
         let changes = self.client.handle(frame);
-        if let (Some(id), Some(why)) = (refused, &failure) {
+        let failed = changes.iter().any(
+            |change| matches!(change, Change::Failed { request, .. } if Some(*request) == answered),
+        );
+        if let (Some(id), Some(why)) = (refused.filter(|_| failed), &failure) {
             self.say_refused(&id, why);
         }
         let ran = answered.is_some_and(|id| self.package_runs.remove(&id));
@@ -6297,6 +6300,27 @@ mod tests {
         };
         assert_eq!(refuse(&mut store, false), 1);
         assert_eq!(refuse(&mut store, true), 2, "the run told already");
+    }
+
+    #[test]
+    fn a_prompt_that_waits_for_another_window_shows_no_error() {
+        let mut store = welcome_store();
+        store.new_session();
+        let id = request_of(&store.take_outgoing(), "session/new");
+        store.absorb(Frame::Success {
+            id: RequestId::Number(id),
+            result: serde_json::json!({ "sessionId": "s" }),
+        });
+        let _ = store.submit("go");
+        let id = request_of(&store.take_outgoing(), "session/prompt");
+        let busy = kage_client::wire::SESSION_BUSY;
+        store.absorb(Frame::Failure {
+            id: RequestId::Number(id),
+            error: kage_client::RpcError::new(busy, "session is busy"),
+        });
+        let session = store.state().session("s").unwrap();
+        assert_eq!(session.queue.len(), 1);
+        assert!(session.items.is_empty());
     }
 
     #[test]

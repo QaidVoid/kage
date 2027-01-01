@@ -6,7 +6,7 @@ use kage_client::Frame;
 use kage_client::wire::NoticeTone;
 use kage_desktop::prefs::Prefs;
 use kage_desktop::store::Store;
-use kage_desktop::transport::State;
+use kage_desktop::transport::{Event, State};
 use kage_desktop::ui::bridge::AppState;
 use kage_desktop::ui::pickers::{PICKER_MODE, PICKER_MODEL};
 use kage_desktop::ui::root_view;
@@ -131,6 +131,70 @@ fn vim_escape_and_insert_restore_composer_keyboard_access() {
     type_key(&mut app, "i");
     type_key(&mut app, "b");
     assert_eq!(state.composer_text.get().to_string(), "ab");
+}
+
+#[test]
+fn the_vim_cursor_takes_the_conversation_along() {
+    let (mut app, state) = conversation(Prefs {
+        vim: true,
+        ..Prefs::default()
+    });
+    for turn in 0..40 {
+        for (kind, who) in [
+            ("user_message_chunk", "prompt"),
+            ("agent_message_chunk", "reply"),
+        ] {
+            state.apply_event(&Event::Frame(Frame::Notification {
+                method: "session/update".to_owned(),
+                params: serde_json::json!({"sessionId": "test", "update": {
+                    "sessionUpdate": kind,
+                    "content": {"type": "text", "text": format!("{who} {turn}")},
+                }}),
+            }));
+        }
+    }
+    let settle = |app: &mut App| {
+        for _ in 0..4 {
+            app.frame();
+        }
+    };
+    let shows = |app: &App, text: &str| {
+        app.semantics_nodes()
+            .iter()
+            .any(|node| node.value.as_deref() == Some(text) || node.label.as_deref() == Some(text))
+    };
+    settle(&mut app);
+    assert!(shows(&app, "reply 39"));
+    type_key(&mut app, "g");
+    type_key(&mut app, "g");
+    settle(&mut app);
+    assert!(shows(&app, "prompt 0"));
+    for _ in 0..40 {
+        type_key(&mut app, "j");
+    }
+    settle(&mut app);
+    assert!(shows(&app, "prompt 20"), "the cursor stays in view");
+    type_key(&mut app, "G");
+    settle(&mut app);
+    assert!(shows(&app, "reply 39"));
+}
+
+#[test]
+fn a_click_into_the_prompt_types_in_vim_mode_too() {
+    let (mut app, state) = conversation(Prefs {
+        vim: true,
+        ..Prefs::default()
+    });
+    assert!(app.focused().is_none());
+    let field = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == smudge::core::semantics::Role::MultilineTextInput)
+        .expect("the conversation has a prompt");
+    app.request_focus(field.id);
+    app.frame();
+    type_key(&mut app, "j");
+    assert_eq!(state.composer_text.get().to_string(), "j");
 }
 
 #[test]

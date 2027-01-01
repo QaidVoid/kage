@@ -272,7 +272,8 @@ fn rows_view(state: &Rc<AppState>) -> Element<Panel> {
 /// place by the row in view. Its first row, while older history exists,
 /// asks for the older page as the view nears it, and the page lands above
 /// the rows without moving them.
-/// The find bar's current match is brought into view through the list.
+/// The find bar's current match and the row of the vim cursor are brought
+/// into view through the list.
 fn session_rows(state: &AppState, session: Option<&str>) -> Element<Panel> {
     let rows = &state.transcript_rows;
     let detail = &state.detail;
@@ -382,6 +383,28 @@ fn session_rows(state: &AppState, session: Option<&str>) -> Element<Panel> {
                 revealed.set(Some(key));
                 reveal.set(Some(key));
             }
+        });
+    }
+    {
+        let (entries, view) = (entries.clone(), view.clone());
+        let (rows, cursor, reveal) = (rows.clone(), detail.cursor.clone(), reveal.clone());
+        let seen = Cell::new(cursor.read(|row| *row));
+        RenderEffect::new(move || {
+            let row = cursor.get();
+            let Some(at) = row.filter(|_| seen.replace(row) != row) else {
+                return;
+            };
+            if rows.read(|rows| at + 1 >= rows.len()) {
+                view.show_end();
+                return;
+            }
+            let key = entries.read(|entries| {
+                let mut above = entries.0.iter().rev();
+                let entry = above.find(|entry| entry.item().is_some_and(|item| item <= at));
+                entry.map(Entry::key)
+            });
+            view.returning.take();
+            reveal.set(key);
         });
     }
     let build = row_builder(state, detail, openers, &geometry);

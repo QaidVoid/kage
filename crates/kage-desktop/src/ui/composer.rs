@@ -36,6 +36,7 @@ use super::pickers::{
     PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
     toggle_picker,
 };
+use super::vim::Mode;
 use crate::shortcuts::Shortcuts;
 use crate::store::Store;
 use crate::transport::State;
@@ -717,6 +718,18 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     }
 }
 
+/// Puts vim into insert mode when the prompt gets the keyboard by another way
+/// than vim's own keys, such as a click.
+fn type_with_vim(state: &AppState) -> impl Fn(bool) + use<> {
+    let (machine, mode) = (Rc::clone(&state.vim), state.vim_mode.clone());
+    move |focused| {
+        if focused {
+            machine.borrow_mut().set_mode(Mode::Insert);
+            mode.set(Mode::Insert);
+        }
+    }
+}
+
 /// Moves the caret a line up, or down, and reports whether there was none to
 /// move to, which leaves the caret where it was.
 fn on_last_line(editor: &Editor, up: bool) -> bool {
@@ -1391,7 +1404,13 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         .corner_radius(COMPOSER_RADIUS)
                         .on_focus_within(move |inside| focused.set(inside))
                         .child(state.menu.view())
-                        .child(panel().column().padding_edges(FIELD_INSETS).child(input))
+                        .child(
+                            panel()
+                                .column()
+                                .padding_edges(FIELD_INSETS)
+                                .on_focus_within(type_with_vim(state))
+                                .child(input),
+                        )
                         .child(panel().row().padding_edges(TOOLBAR_INSETS).child(toolbar)),
                 )
                 .child(

@@ -431,7 +431,12 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
             .read(|keys| keys.pressed(event).map(str::to_owned));
         match command {
             Some(command) => keyboard::run(&key_state, &command),
-            None if !holds.get() => return type_in_prompt(&key_state, event),
+            None if !holds.get() => {
+                return match key_state.reading.page_key(event) {
+                    Handled::No => type_in_prompt(&key_state, event),
+                    handled => handled,
+                };
+            }
             None => return Handled::No,
         }
         Handled::Yes

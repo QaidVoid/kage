@@ -1095,6 +1095,14 @@ pub fn command_line(state: &AppState) -> Element<Slot> {
     )
 }
 
+/// The folder of the open session, or the one a new session opens in.
+fn shown_dir(store: &crate::store::Store) -> Option<String> {
+    match store.active_session() {
+        Some(session) => session.cwd.clone(),
+        None => store.session_dir().map(str::to_owned),
+    }
+}
+
 /// The vim modeline, when vim mode is on.
 #[must_use]
 pub fn vim_modeline(state: &AppState) -> Element<Slot> {
@@ -1138,7 +1146,7 @@ pub fn vim_modeline(state: &AppState) -> Element<Slot> {
                                 swarm: store.borrow().swarm_on(),
                                 plan: store.borrow().plan_on(),
                                 todos: None,
-                                path: store.borrow().session_dir().map(str::to_owned),
+                                path: shown_dir(&store.borrow()),
                                 usage: None,
                                 cost: None,
                                 link: store.borrow().link().name.to_owned(),

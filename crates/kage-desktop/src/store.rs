@@ -2791,8 +2791,9 @@ impl Store {
 
     /// Answers the active session's plan review with the offered option
     /// `choice` names, exactly the id the ask offered. A revise carries
-    /// its text through the client's feedback channel. Reports whether
-    /// an answer went out.
+    /// its text through the client's feedback channel, and a reject turns
+    /// plan mode off, which the answer alone does not. Reports whether an
+    /// answer went out.
     pub fn review_plan(&mut self, choice: PlanChoice, revision: Option<&str>) -> bool {
         let Some(session_id) = self.active.clone() else {
             return false;
@@ -2815,10 +2816,14 @@ impl Store {
             },
             None => kage_client::PermissionDecision::Option(option_id),
         };
-        !self
+        let sent = !self
             .client
             .reply_permission(&session_id, review.request_id, &decision)
-            .is_empty()
+            .is_empty();
+        if sent && choice == PlanChoice::Reject {
+            self.exit_plan();
+        }
+        sent
     }
 
     /// Whether swarm cards draw the constellation.
@@ -3205,7 +3210,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, PLAN_MODE, Store};
+    use super::{Command, PLAN_MODE, PlanChoice, Store};
     use crate::prefs::{Prefs, PrefsChange};
     use crate::transport::State;
     use kage_client::wire::{ChangedFiles, NoticeTone, RewindWhat};
@@ -4905,6 +4910,49 @@ mod tests {
         assert_eq!(asked, ["c1", "s1"], "a child's ask shows on its parent");
         store.show_welcome();
         assert!(store.active_asks().is_empty(), "the welcome shows no card");
+    }
+
+    #[test]
+    fn rejecting_a_plan_turns_plan_mode_off() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        let mode = |value: &str| Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({"sessionId": "s1", "update": {
+                "sessionUpdate": "config_option_update",
+                "configOptions": [{
+                    "id": "mode", "name": "Mode", "type": "select", "currentValue": value,
+                    "options": [
+                        {"value": "ask", "name": "Ask First"},
+                        {"value": "plan", "name": "Plan"},
+                    ],
+                }],
+            }}),
+        };
+        store.absorb(mode("ask"));
+        store.absorb(mode("plan"));
+        store.absorb(Frame::Request {
+            id: RequestId::Number(70),
+            method: "session/request_permission".into(),
+            params: serde_json::json!({
+                "sessionId": "s1",
+                "toolCall": {"toolCallId": "call_p", "title": "exit_plan"},
+                "options": [
+                    {"optionId": "approve", "name": "Approve", "kind": "allow_once"},
+                    {"optionId": "revise", "name": "Revise", "kind": "reject_once"},
+                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+                ],
+            }),
+        });
+        let _ = store.take_outgoing();
+        assert!(store.review_plan(PlanChoice::Reject, None));
+        assert_eq!(store.permission_mode().as_deref(), Some("ask"));
+        let sent = store.take_outgoing();
+        assert_eq!(
+            sent[0].to_value()["result"]["outcome"]["optionId"],
+            "reject"
+        );
+        assert_eq!(sent[1].to_value()["params"]["value"], "ask");
     }
 
     #[test]

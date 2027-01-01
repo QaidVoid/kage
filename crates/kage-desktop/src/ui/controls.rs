@@ -52,6 +52,25 @@ pub(super) fn breaking_text(text: String) -> Element<RichText> {
     rich_text(spans).overflow_wrap_anywhere(true)
 }
 
+/// A view with text to select, which drops its selection when the
+/// keyboard focus leaves it. A selection scope of smudge keeps its marks
+/// until someone clicks into it again, so the view is built anew.
+pub(super) fn ends_selection<E: IntoElement>(view: impl Fn() -> E + 'static) -> Element<Panel> {
+    let round = RwSignal::new(0_u32);
+    let left = round.clone();
+    column()
+        .on_focus_within(move |inside| {
+            if !inside {
+                left.update(|round| *round = round.wrapping_add(1));
+            }
+        })
+        .child(
+            for_each(move || vec![round.get()], |round| *round, move |_| view())
+                .column()
+                .min_width(px(0.0)),
+        )
+}
+
 /// The label a tab carries, given its index.
 #[must_use]
 pub fn tab_label(index: usize) -> Option<&'static str> {

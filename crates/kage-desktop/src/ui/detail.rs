@@ -946,7 +946,11 @@ fn plan_card(
     doc_source.push(text.strip_prefix(&format!("# {title}")).unwrap_or(text));
     doc_source.finish();
     card = card.child(show(open, move || {
-        markdown_blocks(&doc_source, super::transcript::markdown_options(None))
+        let doc_source = doc_source.clone();
+        super::controls::ends_selection(move || {
+            markdown_blocks(&doc_source, super::transcript::markdown_options(None))
+        })
+        .width(pct(100.0))
     }));
 
     if !todos.is_empty() {

@@ -10,6 +10,7 @@ use smudge::markdown::{MarkdownSource, markdown_blocks};
 use smudge::prelude::*;
 use web_time::Instant;
 
+use super::controls::ends_selection;
 use super::tool_output::ToolJumps;
 use super::transcript::markdown_options;
 
@@ -202,9 +203,13 @@ impl Reply {
     #[must_use]
     pub fn view(&self, jumps: Option<&ToolJumps>) -> Element<Panel> {
         let (writing, note) = (self.writing.clone(), self.writing.clone());
+        let (source, jumps) = (self.source.clone(), jumps.cloned());
         column()
             .width(pct(100.0))
-            .child(markdown_blocks(&self.source, markdown_options(jumps)))
+            .child(
+                ends_selection(move || markdown_blocks(&source, markdown_options(jumps.as_ref())))
+                    .width(pct(100.0)),
+            )
             .child(show(
                 move || writing.get().is_some(),
                 move || {

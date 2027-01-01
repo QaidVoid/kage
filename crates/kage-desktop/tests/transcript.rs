@@ -815,6 +815,26 @@ fn on_text(app: &App, text: &str, along: f32) -> (Point, Point) {
 }
 
 #[test]
+fn a_selection_ends_when_another_message_takes_the_focus() {
+    let (mut app, state) = mount();
+    text(&mut app, &state, "The first answer");
+    update(
+        &mut app,
+        &state,
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "A question"}}),
+    );
+    let selected = |app: &App, text: &str| node(app, text).text_selection.is_some();
+    let (from, to) = on_text(&app, "The first answer", 0.1);
+    drag(&mut app, from, to);
+    assert!(selected(&app, "The first answer"));
+
+    let (from, to) = on_text(&app, "A question", 1.0);
+    drag(&mut app, from, to);
+    assert!(selected(&app, "A question"));
+    assert!(!selected(&app, "The first answer"));
+}
+
+#[test]
 fn an_answer_copies_its_markdown_and_says_so_for_a_moment() {
     let clock = VirtualClock::new(Instant::now());
     let (mut app, state) = mount_with(clock.clone().into());

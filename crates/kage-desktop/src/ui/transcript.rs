@@ -1221,16 +1221,18 @@ fn user_bubble(text: String, steered: bool) -> AnyElement {
 /// `text` as one selectable block, so a drag over it selects and copy
 /// takes it.
 fn selectable_text(text: String) -> Element<Panel> {
-    let copied = text.clone();
-    selection_scope(
-        || Rc::from([0_u8]),
-        move |_| copied.clone(),
-        move || {
-            super::controls::breaking_text(text.clone())
-                .text_color(ColorToken::TEXT)
-                .selectable(0_u8)
-        },
-    )
+    super::controls::ends_selection(move || {
+        let (copied, text) = (text.clone(), text.clone());
+        selection_scope(
+            || Rc::from([0_u8]),
+            move |_| copied.clone(),
+            move || {
+                super::controls::breaking_text(text.clone())
+                    .text_color(ColorToken::TEXT)
+                    .selectable(0_u8)
+            },
+        )
+    })
 }
 
 /// The labels of the user message action strip, in the order they draw.

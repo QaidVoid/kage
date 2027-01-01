@@ -113,14 +113,20 @@ impl KillRegistry {
 #[derive(Debug)]
 pub(crate) struct InterruptibleConnector {
     registry: Arc<KillRegistry>,
+    /// The longest a connection may stay silent.
+    silence: Duration,
     /// Where each connection is dumped, from [`dump::dir`].
     dump: Option<PathBuf>,
 }
 
 impl InterruptibleConnector {
-    pub(crate) fn new(registry: Arc<KillRegistry>) -> Self {
+    /// A connector whose connections `registry` can close, and that fail
+    /// once a read waited for `silence` without a byte. A read with a
+    /// shorter deadline of its own keeps that one.
+    pub(crate) fn new(registry: Arc<KillRegistry>, silence: Duration) -> Self {
         Self {
             registry,
+            silence,
             dump: dump::dir().map(Path::to_path_buf),
         }
     }
@@ -131,6 +137,7 @@ impl InterruptibleConnector {
     pub(crate) fn dumping_to(registry: Arc<KillRegistry>, dir: PathBuf) -> Self {
         Self {
             registry,
+            silence: Duration::from_secs(5),
             dump: Some(dir),
         }
     }
@@ -165,6 +172,7 @@ impl InterruptibleConnector {
                     return Ok(InterruptibleTcpTransport {
                         stream,
                         registry: Arc::clone(&self.registry),
+                        silence: self.silence,
                         buffers,
                         timeout_write: None,
                         timeout_read: None,
@@ -270,6 +278,7 @@ impl Connector<()> for InterruptibleConnector {
 pub(crate) struct InterruptibleTcpTransport {
     stream: TcpStream,
     registry: Arc<KillRegistry>,
+    silence: Duration,
     buffers: LazyBuffers,
     timeout_write: Option<Duration>,
     timeout_read: Option<Duration>,
@@ -297,19 +306,21 @@ impl Transport for InterruptibleTcpTransport {
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
-        let wanted: Option<Duration> = timeout.not_zero().map(|d| *d);
-        let deadline = wanted.map(|wait| Instant::now() + wait);
+        let (wait, reason) = match timeout.not_zero() {
+            Some(left) if *left <= self.silence => (*left, timeout.reason),
+            _ => (self.silence, Timeout::RecvBody),
+        };
+        let deadline = Instant::now() + wait;
         let amount = loop {
             let slice = if POLL_FOR_KILL {
-                let left = deadline.map_or(KILL_POLL, |at| {
-                    at.saturating_duration_since(Instant::now()).min(KILL_POLL)
-                });
-                Some(left.max(Duration::from_millis(1)))
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .clamp(Duration::from_millis(1), KILL_POLL)
             } else {
-                wanted
+                wait
             };
             apply_timeout(
-                slice,
+                Some(slice),
                 &mut self.timeout_read,
                 &self.stream,
                 TcpStream::set_read_timeout,
@@ -320,8 +331,8 @@ impl Transport for InterruptibleTcpTransport {
                     if self.registry.killed.load(Ordering::Acquire) {
                         return Err(Error::Io(io::ErrorKind::ConnectionAborted.into()));
                     }
-                    if !POLL_FOR_KILL || deadline.is_some_and(|at| Instant::now() >= at) {
-                        return Err(Error::Timeout(timeout.reason));
+                    if !POLL_FOR_KILL || Instant::now() >= deadline {
+                        return Err(Error::Timeout(reason));
                     }
                 }
                 Err(e) => return Err(e.into()),
@@ -527,11 +538,10 @@ mod tests {
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_send_request(Some(Duration::from_secs(5)))
-            .timeout_recv_body(Some(Duration::from_secs(5)))
             .build();
         ureq::Agent::with_parts(
             config,
-            InterruptibleConnector::new(registry),
+            InterruptibleConnector::new(registry, Duration::from_secs(5)),
             ureq::unversioned::resolver::DefaultResolver::default(),
         )
     }

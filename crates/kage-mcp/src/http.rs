@@ -58,9 +58,13 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kage_jsonrpc::{Inbound, Peer, connect_with};
+use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::transport::{
+    Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+};
 
 use crate::oauth::TokenSource;
 use crate::server::cancel_notice;
@@ -148,8 +152,9 @@ pub(crate) fn connect_http(
 /// Transport deadlines, mirroring `kage_provider::http::build_agent`:
 /// without them every phase is unbounded, so a server that accepts the
 /// connection and never answers parks a thread and socket forever.
-/// `recv_body` is an idle bound recomputed on every read, so long
-/// tool calls and the GET stream are never capped in total.
+/// `recv_body` stays unset on purpose: ureq counts it once from the end of
+/// the headers, so it would end a long tool call or the GET stream while
+/// they still talk. [`SilenceLimit`] bounds each silence instead.
 /// `recv_response` bounds only the wait for the response headers, so a
 /// request whose caller gave up does not hold its thread and socket forever. Redirects are never
 /// followed: an MCP endpoint has no reason to redirect, and not
@@ -162,13 +167,77 @@ fn transport_config() -> ureq::config::Config {
         .timeout_send_request(Some(Duration::from_secs(600)))
         .timeout_send_body(Some(Duration::from_secs(600)))
         .timeout_recv_response(Some(Duration::from_secs(600)))
-        .timeout_recv_body(Some(Duration::from_secs(600)))
         .max_redirects(0)
         .build()
 }
 
 fn transport_agent() -> ureq::Agent {
-    transport_config().new_agent()
+    ureq::Agent::with_parts(
+        transport_config(),
+        DefaultConnector::default().chain(SilenceLimit(STREAM_SILENCE)),
+        DefaultResolver::default(),
+    )
+}
+
+/// The longest a server may send nothing in the middle of a reply or of
+/// its notification stream before the connection counts as dead.
+const STREAM_SILENCE: Duration = Duration::from_secs(600);
+
+/// Makes the connections of the connector before it fail once a read that
+/// has no deadline of its own waited this long without a byte.
+#[derive(Debug)]
+struct SilenceLimit(Duration);
+
+impl<In: Transport> Connector<In> for SilenceLimit {
+    type Out = LimitedTransport<In>;
+
+    fn connect(
+        &self,
+        _: &ConnectionDetails<'_>,
+        connection: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        Ok(connection.map(|inner| LimitedTransport {
+            inner,
+            silence: self.0,
+        }))
+    }
+}
+
+/// A connection under a [`SilenceLimit`].
+#[derive(Debug)]
+struct LimitedTransport<T> {
+    inner: T,
+    silence: Duration,
+}
+
+impl<T: Transport> Transport for LimitedTransport<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.inner.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.inner.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        let timeout = if timeout.after.is_not_happening() {
+            NextTimeout {
+                after: self.silence.into(),
+                reason: ureq::Timeout::RecvBody,
+            }
+        } else {
+            timeout
+        };
+        self.inner.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.inner.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.inner.is_tls()
+    }
 }
 
 /// A notification POST is answered with an immediate 202 by any
@@ -563,11 +632,23 @@ impl Write for HttpPoster {
     }
 }
 
+impl Drop for HttpPoster {
+    /// Ends the connection for the reader and the notification stream,
+    /// which hold the pipe too.
+    fn drop(&mut self) {
+        close(&self.out);
+    }
+}
+
 /// Spawn the detached GET pump: wait for the negotiated version (the
-/// `initialize` reply), then open the optional server-initiated stream and forward its
-/// JSON frames into the pipe. A refused or non-SSE answer (the spec
-/// allows a plain 405, and a 401 is not retried here) ends the pump
-/// silently.
+/// `initialize` reply), then open the optional server-initiated stream and
+/// forward its JSON frames into the pipe.
+///
+/// A server may end the stream at any time, and so does [`SilenceLimit`]
+/// on a quiet one, so a stream that was open is opened again until the
+/// connection closes or the server turns it down. A refused or non-SSE
+/// first answer (the spec allows a plain 405, and a 401 is not retried
+/// here) ends the pump silently.
 fn spawn_get_pump(endpoint: Endpoint, shared: SharedState, out: OutSlot) {
     std::thread::spawn(move || {
         let (lock, cv) = &*shared;
@@ -583,33 +664,97 @@ fn spawn_get_pump(endpoint: Endpoint, shared: SharedState, out: OutSlot) {
         let session = guard.session_id.clone();
         let version = guard.protocol_version.clone().unwrap_or_default();
         drop(guard);
-        let mut req = endpoint
-            .agent
-            .get(&endpoint.url)
-            .header("accept", "text/event-stream");
-        if let Some(session) = &session {
-            req = req.header("mcp-session-id", session.as_str());
+        let mut streamed = false;
+        let mut pause = REOPEN_FIRST;
+        while is_open(&out) {
+            let opened = Instant::now();
+            match open_stream(&endpoint, session.as_deref(), &version) {
+                Ok(body) => {
+                    streamed = true;
+                    let _ = pump_sse(WhileOpen { body, out: &out }, &shared, &out);
+                }
+                Err(Unstreamed::Refused) => return,
+                Err(Unstreamed::Failed) if !streamed => return,
+                Err(Unstreamed::Failed) => {}
+            }
+            if opened.elapsed() > REOPEN_LAST {
+                pause = REOPEN_FIRST;
+            }
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(REOPEN_LAST);
         }
-        req = req.header("MCP-Protocol-Version", version.as_str());
-        if let Some(token) = endpoint.bearer() {
-            req = req.header("authorization", format!("Bearer {token}"));
-        }
-        for (key, value) in &endpoint.headers {
-            req = req.header(key.as_str(), value.as_str());
-        }
-        let Ok(response) = req.call() else {
-            return;
-        };
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        if !content_type.starts_with("text/event-stream") {
-            return;
-        }
-        let _ = pump_sse(response.into_body().into_reader(), &shared, &out);
     });
+}
+
+/// The pause before an ended notification stream is opened again. It
+/// doubles up to [`REOPEN_LAST`] while streams keep ending early.
+const REOPEN_FIRST: Duration = Duration::from_secs(1);
+
+/// The longest pause before an ended notification stream is opened again,
+/// and how long one has to last for the pause to start over.
+const REOPEN_LAST: Duration = Duration::from_secs(60);
+
+/// Why a GET opened no notification stream.
+enum Unstreamed {
+    /// The server answered with something else, so it offers none.
+    Refused,
+    /// The server was not reached or had an error of its own.
+    Failed,
+}
+
+/// Opens the notification stream of the session.
+fn open_stream(
+    endpoint: &Endpoint,
+    session: Option<&str>,
+    version: &str,
+) -> Result<impl Read + use<>, Unstreamed> {
+    let mut req = endpoint
+        .agent
+        .get(&endpoint.url)
+        .header("accept", "text/event-stream");
+    if let Some(session) = session {
+        req = req.header("mcp-session-id", session);
+    }
+    req = req.header("MCP-Protocol-Version", version);
+    if let Some(token) = endpoint.bearer() {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    for (key, value) in &endpoint.headers {
+        req = req.header(key.as_str(), value.as_str());
+    }
+    let response = req.call().map_err(|err| match err {
+        ureq::Error::StatusCode(status) if status < 500 => Unstreamed::Refused,
+        _ => Unstreamed::Failed,
+    })?;
+    let streams = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("text/event-stream"));
+    if streams {
+        Ok(response.into_body().into_reader())
+    } else {
+        Err(Unstreamed::Refused)
+    }
+}
+
+/// Whether the connection `out` belongs to is still in use.
+fn is_open(out: &OutSlot) -> bool {
+    kage_core::sync::lock(out).is_some()
+}
+
+/// A stream that ends once its connection closed, also when all the server
+/// still sends is there to keep it alive.
+struct WhileOpen<'a, R> {
+    body: R,
+    out: &'a OutSlot,
+}
+
+impl<R: Read> Read for WhileOpen<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.body.read(buf)?;
+        Ok(if is_open(self.out) { read } else { 0 })
+    }
 }
 
 #[cfg(test)]
@@ -717,9 +862,7 @@ mod tests {
         use ureq::config::Config;
         use ureq::http::Uri;
         use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
-        use ureq::unversioned::transport::{
-            Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, Transport,
-        };
+        use ureq::unversioned::transport::LazyBuffers;
 
         /// The handler each test server call goes through: one recorded
         /// request in, the HTTP response written to the connection.
@@ -943,6 +1086,80 @@ mod tests {
                 },
                 NoResolver,
             )
+        }
+
+        /// A server that promises five letters and sends those of `word`, one
+        /// every 400 ms.
+        fn spelling(word: &'static str) -> ureq::Agent {
+            let handler: Handler = Arc::new(move |_, stream| {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n");
+                for byte in word.as_bytes() {
+                    std::thread::sleep(Duration::from_millis(400));
+                    let _ = stream.write_all(&[*byte]);
+                }
+                std::thread::sleep(Duration::from_secs(3));
+            });
+            ureq::Agent::with_parts(
+                transport_config(),
+                FakeServerConnector {
+                    handler,
+                    served: Arc::new(AtomicUsize::new(0)),
+                    quota: 1,
+                }
+                .chain(SilenceLimit(Duration::from_millis(1200))),
+                NoResolver,
+            )
+        }
+
+        #[test]
+        fn an_ended_notification_stream_is_opened_again_until_the_connection_closes() {
+            let opened = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&opened);
+            let handler = fixed(move |request: &HttpRequest| {
+                if request.method != "GET" {
+                    return if request.body.contains("initialize\"") {
+                        initialize_response()
+                    } else {
+                        response_bytes("HTTP/1.1 202 Accepted", None, &[], "")
+                    };
+                }
+                let nth = count.fetch_add(1, Ordering::SeqCst);
+                let note = format!("data: {{\"jsonrpc\":\"2.0\",\"method\":\"note/{nth}\"}}\n\n");
+                response_bytes("HTTP/1.1 200 OK", Some("text/event-stream"), &[], &note)
+            });
+            let agent = fake_agent(handler, usize::MAX);
+            let (peer, inbound, reader) =
+                open_http(agent, TEST_URL, &BTreeMap::new(), None).unwrap();
+            peer.request("initialize", serde_json::json!({}))
+                .expect("the handshake");
+            let notes: Vec<String> = inbound
+                .iter()
+                .take(2)
+                .map(|message| match message {
+                    Inbound::Notification { method, .. } => method,
+                    Inbound::Request { method, .. } => panic!("got a request for {method}"),
+                })
+                .collect();
+            assert_eq!(notes, ["note/0", "note/1"]);
+
+            drop(peer);
+            within(move || reader.join())
+                .expect("the reader ends with the connection")
+                .expect("the reader does not panic");
+            let last = opened.load(Ordering::SeqCst);
+            std::thread::sleep(REOPEN_FIRST * 3);
+            assert_eq!(opened.load(Ordering::SeqCst), last);
+        }
+
+        #[test]
+        fn a_stream_outlives_the_silence_limit_while_it_talks() {
+            let read = |word| {
+                let response = spelling(word).post(TEST_URL).send("{}").unwrap();
+                response.into_body().read_to_string()
+            };
+            assert_eq!(read("words").unwrap(), "words");
+            let err = read("wo").expect_err("the rest never comes").to_string();
+            assert!(err.contains("receive body"), "got {err}");
         }
 
         /// Run `f` on its own thread and return its result, or `None` when

@@ -26,7 +26,7 @@ use crate::interrupt::{InterruptibleConnector, KillRegistry};
 const PHASE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The configuration behind every provider request, with `phase` as
-/// the budget of each send and receive phase.
+/// the budget of each phase before the body.
 ///
 /// ureq 3.4 gives each phase its own budget, starting when the phase
 /// before it completes, and checks it only against `Global` and
@@ -34,11 +34,11 @@ const PHASE_TIMEOUT: Duration = Duration::from_secs(600);
 /// timeout is therefore unbounded, so every phase that can wait on the
 /// server is set. In particular `recv_response` must be set, or a server
 /// that takes the request and never answers holds the turn forever.
-/// It does not cap the body, which runs on its own `recv_body` budget.
 ///
-/// `recv_body` is an idle timeout, not a total cap: it is measured from
-/// "now" and recomputed on every read, so it bounds the silence between
-/// bytes, not the length of an answer. `global` stays unset for a
+/// `recv_body` stays unset on purpose. ureq counts it once from the end of
+/// the headers, so it caps the whole body and would end a reply that
+/// streams for longer. The transport bounds each silence instead, see
+/// [`InterruptibleConnector::new`]. `global` stays unset for a
 /// stream, so an active generation is never capped by total time. A
 /// buffered call passes `total` instead (see [`send_within`]), which
 /// caps every phase from the first resolve to the last byte of the body.
@@ -54,13 +54,12 @@ fn build_config(total: Option<Duration>, phase: Duration) -> ureq::config::Confi
         .timeout_send_request(Some(phase))
         .timeout_send_body(Some(phase))
         .timeout_recv_response(Some(phase))
-        .timeout_recv_body(Some(phase))
         .build()
 }
 
 /// Build a fresh, single-request agent over the interruptible
 /// transport, with its sockets registered under `kill` and `phase` as
-/// the budget of each send and receive phase.
+/// the budget of each phase before the body and of each silence in it.
 ///
 /// The agent is deliberately not shared or pooled: a pooled keep-alive
 /// socket is handed to the next request without passing through any
@@ -71,7 +70,7 @@ fn build_config(total: Option<Duration>, phase: Duration) -> ureq::config::Confi
 fn build_agent(kill: &Arc<KillRegistry>, total: Option<Duration>, phase: Duration) -> ureq::Agent {
     ureq::Agent::with_parts(
         build_config(total, phase),
-        InterruptibleConnector::new(Arc::clone(kill)),
+        InterruptibleConnector::new(Arc::clone(kill), phase),
         ureq::unversioned::resolver::DefaultResolver::default(),
     )
 }
@@ -327,6 +326,47 @@ mod tests {
             matches!(&result, Err(ProviderError::Transport(detail)) if detail.contains("receive response")),
             "got {result:?}"
         );
+    }
+
+    /// Answers one request with `body`, a byte every `gap`, then keeps the
+    /// connection open without sending the rest of the promised length.
+    fn trickle(body: &'static str, promised: usize, gap: Duration) -> String {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let url = format!("http://{}/v1/chat", listener.local_addr().expect("addr"));
+        std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let mut sink = [0u8; 1024];
+            let _ = conn.read(&mut sink);
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {promised}\r\n\r\n");
+            let _ = conn.write_all(head.as_bytes());
+            for byte in body.as_bytes() {
+                std::thread::sleep(gap);
+                let _ = conn.write_all(&[*byte]);
+            }
+            while conn.read(&mut sink).is_ok_and(|n| n > 0) {}
+        });
+        url
+    }
+
+    fn read_reply(url: &str, silence: Duration) -> Result<String, ureq::Error> {
+        let agent = build_agent(&Arc::new(KillRegistry::new()), None, silence);
+        agent.post(url).send("{}")?.into_body().read_to_string()
+    }
+
+    #[test]
+    fn a_reply_may_stream_for_longer_than_the_silence_limit() {
+        let url = trickle("reply", 5, Duration::from_millis(400));
+        let reply = read_reply(&url, Duration::from_millis(1200));
+        assert_eq!(reply.expect("no gap was longer than the limit"), "reply");
+    }
+
+    #[test]
+    fn a_reply_that_stops_arriving_fails_after_the_silence_limit() {
+        let url = trickle("re", 5, Duration::ZERO);
+        let err = read_reply(&url, Duration::from_millis(300)).expect_err("the rest never comes");
+        assert!(err.to_string().contains("receive body"), "got {err}");
     }
 
     #[test]

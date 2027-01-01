@@ -1090,3 +1090,47 @@ fn capture_a_run_of_reads() {
     settle(&mut app);
     snap(&mut app, "48-explored-open");
 }
+
+#[test]
+#[ignore = "writes captures for a person to look at"]
+fn capture_what_kage_told_the_model() {
+    let (mut app, state) = shell();
+    let session = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let texts = [
+        "[goal] Work toward this goal: every test passes. Keep working.".to_owned(),
+        "[plan mode on] Plan before changing anything.".to_owned(),
+        format!(
+            "<agent name=\"explore\" session=\"{session}\" state=\"completed\" \
+             model=\"fake/small\" run_ms=\"42000\">\n## Found\n\n- `store.rs` holds the state\n\
+             - the view reads it\n</agent>"
+        ),
+        format!(
+            "<message from=\"kage\" session=\"{session}\">\nLook at the tests too.\n</message>"
+        ),
+        "shell ran `cargo test` in the session working directory; exit code 1:\n1 failed"
+            .to_owned(),
+    ];
+    for text in texts {
+        state.store.borrow_mut().absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: json!({"sessionId": "drive", "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": text},
+            }}),
+        });
+    }
+    state.refresh();
+    settle(&mut app);
+    let row = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            node.value
+                .as_deref()
+                .is_some_and(|label| label.starts_with("Agent explore"))
+        })
+        .expect("the report has a row");
+    click(&mut app, center(row.bounds));
+    settle(&mut app);
+    snap(&mut app, "49-injected");
+}

@@ -476,6 +476,17 @@ fn commit_child_item(item: &kage_client::TranscriptItem, out: &mut Vec<AppEvent>
                 },
             );
         }
+        kage_client::TranscriptItem::Injected(part) => {
+            let content = vec![Content::Text {
+                text: part.to_text(),
+            }];
+            push(
+                out,
+                LoopEvent::MessageAppended {
+                    message: Arc::new(Message::new(Role::User, content, None)),
+                },
+            );
+        }
         kage_client::TranscriptItem::Assistant { text } => {
             push(
                 out,

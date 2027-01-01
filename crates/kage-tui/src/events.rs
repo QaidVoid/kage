@@ -9,9 +9,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use kage_core::agent_report::{AgentText, split_agent_text};
 use kage_core::protocol::{CompactionCounts, TimelineItem};
 use kage_core::resource_block::{self, ResourceRef};
+use kage_core::user_text::{self, Injected, UserText};
 use kage_core::{Content, LoopError, LoopEvent, MediaSource, Message, MessageId, Role, StopReason};
 
 use crate::buffer::{Block, Buffer};
@@ -183,8 +183,8 @@ fn push_error(buf: &mut Buffer, kind: &LoopError) {
 /// per attached image. An image that follows the resource block naming
 /// it already has its `attached` line in the bubble.
 fn push_user_message(buf: &mut Buffer, message: &Message) {
-    if let Some(text) = user_text(message) {
-        push_user_text(buf, text);
+    if let Some(text) = message_text(message) {
+        push_user_text(buf, &text);
     }
     push_user_image_rows(buf, message);
 }
@@ -464,8 +464,8 @@ fn tail_start(timeline: &[TimelineItem]) -> usize {
 fn push_replayed_message(buf: &mut Buffer, msg: &Arc<Message>, tool_durations: &ToolDurations) {
     match msg.role {
         Role::User => {
-            if let Some(text) = user_text(msg) {
-                push_user_text(buf, text);
+            if let Some(text) = message_text(msg) {
+                push_user_text(buf, &text);
             }
             push_user_image_rows(buf, msg);
         }
@@ -529,64 +529,29 @@ fn push_replayed_message(buf: &mut Buffer, msg: &Arc<Message>, tool_durations: &
 /// report as a folded report block and each message from another
 /// session as a one-line row, then any human words the burst
 /// interleaved between them as bubbles.
-pub(crate) fn push_user_text(buf: &mut Buffer, text: String) {
-    if let Some(run) = kage_core::message::ShellRun::parse(&text) {
-        let body = shell_block(&run.command, &run.output, run.exit_code);
-        buf.push_custom("kage:shell", body, false);
-        return;
-    }
-    if let Some(note) = engine_note(&text) {
-        buf.push_custom("kage:mode", note, false);
-        return;
-    }
-    let Some(burst) = split_agent_text(&text) else {
-        buf.push_user(text);
-        return;
-    };
-    if !burst.words.is_empty() {
-        buf.push_user(burst.words.to_owned());
-    }
-    for part in burst.parts {
+pub(crate) fn push_user_text(buf: &mut Buffer, text: &str) {
+    for part in user_text::split(text) {
+        let part = match part {
+            UserText::Typed(words) => {
+                buf.push_user(words);
+                continue;
+            }
+            UserText::Injected(part) => part,
+        };
         match part {
-            AgentText::Report(report) => buf.push_custom("kage:agent", report.to_text(), true),
-            AgentText::Mail(mail) => buf.push_custom(
+            Injected::Shell(run) => {
+                let body = shell_block(&run.command, &run.output, run.exit_code);
+                buf.push_custom("kage:shell", body, false);
+            }
+            Injected::Note { label, .. } => buf.push_custom("kage:mode", label, false),
+            Injected::Report(report) => buf.push_custom("kage:agent", report.to_text(), true),
+            Injected::Mail(mail) => buf.push_custom(
                 "kage:mail",
                 format!("< message from {}: {}", mail.from, mail.body),
                 true,
             ),
         }
     }
-    for words in burst.prose {
-        buf.push_user(words.to_owned());
-    }
-}
-
-/// What a note the engine adds to the conversation as a user message
-/// says, as the quiet line shown in place of a user bubble: plan or
-/// swarm mode switching, resumed swarm members reporting back, or a
-/// goal message: the goal set for the session, or a goal check
-/// sending the model back to work. `None` for anything else.
-fn engine_note(text: &str) -> Option<String> {
-    const MODES: [(&str, &str); 4] = [
-        ("[plan mode on]", "plan mode on"),
-        ("[plan mode off]", "plan mode off"),
-        ("[swarm mode on]", "Swarm mode on"),
-        ("[swarm mode off]", "Swarm mode off"),
-    ];
-    let text = text.trim_start();
-    if let Some((_, label)) = MODES.iter().find(|(tag, _)| text.starts_with(tag)) {
-        return Some((*label).to_owned());
-    }
-    if text.starts_with("[swarm resume]") {
-        return Some("resumed swarm members reported back".to_owned());
-    }
-    let goal = text.strip_prefix("[goal]")?.trim_start();
-    if let Some(set) = goal.strip_prefix("Work toward this goal: ") {
-        let first = set.split_inclusive(". ").next().unwrap_or(set).trim();
-        return Some(format!("goal: {first}"));
-    }
-    let first = goal.split_inclusive(". ").next().unwrap_or(goal).trim();
-    Some(format!("goal check: {first}"))
 }
 
 /// Whether a user message carries words someone typed, rather than
@@ -594,17 +559,21 @@ fn engine_note(text: &str) -> Option<String> {
 /// between the elements count too.
 #[must_use]
 pub fn typed_by_the_user(message: &Message) -> bool {
-    user_text(message).is_none_or(|text| {
-        engine_note(&text).is_none()
-            && split_agent_text(&text)
-                .is_none_or(|burst| !burst.words.is_empty() || !burst.prose.is_empty())
+    message_text(message).is_none_or(|text| {
+        let parts = user_text::split(&text);
+        parts.iter().any(|part| {
+            matches!(
+                part,
+                UserText::Typed(_) | UserText::Injected(Injected::Shell(_))
+            )
+        })
     })
 }
 
 /// The text of a user message as its bubble shows it: every text
 /// block, with each attached resource shortened to one `attached` line.
 /// The contents stay in the message the model receives.
-fn user_text(message: &Message) -> Option<String> {
+fn message_text(message: &Message) -> Option<String> {
     let text: Vec<Cow<'_, str>> = message
         .content
         .iter()
@@ -810,10 +779,10 @@ mod tests {
     #[test]
     fn engine_notes_are_quiet_lines_not_user_bubbles() {
         let mut buf = Buffer::new();
-        push_user_text(&mut buf, "[swarm mode on] Split the work early.".into());
+        push_user_text(&mut buf, "[swarm mode on] Split the work early.");
         push_user_text(
             &mut buf,
-            "[goal] The goal is not met yet: tests pass. Keep working.".into(),
+            "[goal] The goal is not met yet: tests pass. Keep working.",
         );
         let lines: Vec<_> = buf
             .blocks()
@@ -829,7 +798,7 @@ mod tests {
                 ("kage:mode".to_owned(), "Swarm mode on".to_owned()),
                 (
                     "kage:mode".to_owned(),
-                    "goal check: The goal is not met yet: tests pass.".to_owned()
+                    "Goal check: The goal is not met yet: tests pass.".to_owned()
                 ),
             ]
         );
@@ -847,7 +816,7 @@ mod tests {
         let first = agent_report_text("alpha", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "first reply");
         let second = agent_report_text("beta", "01ARZ3NDEKTSV4RRFFQ69G5FAW", "second reply");
         let burst = format!("running these\n{first}\nnotes between\n{second}\nthoughts after");
-        push_user_text(&mut buf, burst);
+        push_user_text(&mut buf, &burst);
         let blocks = buf.blocks();
         assert_eq!(blocks.len(), 5, "{blocks:?}");
         assert!(matches!(blocks[0].as_ref(), Block::User { text } if text == "running these"));
@@ -868,7 +837,7 @@ mod tests {
     #[test]
     fn a_plain_prompt_without_markers_stays_a_user_bubble() {
         let mut buf = Buffer::new();
-        push_user_text(&mut buf, "just a plain question".into());
+        push_user_text(&mut buf, "just a plain question");
         let blocks = buf.blocks();
         assert_eq!(blocks.len(), 1);
         assert!(matches!(

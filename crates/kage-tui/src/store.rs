@@ -628,7 +628,7 @@ fn push_plan(buf: &mut Buffer, entries: &[Value]) {
 /// [`push_media`].
 fn push_chunk(buf: &mut Buffer, content: &ContentBlock) {
     match content.as_text() {
-        Some(text) => push_user_text(buf, text.to_owned()),
+        Some(text) => push_user_text(buf, text),
         None => push_media(buf, content),
     }
 }

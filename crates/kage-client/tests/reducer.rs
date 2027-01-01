@@ -4,6 +4,7 @@
 use kage_acp_wire::{ClientCapabilities, ContentBlock, SubagentState};
 use kage_client::paste::Paste;
 use kage_client::{Change, Client, Draft, Frame, PromptOutcome, RequestId, TranscriptItem};
+use kage_core::user_text::Injected;
 use serde_json::{Value, json};
 
 /// The numeric id fixtures answer under.
@@ -1940,4 +1941,38 @@ fn a_field_shows_a_turn_that_ended_before_any_reply() {
         client.state().sessions["s"].items.last(),
         Some(TranscriptItem::TurnEnd { took_ms: Some(2_000), fields, .. }) if fields.len() == 1
     ));
+}
+
+#[test]
+fn what_kage_told_the_model_is_not_shown_as_a_prompt() {
+    let mut client = Client::new();
+    let report = "<agent name=\"general\" session=\"01ARZ3NDEKTSV4RRFFQ69G5FAV\" \
+        state=\"completed\">\nall done\n</agent>";
+    for text in [
+        "[plan mode on] Plan before changing anything.",
+        &format!("and then this\n\n{report}"),
+    ] {
+        let chunk = json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": text},
+        });
+        client.handle(update("s1", &chunk));
+    }
+    let shell = json!({
+        "sessionUpdate": "_kage/shell", "command": "ls", "finished": true,
+        "output": "a.rs", "exitCode": 0,
+    });
+    client.handle(update("s1", &shell));
+    let items = &client.state().session("s1").unwrap().items;
+    let shown: Vec<_> = items
+        .iter()
+        .map(|item| match item {
+            TranscriptItem::User { content, .. } => content[0].as_text().unwrap(),
+            TranscriptItem::Injected(Injected::Note { label, .. }) => label,
+            TranscriptItem::Injected(Injected::Report(report)) => &report.body,
+            TranscriptItem::Injected(Injected::Shell(run)) => &run.output,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(shown, ["Plan mode on", "and then this", "all done", "a.rs"]);
 }

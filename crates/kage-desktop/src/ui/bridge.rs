@@ -1056,6 +1056,7 @@ pub fn transcript_lines_from_store(store: &Store) -> Vec<String> {
 fn transcript_line(item: &TranscriptItem) -> String {
     match item {
         TranscriptItem::User { content, .. } => text_of(content),
+        TranscriptItem::Injected(part) => part.to_text(),
         TranscriptItem::Assistant { text }
         | TranscriptItem::Thinking { text, .. }
         | TranscriptItem::Notice { text, .. } => text.clone(),

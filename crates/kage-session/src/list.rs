@@ -696,35 +696,10 @@ fn first_text(message: &kage_core::Message) -> Option<String> {
     None
 }
 
-/// Whether a user message is a prompt someone typed, not one the
-/// engine delivered: a mode or goal note, an agent report, a recorded
-/// shell run or a compaction summary. Mirrors what the title generator
-/// reads, so an untitled session's label is its first real prompt.
+/// Whether a user message is a prompt someone typed, so an untitled
+/// session's label is its first real prompt.
 fn typed_prompt(message: &kage_core::Message) -> bool {
-    let Some(text) = first_text(message) else {
-        return false;
-    };
-    if text.starts_with("<agent ")
-        || text.starts_with(kage_core::message::COMPACTION_SUMMARY_PREFIX)
-    {
-        return false;
-    }
-    kage_core::message::ShellRun::parse(&text).is_none() && !engine_note(&text)
-}
-
-/// Whether `text` opens with one of the bracketed tags the engine
-/// hands the model as user messages.
-fn engine_note(text: &str) -> bool {
-    const TAGS: [&str; 6] = [
-        "[plan mode on]",
-        "[plan mode off]",
-        "[swarm mode on]",
-        "[swarm mode off]",
-        "[swarm resume]",
-        "[goal]",
-    ];
-    let text = text.trim_start();
-    TAGS.iter().any(|tag| text.starts_with(tag))
+    first_text(message).is_some_and(|text| kage_core::user_text::is_typed(&text))
 }
 
 fn summary_from_header(
@@ -838,7 +813,9 @@ mod tests {
             &path,
             &line(&message(
                 Role::User,
-                text("<agent name=\"a\" session=\"s\" state=\"completed\">\nbody\n</agent>"),
+                text(
+                    "<agent name=\"a\" session=\"01ARZ3NDEKTSV4RRFFQ69G5FAV\" state=\"completed\">\nbody\n</agent>",
+                ),
             )),
         );
         append_raw(&path, &line(&message(Role::User, text("the real ask"))));

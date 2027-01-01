@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use kage_client::wire::{NoticeTone, ToolCallStatus};
 use kage_client::{Session, TranscriptItem};
+use kage_core::user_text::Injected;
 use smudge::core::input::{ButtonEvent, Handled};
 use smudge::core::style::Edges;
 use smudge::core::widget::Widget;
@@ -77,6 +78,9 @@ pub fn mark(session: &Session, index: usize) -> Option<(Mark, String)> {
         TranscriptItem::User { content, .. } => {
             let text = super::transcript::user_bubble_text(content);
             Some((Mark::Turn, format!("You: {}", short(&text))))
+        }
+        TranscriptItem::Injected(Injected::Report(report)) => {
+            Some((Mark::Agent, format!("Agent {}", report.name)))
         }
         TranscriptItem::ToolCall(call) if call.status == ToolCallStatus::Failed => {
             Some((Mark::Fail, format!("Failed: {}", short(&call.title))))

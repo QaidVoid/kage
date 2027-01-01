@@ -13,9 +13,14 @@ use std::time::Duration;
 
 use kage_client::explore::{self, is_exploring};
 use kage_client::tool_label::{self, ToolPhase};
-use kage_client::wire::{ContentBlock, NoticeTone, ToolCallContent, ToolCallStatus, TurnReason};
+use kage_client::wire::{
+    ContentBlock, MessageChunk, NoticeTone, ToolCallContent, ToolCallStatus, ToolKind, TurnReason,
+};
 use kage_client::{Session, ToolCallItem, TranscriptItem};
+use kage_core::agent_report::ReportState;
+use kage_core::message::ShellRun;
 use kage_core::protocol::TurnField;
+use kage_core::user_text::Injected;
 use serde_json::Value;
 use smudge::core::window::Cursor;
 use smudge::image::{ImageSource, LoadState};
@@ -939,6 +944,7 @@ fn row_body(
             }
             body.child(panel().height(px(14.0))).into_any()
         }
+        TranscriptItem::Injected(part) => injected_row(part, index, fold),
         TranscriptItem::Assistant { .. } => match row {
             TranscriptRow::Markdown(reply) => panel()
                 .width(pct(100.0))
@@ -1694,6 +1700,115 @@ fn thinking_row(
         )
         .child(show(open, move || thought_body(text.clone())))
         .into_any()
+}
+
+/// What kage told the model in the user's place, as a row of its own: a
+/// note is one line, and the rest opens to show what it says.
+fn injected_row(part: &Injected, index: usize, fold: &RwSignal<detail::FoldState>) -> AnyElement {
+    let (icon, verb, target, meta, body) = match part {
+        Injected::Note { label, .. } => ("info", label.clone(), None, Vec::new(), String::new()),
+        Injected::Shell(run) => return tool_card(&shell_call(run), None, index, fold, None),
+        Injected::Report(report) => {
+            let outcome = match report.state {
+                ReportState::Started => "started",
+                ReportState::Completed => "finished",
+                ReportState::Cancelled => "was stopped",
+                ReportState::Failed => "failed",
+            };
+            let took = report.stats.as_ref().and_then(|stats| stats.run_ms);
+            let took = took.map(|ms| Meta::Faint(crate::clock::span(Duration::from_millis(ms))));
+            let verb = format!("Agent {} {outcome}", report.name);
+            (
+                "bot",
+                verb,
+                None,
+                took.into_iter().collect(),
+                report.body.clone(),
+            )
+        }
+        Injected::Mail(mail) => {
+            let first = mail.body.lines().next().unwrap_or_default().to_owned();
+            let verb = format!("Message from {}", mail.from);
+            (
+                "message-square",
+                verb,
+                Some(first),
+                Vec::new(),
+                mail.body.clone(),
+            )
+        }
+    };
+    let lead = tool_icon(icon, ColorToken::TEXT_MUTED).into_any();
+    if body.trim().is_empty() {
+        let head = RowHead {
+            lead,
+            verb,
+            target,
+            meta,
+            open: None,
+        };
+        return row_head(head).into_any();
+    }
+    let open = {
+        let fold = fold.clone();
+        move || fold.get().is_open(index)
+    };
+    let toggle = {
+        let fold = fold.clone();
+        move || fold.update(|state| state.toggle(index))
+    };
+    let name = verb.clone();
+    let head = RowHead {
+        lead,
+        verb,
+        target,
+        meta,
+        open: Some(Rc::new(open.clone())),
+    };
+    column()
+        .width(pct(100.0))
+        .child(
+            row_head(head)
+                .activate_on_keys()
+                .accessible_label(name)
+                .on_press(toggle),
+        )
+        .child(show(open, move || {
+            panel()
+                .column()
+                .width(pct(100.0))
+                .padding_xy(Size {
+                    width: 22.0,
+                    height: 4.0,
+                })
+                .child(Reply::new(&body, false).view())
+        }))
+        .into_any()
+}
+
+/// The command `run` as the `shell` call it is drawn like.
+fn shell_call(run: &ShellRun) -> ToolCallItem {
+    let output = ContentBlock::text(run.output.clone());
+    ToolCallItem {
+        tool_call_id: String::new(),
+        title: "shell".to_owned(),
+        name: None,
+        locations: None,
+        kind: ToolKind::Execute,
+        status: if run.exit_code == Some(0) {
+            ToolCallStatus::Completed
+        } else {
+            ToolCallStatus::Failed
+        },
+        input: Some(serde_json::json!({ "command": run.command })),
+        content: vec![ToolCallContent::Content(MessageChunk {
+            content: output,
+            meta: None,
+        })],
+        swarm: None,
+        raw_output: None,
+        took_ms: None,
+    }
 }
 
 /// An open thought: its text beside a rule under the head's glyph, in a

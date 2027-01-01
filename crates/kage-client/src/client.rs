@@ -8,6 +8,9 @@
 //! thread, no clock and no IO here, which makes the client testable
 //! from recorded transcripts and usable on wasm.
 
+use kage_acp_wire::ShellUpdate;
+use kage_core::message::ShellRun;
+use kage_core::user_text::{self, Injected, UserText};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -2552,6 +2555,24 @@ impl Client {
         changes
     }
 
+    /// Adds a command the user ran in `session_id` from another client to
+    /// its transcript, once it ended.
+    fn shell_moved(&mut self, session_id: &str, shell: ShellUpdate) -> Vec<Change> {
+        if !shell.finished {
+            return Vec::new();
+        }
+        let run = Injected::Shell(ShellRun {
+            command: shell.command,
+            exit_code: shell.exit_code,
+            output: shell.output.unwrap_or_default(),
+        });
+        let session = self.session_mut(session_id);
+        session.items.push(TranscriptItem::Injected(run));
+        vec![Change::Transcript {
+            id: session_id.to_owned(),
+        }]
+    }
+
     /// Applies a prompt the host took out of a queue of `session_id`.
     /// Prompts for the end of a run wait here and not with the host, so
     /// only a steer can be one of this client's.
@@ -2739,9 +2760,9 @@ impl Client {
                 }]
             }
             SessionUpdate::PromptWithdrawn(taken) => self.prompt_withdrawn(session_id, &taken),
-            // Not shown yet: the desktop runs no user shell commands and
-            // reads MCP status per server.
-            SessionUpdate::Shell(_) | SessionUpdate::McpServers(_) => Vec::new(),
+            SessionUpdate::Shell(shell) => self.shell_moved(session_id, shell),
+            // Not shown: the desktop reads MCP status per server.
+            SessionUpdate::McpServers(_) => Vec::new(),
             SessionUpdate::Unknown => {
                 log::debug!("a session/update of an unknown kind arrived");
                 vec![Change::Unknown {
@@ -3099,14 +3120,20 @@ fn apply_item(session: &mut Session, update: SessionUpdate, merge: bool) -> bool
             // the wire names no message: a text chunk starts a prompt,
             // and an image or resource chunk belongs to the prompt
             // before it.
-            match session.items.last_mut() {
-                Some(TranscriptItem::User { content, .. }) if chunk.content.as_text().is_none() => {
-                    content.push(chunk.content);
+            let prompt = |content| TranscriptItem::User {
+                content: vec![content],
+                steered: false,
+            };
+            match (chunk.content.as_text(), session.items.last_mut()) {
+                (Some(text), _) => {
+                    let parts = user_text::split(text).into_iter();
+                    session.items.extend(parts.map(|part| match part {
+                        UserText::Typed(words) => prompt(ContentBlock::text(words)),
+                        UserText::Injected(part) => TranscriptItem::Injected(part),
+                    }));
                 }
-                _ => session.items.push(TranscriptItem::User {
-                    content: vec![chunk.content],
-                    steered: false,
-                }),
+                (None, Some(TranscriptItem::User { content, .. })) => content.push(chunk.content),
+                (None, _) => session.items.push(prompt(chunk.content)),
             }
             true
         }

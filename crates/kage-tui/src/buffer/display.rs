@@ -275,7 +275,7 @@ mod tests {
         let both = format!("{first}\n\n{second}");
 
         let mut buffer = Buffer::new();
-        push_user_text(&mut buffer, both.clone());
+        push_user_text(&mut buffer, &both);
         let shown: Vec<Value> = buffer
             .blocks()
             .iter()

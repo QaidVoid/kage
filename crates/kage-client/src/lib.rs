@@ -19,7 +19,6 @@
 
 #![forbid(unsafe_code)]
 
-pub mod agent_text;
 mod change;
 mod client;
 pub mod display;

@@ -468,6 +468,7 @@ fn every_transcript_item_shows_its_exact_text_with_details() {
 fn kind(item: &TranscriptItem) -> &'static str {
     match item {
         TranscriptItem::User { .. } => "user",
+        TranscriptItem::Injected(_) => "injected",
         TranscriptItem::Assistant { .. } => "assistant",
         TranscriptItem::Media { .. } => "media",
         TranscriptItem::Thinking { .. } => "thinking",

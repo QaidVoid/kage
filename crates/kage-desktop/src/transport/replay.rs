@@ -366,6 +366,7 @@ mod tests {
             .iter()
             .map(|item| match item {
                 TranscriptItem::User { .. } => "user",
+                TranscriptItem::Injected(_) => "injected",
                 TranscriptItem::Assistant { .. } => "assistant",
                 TranscriptItem::Media { .. } => "media",
                 TranscriptItem::Thinking { .. } => "thinking",

@@ -20,6 +20,7 @@ use kage_acp_wire::{
 };
 use kage_core::display::Display;
 use kage_core::protocol::TurnField;
+use kage_core::user_text::Injected;
 
 use crate::display::decode;
 use crate::frame::RequestId;
@@ -954,6 +955,9 @@ pub enum TranscriptItem {
         /// Whether it steered a run in flight instead of starting one.
         steered: bool,
     },
+    /// Text kage put in the conversation for the model, such as the report
+    /// of an agent, which nobody typed.
+    Injected(Injected),
     /// Assistant reply text.
     Assistant {
         /// The text so far.

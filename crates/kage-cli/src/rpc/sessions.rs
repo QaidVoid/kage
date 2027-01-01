@@ -24,6 +24,7 @@ use kage_core::protocol::{
     AgentNode, AgentState, AgentTree, OPENING_WINDOW_BLOCKS, SwarmMember, TimelineItem, TurnField,
 };
 use kage_core::sync::lock;
+use kage_core::user_text::{self, UserText};
 use kage_core::{
     Content, LoopEvent, MediaSource, Message, MessageId, Modality, Role, SessionId, ToolCallId,
     ToolOutput,
@@ -563,7 +564,7 @@ fn prompt_in(tree: &kage_session::SessionTree, before: &PromptRef) -> Result<Ent
     let same = |entry: &&&SessionEntry| {
         matches!(entry, SessionEntry::Message(m)
             if m.message.role == Role::User
-                && prompt_text(&m.message) == before.text.as_deref())
+                && is_prompt(&m.message, before.text.as_deref()))
     };
     let found = match before.later {
         Some(later) => ancestry
@@ -579,6 +580,17 @@ fn prompt_in(tree: &kage_session::SessionTree, before: &PromptRef) -> Result<Ent
     found
         .map(|entry| entry.id())
         .ok_or_else(|| RpcError::new(-32602, "the session has no such prompt"))
+}
+
+/// Whether a client shows the prompt `message` with the text `shown`. What
+/// agents sent along with the user's words is shown apart from them.
+fn is_prompt(message: &Message, shown: Option<&str>) -> bool {
+    let text = prompt_text(message);
+    text == shown
+        || text.is_some_and(|text| {
+            let parts = user_text::split(text);
+            matches!(parts.first(), Some(UserText::Typed(words)) if Some(words.as_str()) == shown)
+        })
 }
 
 /// The first text block of a user message: the prompt as typed, ahead

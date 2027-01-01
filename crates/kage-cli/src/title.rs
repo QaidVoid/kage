@@ -57,12 +57,8 @@ impl Default for Style {
 /// message the engine added: a mode or goal note, agent reports, a
 /// recorded shell run or a compaction summary.
 pub(crate) fn typed_prompt(message: &Message) -> bool {
-    if message.role != Role::User || !kage_tui::events::typed_by_the_user(message) {
-        return false;
-    }
-    let text = crate::cli_loop_run::first_user_text(message);
-    kage_core::message::ShellRun::parse(&text).is_none()
-        && !text.starts_with(kage_core::message::COMPACTION_SUMMARY_PREFIX)
+    message.role == Role::User
+        && kage_core::user_text::is_typed(&crate::cli_loop_run::first_user_text(message))
 }
 
 /// The user message a title is drawn from: the first prompt the user

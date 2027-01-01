@@ -14,6 +14,7 @@ use kage_acp_wire::{
 use kage_core::display::{Body, Details, Display, Exit, Facts, KeyValue, Target, Tone};
 use kage_core::message::ShellRun;
 use kage_core::resource_block;
+use kage_core::user_text::Injected;
 use serde_json::Value;
 
 use crate::state::{State, ToolCallItem, TranscriptItem};
@@ -100,6 +101,14 @@ impl State {
                     .filter_map(|block| prompt_block(block, facts.clone()))
                     .collect();
             }
+            TranscriptItem::Injected(Injected::Note { label, .. }) => {
+                Display::prose(label, None, Facts::default())
+            }
+            TranscriptItem::Injected(Injected::Mail(mail)) => {
+                let facts = Facts::titled(&format!("Message from {}", mail.from));
+                Display::prose(&mail.body, Some("markdown"), facts)
+            }
+            TranscriptItem::Injected(part) => prompt_text(&part.to_text(), Facts::default()),
             TranscriptItem::ToolCall(call) => return self.call_displays(call),
             TranscriptItem::Assistant { text } => {
                 Display::prose(text, Some("markdown"), Facts::default())

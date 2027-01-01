@@ -40,6 +40,16 @@ use crate::transport::{Link, State};
 /// Why a form could not save without a link.
 const LINK_LOST: &str = "The connection was lost";
 
+/// A [`Store::provider_submit`] on its way.
+#[derive(Debug)]
+struct KeyWrite {
+    /// The id the form follows it under.
+    form: u64,
+    /// The provider whose key is saved next, and its key, or none to remove
+    /// it. Nothing once that was asked for.
+    save: Option<(String, Option<String>)>,
+}
+
 /// The most transcript items opening a session replays. Older items
 /// arrive in pages of [`HISTORY_PAGE`] as the view nears the top, so a
 /// long session opens at once and holds only what was scrolled through.
@@ -471,9 +481,9 @@ pub struct Store {
     /// The writes of [`Store::config_set`] and [`Store::config_list`] the
     /// engine has not answered.
     config_writes: HashSet<u64>,
-    /// The keys to save once a write of [`Store::provider_submit`] landed,
-    /// by its request: the provider and its key, or none to remove it.
-    keys_after: HashMap<u64, (String, Option<String>)>,
+    /// What is left of each [`Store::provider_submit`], by the request
+    /// whose answer it waits for.
+    key_writes: HashMap<u64, KeyWrite>,
     /// The write of the mode new sessions start in, until the engine sent
     /// what a new session starts with after it.
     mode_write: Option<u64>,
@@ -609,7 +619,7 @@ impl Store {
             writes: HashMap::new(),
             option_writes: HashSet::new(),
             config_writes: HashSet::new(),
-            keys_after: HashMap::new(),
+            key_writes: HashMap::new(),
             mode_write: None,
             shortcut_writes: HashSet::new(),
             shortcuts: Shortcuts::default(),
@@ -1506,12 +1516,7 @@ impl Store {
                     self.shortcut_writes.remove(request);
                     self.config_writes.remove(request);
                     self.config = Some(config.clone());
-                    if let Some(outcome) = self.writes.get_mut(request) {
-                        *outcome = Some(Ok(()));
-                    }
-                    if let Some((provider, key)) = self.keys_after.remove(request) {
-                        self.save_key(&provider, key);
-                    }
+                    self.write_landed(*request);
                     if let Some(host) = HostPrefs::read(config) {
                         self.follow_host_prefs(host);
                     }
@@ -1568,7 +1573,7 @@ impl Store {
                     }
                     self.option_writes.remove(request);
                     self.config_writes.remove(request);
-                    self.keys_after.remove(request);
+                    let form = self.key_writes.remove(request).map(|write| write.form);
                     self.mode_write.take_if(|write| write == request);
                     let refused = self.resending.take_if(|it| it.request == *request);
                     if let Some(refused) = refused {
@@ -1578,7 +1583,7 @@ impl Store {
                         self.options_request = None;
                         self.options_error = Some(error.message.clone());
                     }
-                    if let Some(outcome) = self.writes.get_mut(request) {
+                    if let Some(outcome) = self.writes.get_mut(&form.unwrap_or(*request)) {
                         *outcome = Some(Err(error.message.clone()));
                     }
                     if let Some(read) = self.directories.get_mut(request) {
@@ -1667,7 +1672,12 @@ impl Store {
                 Change::Tested { request, result } => {
                     self.tests.insert(*request, Some(result.clone()));
                 }
-                Change::KeySaved { .. } => self.ask_config(),
+                Change::KeySaved { request, .. } => {
+                    let asked = self.request_config();
+                    if let Some(write) = self.key_writes.remove(request) {
+                        self.key_writes.insert(asked, write);
+                    }
+                }
                 Change::Reloaded => {
                     self.ask_config();
                     if self.engine_options.is_some() {
@@ -1918,7 +1928,7 @@ impl Store {
             self.completion = Completion::default();
             self.asked.clear();
             self.forget_writes();
-            self.keys_after.clear();
+            self.key_writes.clear();
             for outcome in self.writes.values_mut().filter(|it| it.is_none()) {
                 *outcome = Some(Err(LINK_LOST.to_owned()));
             }
@@ -2615,11 +2625,17 @@ impl Store {
     /// active session's directory; the answer replaces
     /// [`Store::config`].
     pub fn ask_config(&mut self) {
+        self.request_config();
+    }
+
+    /// [`Store::ask_config`], returning the id of the request.
+    fn request_config(&mut self) -> u64 {
         let request = match self.active.clone() {
             Some(id) => self.client.config_get_for(&id),
             None => self.client.config_get(),
         };
         self.expect(request, "The settings could not be read");
+        request
     }
 
     /// Asks the engine for the models it can run; the answer lands in
@@ -2763,9 +2779,29 @@ impl Store {
         Ok(request)
     }
 
+    /// Goes on with what the answer to `request` brought: the next step of
+    /// a [`Store::provider_submit`], or the end of a write.
+    fn write_landed(&mut self, request: u64) {
+        let Some(write) = self.key_writes.remove(&request) else {
+            if let Some(outcome) = self.writes.get_mut(&request) {
+                *outcome = Some(Ok(()));
+            }
+            return;
+        };
+        let KeyWrite { form, save } = write;
+        if let Some((provider, key)) = save {
+            let request = self.client.auth_set(&provider, key);
+            self.key_writes
+                .insert(request, KeyWrite { form, save: None });
+        } else {
+            self.writes.insert(form, Some(Ok(())));
+        }
+    }
+
     /// Writes the user config like [`Store::config_submit`]. Once that
     /// landed, and not before, it saves `key` as `provider`'s API key, or
-    /// removes the saved one when `key` is `None`.
+    /// removes the saved one when `key` is `None`. The write has landed
+    /// when [`Store::config`] shows both.
     ///
     /// # Errors
     ///
@@ -2778,7 +2814,11 @@ impl Store {
         key: Option<String>,
     ) -> Result<u64, String> {
         let request = self.config_submit(path, value)?;
-        self.keys_after.insert(request, (provider.to_owned(), key));
+        let write = KeyWrite {
+            form: request,
+            save: Some((provider.to_owned(), key)),
+        };
+        self.key_writes.insert(request, write);
         Ok(request)
     }
 

@@ -347,19 +347,29 @@ impl AuthStore {
         Self::update_at(&Self::default_path()?, change)
     }
 
-    /// Look up a provider's full [`Credential`]. `zhipuai-coding-plan`
-    /// falls back to the credential saved for `zai-coding-plan`, since
-    /// one coding plan key works on both endpoints; the same applies
+    /// The provider whose saved [`Credential`] `provider` uses: itself when
+    /// it has one. `zhipuai-coding-plan` falls back to `zai-coding-plan`,
+    /// since one coding plan key works on both endpoints; the same applies
     /// to `commandcode-claude` and `commandcode`, and to `kenari-claude`
     /// and `kenari`.
     #[must_use]
-    pub fn credential(&self, provider: &str) -> Option<&Credential> {
-        self.providers.get(provider).or_else(|| match provider {
-            "zhipuai-coding-plan" => self.providers.get("zai-coding-plan"),
-            "commandcode-claude" => self.providers.get("commandcode"),
-            "kenari-claude" => self.providers.get("kenari"),
+    pub fn holder<'a>(&self, provider: &'a str) -> Option<&'a str> {
+        let shares = match provider {
+            "zhipuai-coding-plan" => Some("zai-coding-plan"),
+            "commandcode-claude" => Some("commandcode"),
+            "kenari-claude" => Some("kenari"),
             _ => None,
-        })
+        };
+        std::iter::once(provider)
+            .chain(shares)
+            .find(|id| self.providers.contains_key(*id))
+    }
+
+    /// Look up a provider's full [`Credential`], the one of its
+    /// [`Self::holder`].
+    #[must_use]
+    pub fn credential(&self, provider: &str) -> Option<&Credential> {
+        self.providers.get(self.holder(provider)?)
     }
 
     /// The stored credential `provider`'s public API accepts:

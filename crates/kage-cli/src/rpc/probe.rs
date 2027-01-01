@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use kage_acp::acp::{
-    ConfigTestResult, KeySource, ProbeModel, ProbeTool, ProviderKey, ProviderProbe,
+    ConfigTestResult, KeySource, ProbeModel, ProbeTool, ProviderKey, ProviderProbe, SavedKey,
 };
 use kage_core::config::{Config, CustomProviderKind};
 use kage_core::thinking::Reasoning;
@@ -222,17 +222,27 @@ pub(super) fn provider_keys(config: &Config, store: &AuthStore) -> BTreeMap<Stri
         .chain(config.providers.custom.keys().map(String::as_str))
         .map(|id| {
             let env = key_env(id, config);
+            let saved = store.holder(id).map(|holder| SavedKey {
+                provider: holder.to_owned(),
+                login: store.credential(id).is_some_and(auth::Credential::is_oauth),
+            });
             let source = if env.is_empty() {
                 KeySource::Unneeded
             } else if std::env::var(&env).is_ok_and(|value| !value.is_empty()) {
                 KeySource::Env
-            } else if store.credential(id).is_some() {
+            } else if saved.is_some() {
                 KeySource::Auth
             } else {
                 KeySource::Missing
             };
             let name = display_name(id, config);
-            (id.to_owned(), ProviderKey { env, source, name })
+            let key = ProviderKey {
+                env,
+                source,
+                name,
+                saved,
+            };
+            (id.to_owned(), key)
         })
         .collect()
 }
@@ -1157,9 +1167,22 @@ mod tests {
                  providers.custom.lab.models = [{ id = \"m\", name = \"M\" }]\n",
         )
         .unwrap();
-        let mut store = AuthStore::empty();
+        let mut store = chatgpt_store();
         store.set_api_key("deepseek", "sk-saved");
+        store.set_api_key("zai-coding-plan", "sk-plan");
         let keys = provider_keys(&config, &store);
+        let saved = |id: &str| {
+            let saved = keys[id].saved.as_ref();
+            saved.map(|saved| (saved.provider.as_str(), saved.login))
+        };
+        assert_eq!(saved("deepseek"), Some(("deepseek", false)));
+        assert_eq!(saved("openai"), Some(("openai", true)));
+        assert_eq!(
+            saved("zhipuai-coding-plan"),
+            Some(("zai-coding-plan", false)),
+            "it has no key of its own to remove"
+        );
+        assert_eq!(saved("lab"), None);
         assert_eq!(keys["local"].source, KeySource::Unneeded);
         assert_eq!(keys["lab"].env, "KAGE_TEST_UNSET_LAB_KEY");
         assert_eq!(keys["lab"].source, KeySource::Missing);

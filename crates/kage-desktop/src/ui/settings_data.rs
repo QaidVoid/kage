@@ -140,6 +140,19 @@ pub struct KeyState {
     pub source: String,
     /// A display name the engine knows for the id.
     pub name: Option<String>,
+    /// What the credential store holds for it, also while the variable is
+    /// set and wins.
+    pub saved: Option<SavedKey>,
+}
+
+/// What the credential store holds for a provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SavedKey {
+    /// The provider it is saved for: another one when the two share a key.
+    pub provider: String,
+    /// Whether it is a login to an account, not an API key.
+    pub login: bool,
 }
 
 /// The MCP section.
@@ -257,6 +270,8 @@ pub struct ProviderRow {
     pub key_env: Option<String>,
     /// The key source: `env`, `auth`, `missing` or `unneeded`.
     pub key_source: Option<String>,
+    /// What the credential store holds for it.
+    pub saved: Option<SavedKey>,
     /// The header names it sends.
     pub headers: Vec<String>,
     /// The models it serves.
@@ -275,6 +290,14 @@ impl ProviderRow {
     /// The key line the row shows.
     #[must_use]
     pub fn key_line(&self) -> String {
+        if let (Some("auth"), Some(saved)) = (self.key_source.as_deref(), &self.saved) {
+            if saved.login {
+                return "Signed in".to_owned();
+            }
+            if saved.provider != self.id {
+                return format!("Key saved for {}", saved.provider);
+            }
+        }
         match (self.key_source.as_deref(), self.key_env.as_deref()) {
             (Some("env"), Some(env)) => format!("Key from {env}"),
             (Some("auth"), _) => "Key in kage.auth.stav".to_owned(),
@@ -314,6 +337,7 @@ pub fn provider_rows(
                 .clone()
                 .or_else(|| key.map(|k| k.env.clone())),
             key_source: key.map(|k| k.source.clone()),
+            saved: key.and_then(|k| k.saved.clone()),
             headers: custom.headers.keys().cloned().collect(),
             models: custom.models.iter().map(|model| model.id.clone()).collect(),
             custom: true,
@@ -331,6 +355,7 @@ pub fn provider_rows(
                 .clone()
                 .or_else(|| key.map(|k| k.env.clone())),
             key_source: key.map(|k| k.source.clone()),
+            saved: key.and_then(|k| k.saved.clone()),
             headers: tuning.headers.keys().cloned().collect(),
             models: Vec::new(),
             custom: false,
@@ -347,6 +372,7 @@ pub fn provider_rows(
             base_url: None,
             key_env: Some(key.env.clone()).filter(|env| !env.is_empty()),
             key_source: Some(key.source.clone()),
+            saved: key.saved.clone(),
             headers: Vec::new(),
             models: Vec::new(),
             custom: false,
@@ -366,6 +392,7 @@ pub fn provider_rows(
                 base_url: None,
                 key_env: None,
                 key_source: None,
+                saved: None,
                 headers: Vec::new(),
                 models: vec![choice.value.clone()],
                 custom: false,

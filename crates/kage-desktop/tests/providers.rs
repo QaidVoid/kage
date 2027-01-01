@@ -28,7 +28,12 @@ thread_local! {
             "moon": {"env": "MOON_KEY", "source": "env", "name": "Moon"},
             "lab": {"env": "", "source": "unneeded", "name": "Lab"},
             "sun": {"env": "SUN_KEY", "source": "missing", "name": "Sun"},
-            "kept": {"env": "KEPT_KEY", "source": "auth", "name": "Kept"},
+            "kept": {
+                "env": "KEPT_KEY",
+                "source": "auth",
+                "name": "Kept",
+                "saved": {"provider": "kept", "login": false}
+            },
             "deepseek": {"env": "DEEPSEEK_API_KEY", "source": "env", "name": "DeepSeek"}
         },
         "providers": {"custom": {"kept": {
@@ -206,12 +211,15 @@ fn answer(store: &mut Store) -> Vec<Value> {
                 "_kage/auth/set" => {
                     CONFIG.with(|config| {
                         let provider = params["provider"].as_str().expect("a provider");
-                        let source = if params["key"].is_null() {
-                            "missing"
-                        } else {
-                            "auth"
-                        };
-                        config.borrow_mut()["providerKeys"][provider]["source"] = json!(source);
+                        let key = &mut config.borrow_mut()["providerKeys"][provider];
+                        let removed = params["key"].is_null();
+                        if key["source"] != "env" {
+                            key["source"] = json!(if removed { "missing" } else { "auth" });
+                        }
+                        key["saved"] = json!({"provider": provider, "login": false});
+                        if removed {
+                            key["saved"].take();
+                        }
                     });
                     writes.push(params);
                     json!({})
@@ -683,6 +691,64 @@ fn an_agent_changed_elsewhere_opens_with_its_new_command() {
     let writes = click(&mut app, &state, "Save");
     let saved = written(&writes, &json!(["acp", "agents", "codex"]));
     assert_eq!(saved["command"], "bash");
+}
+
+#[test]
+fn a_login_is_signed_out_and_a_shared_key_is_not_removed() {
+    write_config(
+        &["providerKeys", "openai"].map(Value::from),
+        Some(json!({
+            "env": "OPENAI_API_KEY",
+            "source": "auth",
+            "name": "OpenAI",
+            "saved": {"provider": "openai", "login": true}
+        })),
+    );
+    write_config(
+        &["providerKeys", "plan"].map(Value::from),
+        Some(json!({
+            "env": "PLAN_KEY",
+            "source": "auth",
+            "name": "Plan",
+            "saved": {"provider": "kept", "login": false}
+        })),
+    );
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Plan");
+    assert!(
+        find(
+            &app,
+            "kage uses the key saved for Kept until one is saved here."
+        )
+        .is_some()
+    );
+    for button in ["Remove saved key", "Sign out", "Delete"] {
+        assert!(find(&app, button).is_none(), "{button} would do nothing");
+    }
+    click(&mut app, &state, "Back");
+
+    click(&mut app, &state, "OpenAI");
+    assert!(find(&app, "Remove saved key").is_none());
+    assert!(find(&app, "Delete").is_none(), "it would end the login");
+    assert!(click(&mut app, &state, "Sign out").is_empty());
+    let writes = click(&mut app, &state, "Forget login");
+    assert_eq!(writes, [json!({"provider": "openai", "key": null})]);
+}
+
+#[test]
+fn a_typed_key_that_a_variable_beats_says_so_before_and_after_saving() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Z.ai");
+    click(&mut app, &state, "Typed Key");
+    let before = "ZAI_API_KEY is set where kage runs. kage uses that, and not a key saved here.";
+    assert!(find(&app, before).is_some());
+    click(&mut app, &state, "Paste the key");
+    type_text(&mut app, "sk-typed");
+    sync(&mut app, &state);
+    let writes = click(&mut app, &state, "Save");
+    assert!(writes.contains(&json!({"provider": "zai", "key": "sk-typed"})));
+    let after = "The key is saved, but kage uses ZAI_API_KEY, which is set where kage runs.";
+    assert!(find(&app, after).is_some(), "the form stays open");
 }
 
 #[test]

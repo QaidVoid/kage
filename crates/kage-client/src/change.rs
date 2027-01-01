@@ -326,6 +326,8 @@ pub enum Change {
     /// A `_kage/auth/set` answer arrived: the provider's key was saved
     /// or removed.
     KeySaved {
+        /// The id of the request that saved it.
+        request: u64,
         /// The provider the key is for.
         provider: String,
     },

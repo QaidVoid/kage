@@ -3629,7 +3629,10 @@ fn settings_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 }],
             }
         }
-        Pending::AuthSet { provider } => vec![Change::KeySaved { provider }],
+        Pending::AuthSet { provider } => vec![Change::KeySaved {
+            request: id,
+            provider,
+        }],
         Pending::Directory => match answer::<kage_acp_wire::DirectoryResult>(
             id,
             result,

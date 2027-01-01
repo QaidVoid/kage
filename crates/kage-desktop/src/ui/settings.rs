@@ -1311,6 +1311,14 @@ fn is_plain_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// The space above what shows under a field only at times.
+const BELOW_FIELD: Edges<f32> = Edges {
+    top: 8.0,
+    right: 0.0,
+    bottom: 0.0,
+    left: 0.0,
+};
+
 /// What a form says about an address it cannot use.
 const URL_WRONG: &str = "The address must start with http:// or https://.";
 
@@ -2841,24 +2849,21 @@ impl ProviderPanel {
             .collect()
     }
 
-    /// The field of the API key. It says so when a key is saved, and then
-    /// offers to remove it.
+    /// The field of the API key, with what kage uses now and the button that
+    /// takes back what is saved for this provider.
     fn key_row(&self) -> Element<Panel> {
-        let (hint, shown, this) = (self.clone(), self.clone(), self.clone());
+        let hint = self.clone();
+        let (said, line) = (self.clone(), self.clone());
         settings_row(
             "API key",
             "kage keeps it apart from your settings, in kage.auth.stav.",
             column()
                 .width(pct(100.0))
-                .gap(Size {
-                    width: 0.0,
-                    height: 8.0,
-                })
                 .child(framed(
                     text_input(self.key.clone())
                         .password(true)
                         .placeholder(move || {
-                            if hint.key_is_saved() {
+                            if hint.own_key().is_some_and(|saved| !saved.login) {
                                 "A key is saved. Paste another to replace it.".to_owned()
                             } else {
                                 "Paste the key".to_owned()
@@ -2866,26 +2871,103 @@ impl ProviderPanel {
                         }),
                 ))
                 .child(show(
-                    move || shown.key_is_saved(),
+                    move || said.key_note().is_some(),
                     move || {
-                        let this = this.clone();
-                        ask_first(
-                            "Remove saved key",
-                            "kage forgets this key. To use the provider again, paste the key again.",
-                            "Remove key",
-                            move || this.store.borrow_mut().save_key(&this.id.get(), None),
-                        )
+                        let line = line.clone();
+                        label(move || line.key_note().unwrap_or_default())
+                            .width(pct(100.0))
+                            .margin_edges(BELOW_FIELD)
+                            .font_size(12.0)
+                            .text_color(KAGE_MUTED)
                     },
+                ))
+                .child(self.forget_button(
+                    false,
+                    "Remove saved key",
+                    "kage forgets this key. You can paste it again later.",
+                    "Remove key",
+                ))
+                .child(self.forget_button(
+                    true,
+                    "Sign out",
+                    "kage forgets this login. To sign in again, run kage auth login where kage runs.",
+                    "Forget login",
                 )),
         )
     }
 
-    /// Whether the engine holds a key for the provider.
-    fn key_is_saved(&self) -> bool {
+    /// The button that makes kage forget what is saved for this provider,
+    /// shown while that is a `login`, or else while it is a key.
+    fn forget_button(
+        &self,
+        login: bool,
+        button: &'static str,
+        question: &'static str,
+        yes: &'static str,
+    ) -> Element<Slot> {
+        let (shown, this) = (self.clone(), self.clone());
+        show(
+            move || shown.own_key().is_some_and(|saved| saved.login == login),
+            move || {
+                let this = this.clone();
+                ask_first(button, question, yes, move || {
+                    this.store.borrow_mut().save_key(&this.id.get(), None);
+                })
+                .margin_edges(BELOW_FIELD)
+            },
+        )
+    }
+
+    /// Where the provider finds its key, as the engine last said.
+    fn key_state(&self) -> Option<super::settings_data::KeyState> {
         self.providers.with(|_| ());
-        let snapshot = self.snapshot();
-        let key = snapshot.key_state(&self.id.get());
-        key.is_some_and(|key| key.source == "auth")
+        self.snapshot().key_state(&self.id.get()).cloned()
+    }
+
+    /// What is saved for this provider itself, and not for another one it
+    /// shares a key with.
+    fn own_key(&self) -> Option<super::settings_data::SavedKey> {
+        let saved = self.key_state()?.saved?;
+        (saved.provider == self.id.get()).then_some(saved)
+    }
+
+    /// What kage uses now in place of a key saved for this provider.
+    fn key_note(&self) -> Option<String> {
+        let key = self.key_state()?;
+        if key.source == "env" && self.key_env.get().is_empty() {
+            return Some(format!(
+                "{} is set where kage runs. kage uses that, and not a key saved here.",
+                key.env
+            ));
+        }
+        let saved = key.saved?;
+        if saved.login {
+            return Some("Signed in. A key saved here replaces the login.".to_owned());
+        }
+        (saved.provider != self.id.get()).then(|| {
+            let name = self.snapshot().provider_name(&saved.provider);
+            format!("kage uses the key saved for {name} until one is saved here.")
+        })
+    }
+
+    /// Why the key that was just saved is not the one kage uses, if so.
+    fn unused_key(&self) -> Option<String> {
+        self.typed_key()?;
+        let key = self.key_state().filter(|key| key.source == "env")?;
+        Some(format!(
+            "The key is saved, but kage uses {}, which is set where kage runs.",
+            key.env
+        ))
+    }
+
+    /// Whether Delete has something to remove: what the settings say about
+    /// the provider, or its saved key. A login ends with Sign out.
+    fn can_delete(&self) -> bool {
+        self.providers.with(|_| ());
+        let path = super::settings_data::provider_path(&self.id.get(), self.registered.get());
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        saved_entry(self.store.borrow().config(), &path).is_some()
+            || self.own_key().is_some_and(|saved| !saved.login)
     }
 
     /// The key typed in the form, when it is where the key comes from.
@@ -2985,7 +3067,8 @@ impl ProviderPanel {
             return;
         }
         let key = self.typed_key();
-        if self.key_from.get() == "paste" && key.is_none() && !self.key_is_saved() {
+        let has_saved = self.key_state().is_some_and(|key| key.saved.is_some());
+        if self.key_from.get() == "paste" && key.is_none() && !has_saved {
             self.save
                 .refuse("Paste the API key, or pick another key source.");
             return;
@@ -3014,16 +3097,24 @@ impl ProviderPanel {
         let id = self.id.get();
         let path = super::settings_data::provider_path(&id, self.registered.get());
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
-        let request = self
-            .store
-            .borrow_mut()
-            .provider_submit(&path, None, &id, None);
+        let has_key = self.own_key().is_some_and(|saved| !saved.login);
+        let mut store = self.store.borrow_mut();
+        let request = if has_key {
+            store.provider_submit(&path, None, &id, None)
+        } else {
+            store.config_submit(&path, None)
+        };
+        drop(store);
         self.save.sent(request);
     }
 
     fn view(&self) -> AnyElement {
-        let editing = self.editing.clone();
-        self.save.close_when_saved(move || editing.set(false));
+        let saved = self.clone();
+        self.save
+            .close_when_saved(move || match saved.unused_key() {
+                Some(why) => saved.save.refuse(why),
+                None => saved.editing.set(false),
+            });
         let this = self.clone();
         column()
             .width(pct(100.0))
@@ -3353,6 +3444,7 @@ impl ProviderPanel {
                 base_url: None,
                 key_env: Some(key.env.clone()).filter(|env| !env.is_empty()),
                 key_source: Some(key.source.clone()),
+                saved: key.saved.clone(),
                 headers: Vec::new(),
                 models: Vec::new(),
                 custom: false,
@@ -3503,7 +3595,7 @@ impl ProviderPanel {
             move || this.delete()
         };
         let key_from = self.key_from.clone();
-        let title_this = self.clone();
+        let (title_this, deletable) = (self.clone(), self.clone());
 
         column()
             .width(pct(100.0))
@@ -3697,7 +3789,7 @@ impl ProviderPanel {
                         do_test.clone(),
                     ))
                     .child(form_button("Save", Press::Primary, do_save.clone()))
-                    .child(show(move || !new, {
+                    .child(show(move || !new && deletable.can_delete(), {
                         let do_delete = do_delete.clone();
                         move || {
                             let pressed = do_delete.clone();

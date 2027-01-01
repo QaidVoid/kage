@@ -121,6 +121,21 @@ pub struct ProviderKey {
     /// the id; a client shows it instead of the raw id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What the credential store holds for it, which waits while `source`
+    /// is the environment variable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<SavedKey>,
+}
+
+/// What the credential store holds for a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedKey {
+    /// The provider it is saved for. That is another one when the two
+    /// share a key and this one has none of its own.
+    pub provider: String,
+    /// Whether it is a login to an account, not an API key.
+    pub login: bool,
 }
 
 /// Where a provider's key is.

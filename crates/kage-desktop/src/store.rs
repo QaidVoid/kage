@@ -824,7 +824,7 @@ impl Store {
 
     /// The open asks of the active session and the subagents under it,
     /// oldest session first. Asks of other sessions wait for the user
-    /// to open those, and a plan review is answered on its plan card.
+    /// to open those.
     #[must_use]
     pub fn active_asks(&self) -> Vec<(&str, &PermissionAsk)> {
         let Some(active) = self.active.as_deref() else {
@@ -834,7 +834,6 @@ impl Store {
         state
             .open_asks()
             .into_iter()
-            .filter(|(_, ask)| ask.tool_call.title.as_deref() != Some(EXIT_PLAN_TOOL))
             .filter(|(id, _)| {
                 let mut at = Some(*id);
                 // A parent chain is short; the bound only guards a cycle.

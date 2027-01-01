@@ -117,8 +117,6 @@ pub(super) fn fold_icon(open: impl Fn() -> bool + 'static, tint: ColorToken) -> 
         .child(image(source).tint(tint).width(px(14.0)).height(px(14.0)))
 }
 
-/// The height a plan document gets before it scrolls inside itself.
-const PLAN_HEIGHT: f32 = 420.0;
 /// The gap between the parts of one detail card.
 const CARD_GAP: Size = Size {
     width: 0.0,
@@ -223,10 +221,6 @@ impl FoldState {
 pub struct DetailState {
     /// Which rows show their body.
     pub fold: RwSignal<FoldState>,
-    /// The plan card whose revise field shows.
-    pub revise_open: RwSignal<Option<usize>>,
-    /// The text typed into the revise field.
-    pub revise_text: RwSignal<String>,
     /// The approval the card shows while it is open. The card falls back to
     /// the first open one.
     pub shown_ask: RwSignal<Option<RequestId>>,
@@ -270,6 +264,8 @@ impl AskDraft {
 /// What the text of an approval's field is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalField {
+    /// What should change in the plan.
+    Revision,
     /// The command to run instead.
     Command,
     /// The rules to save, of this kind.
@@ -297,7 +293,6 @@ impl DetailState {
                 *row += count;
             }
         };
-        self.revise_open.update(down);
         self.cursor.update(down);
     }
 
@@ -305,7 +300,6 @@ impl DetailState {
     /// that is not the one they were set on.
     pub fn start_over(&self) {
         self.fold.update(FoldState::forget_rows);
-        self.revise_open.set(None);
         self.cursor.set(None);
     }
 
@@ -340,8 +334,6 @@ impl DetailState {
     pub fn new() -> Self {
         Self {
             fold: RwSignal::new(FoldState::default()),
-            revise_open: RwSignal::new(None),
-            revise_text: RwSignal::new(String::new()),
             shown_ask: RwSignal::new(None),
             ask_drafts: Rc::default(),
             typing: RwSignal::new(false),
@@ -553,6 +545,21 @@ pub fn digit_action(digit: usize, ask: &PermissionAsk) -> Option<DigitAction> {
     }
 }
 
+/// Whether `ask` is the review of a plan.
+fn is_plan(ask: &PermissionAsk) -> bool {
+    ask.tool_call.title.as_deref() == Some(EXIT_PLAN_TOOL)
+}
+
+/// What the option `id` of a plan review answers, and its words.
+fn plan_option(id: &str) -> Option<(PlanChoice, &'static str)> {
+    match id {
+        "approve" => Some((PlanChoice::Approve, "Approve plan")),
+        "revise" => Some((PlanChoice::Revise, "Revise")),
+        "reject" => Some((PlanChoice::Reject, "Reject and exit")),
+        _ => None,
+    }
+}
+
 /// Whether an answer to `ask` may carry a changed command.
 fn can_edit(ask: &PermissionAsk) -> bool {
     ask.approval().is_some_and(|approval| approval.editable)
@@ -562,8 +569,13 @@ fn can_edit(ask: &PermissionAsk) -> bool {
 /// panel of the terminal has. Only the asks of kage have them.
 #[must_use]
 pub fn letter_action(letter: char, ask: &PermissionAsk) -> Option<DigitAction> {
-    ask.approval()?;
+    let plan = is_plan(ask);
+    if !plan {
+        ask.approval()?;
+    }
     let id = match letter {
+        'y' if plan => "approve",
+        'r' if plan => "revise",
         'y' => "allow",
         's' => "allow_session",
         'a' => "allow_always",
@@ -654,7 +666,7 @@ pub fn ask_title(ask: &PermissionAsk) -> String {
     if ask.question.is_some() {
         return "A question for you".to_owned();
     }
-    if ask.approval().is_none() {
+    if ask.approval().is_none() && !is_plan(ask) {
         return title.clone();
     }
     let input = call.raw_input.as_ref().unwrap_or(&Value::Null);
@@ -702,7 +714,6 @@ pub fn reason_of(ask: &PermissionAsk) -> Option<String> {
 pub fn row_for_item(
     store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
-    lines: &RwSignal<Vec<String>>,
     view: &DetailState,
     index: usize,
 ) -> Option<AnyElement> {
@@ -728,13 +739,12 @@ pub fn row_for_item(
 
     let build_store = Rc::clone(store);
     let build_rows = rows.clone();
-    let build_lines = lines.clone();
     let build_view = view.clone();
     Some(
         for_each(
             move || vec![signature()],
             |signature| *signature,
-            move |_| build_detail(&build_store, &build_rows, &build_lines, &build_view, index),
+            move |_| build_detail(&build_store, &build_rows, &build_view, index),
         )
         .column()
         .width(pct(100.0))
@@ -797,7 +807,6 @@ fn detail_signature(session: &Session, index: usize, item: &TranscriptItem) -> u
 fn build_detail(
     store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
-    lines: &RwSignal<Vec<String>>,
     view: &DetailState,
     index: usize,
 ) -> AnyElement {
@@ -810,7 +819,7 @@ fn build_detail(
     };
     let body = match item {
         TranscriptItem::ToolCall(call) => {
-            tool_detail(&data, session, store, rows, lines, view, index, call)
+            tool_detail(&data, session, store, rows, view, index, call)
                 .unwrap_or_else(|| column().into_any())
         }
         TranscriptItem::Plan { entries } => {
@@ -854,21 +863,17 @@ pub(super) fn plan_comes_from_todo_tool(session: &Session, ix: usize) -> bool {
     before.any(|item| matches!(item, TranscriptItem::ToolCall(call) if call.title == "todo_list"))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn tool_detail(
     data: &Store,
     session: &Session,
     store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
-    lines: &RwSignal<Vec<String>>,
     view: &DetailState,
     index: usize,
     call: &ToolCallItem,
 ) -> Option<AnyElement> {
     match call.title.as_str() {
-        EXIT_PLAN_TOOL => Some(plan_card(
-            data, session, store, rows, lines, view, index, call,
-        )),
+        EXIT_PLAN_TOOL => Some(plan_card(session, view, index, call)),
         "todo_list" => todos_of_call(call).map(|todos| todo_row(view, index, &todos)),
         "agent" | "swarm" => {
             super::agent_card::agent_card(data, session, store, rows, view, index, call)
@@ -877,14 +882,10 @@ fn tool_detail(
     }
 }
 
-/// The card of a plan call: its title, document, todos and answers.
-#[allow(clippy::too_many_arguments)]
+/// The card of a plan call: its title, document and todos. The document
+/// stays open while the plan waits for its review in the approval card.
 fn plan_card(
-    _data: &Store,
     session: &Session,
-    store: &Rc<StoreCell>,
-    rows: &RwSignal<Vec<TranscriptRow>>,
-    lines: &RwSignal<Vec<String>>,
     view: &DetailState,
     index: usize,
     call: &ToolCallItem,
@@ -907,7 +908,7 @@ fn plan_card(
 
     let fold = view.fold.clone();
     let fold_open = view.fold.clone();
-    let open = move || fold_open.get().is_open(index);
+    let open = move || pending || fold_open.get().is_open(index);
 
     let mut card = panel()
         .column()
@@ -924,10 +925,12 @@ fn plan_card(
                 .child(
                     button("")
                         .child(fold_icon(open.clone(), ColorToken::TEXT_MUTED))
+                        .hidden(pending)
+                        .accessible_label("Show plan")
                         .cursor(Cursor::Pointer)
                         .on_press(move || fold.update(|state| state.toggle(index))),
                 )
-                .child(label(title).font_weight(600))
+                .child(label(title.clone()).font_weight(600))
                 .child(spacer().grow(1.0))
                 .child(
                     label(plan_state_label(pending, decision)).text_color(if pending {
@@ -938,132 +941,17 @@ fn plan_card(
                 ),
         );
 
-    let fold_doc = view.fold.clone();
     let doc_source = MarkdownSource::new();
-    doc_source.push(&doc);
+    let text = doc.trim_start();
+    doc_source.push(text.strip_prefix(&format!("# {title}")).unwrap_or(text));
     doc_source.finish();
-    card = card.child(show(
-        move || fold_doc.get().is_open(index),
-        move || {
-            markdown_blocks(&doc_source, super::transcript::markdown_options())
-                .height(px(PLAN_HEIGHT))
-        },
-    ));
+    card = card.child(show(open, move || {
+        markdown_blocks(&doc_source, super::transcript::markdown_options())
+    }));
 
     if !todos.is_empty() {
         card = card.child(todo_list(&todos));
     }
-
-    if pending {
-        let approve = {
-            let store = Rc::clone(store);
-            let rows = rows.clone();
-            let lines = lines.clone();
-            let view = view.clone();
-            button("Approve plan")
-                .primary()
-                .cursor(Cursor::Pointer)
-                .on_press(move || {
-                    store.borrow_mut().review_plan(PlanChoice::Approve, None);
-                    refresh(&store, &rows, &lines);
-                    view.revise_open.set(None);
-                    view.typing.set(false);
-                })
-        };
-        let reject = {
-            let store = Rc::clone(store);
-            let rows = rows.clone();
-            let lines = lines.clone();
-            let view = view.clone();
-            button("Reject and exit")
-                .cursor(Cursor::Pointer)
-                .on_press(move || {
-                    store.borrow_mut().review_plan(PlanChoice::Reject, None);
-                    refresh(&store, &rows, &lines);
-                    view.revise_open.set(None);
-                    view.typing.set(false);
-                })
-        };
-        let revise = {
-            let view = view.clone();
-            button("Revise").cursor(Cursor::Pointer).on_press(move || {
-                let next = if view.revise_open.get() == Some(index) {
-                    None
-                } else {
-                    Some(index)
-                };
-                view.revise_open.set(next);
-                view.revise_text.set(String::new());
-                view.typing.set(false);
-            })
-        };
-        card = card.child(
-            row()
-                .gap(ROW_GAP)
-                .align_items(Align::Center)
-                .child(label("Ready to build with this plan?"))
-                .child(spacer().grow(1.0))
-                .child(approve)
-                .child(revise)
-                .child(reject),
-        );
-    }
-
-    let revise_visible = view.revise_open.clone();
-    let revise_store = Rc::clone(store);
-    let revise_rows = rows.clone();
-    let revise_lines = lines.clone();
-    let revise_view = view.clone();
-    card = card.child(show(
-        move || revise_visible.get() == Some(index),
-        move || {
-            let store_text = Rc::clone(&revise_store);
-            let rows_text = revise_rows.clone();
-            let lines_text = revise_lines.clone();
-            let view_text = revise_view.clone();
-            let field_text = view_text.revise_text.clone();
-            let typing = view_text.typing.clone();
-            let submit = move || {
-                let text = view_text.revise_text.get();
-                if text.trim().is_empty() {
-                    return;
-                }
-                store_text
-                    .borrow_mut()
-                    .review_plan(PlanChoice::Revise, Some(text.trim()));
-                view_text.revise_open.set(None);
-                view_text.revise_text.set(String::new());
-                view_text.typing.set(false);
-                refresh(&store_text, &rows_text, &lines_text);
-            };
-            let submit_button = Rc::new(submit);
-            let submit_enter = Rc::clone(&submit_button);
-            let field = text_input(field_text)
-                .placeholder("What should change?")
-                .grow(1.0)
-                .autofocus()
-                .on_focus_within(move |focused| typing.set(focused))
-                .on_key_first(move |event| {
-                    use smudge::core::input::{Handled, Key};
-                    if event.pressed && event.key == Key::Enter {
-                        submit_enter();
-                        Handled::Yes
-                    } else {
-                        Handled::No
-                    }
-                });
-            row()
-                .gap(ROW_GAP)
-                .align_items(Align::Center)
-                .child(field)
-                .child(
-                    button("Send revision")
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || submit_button()),
-                )
-                .into_any()
-        },
-    ));
 
     card.into_any()
 }
@@ -1399,7 +1287,8 @@ pub fn approval_card(
     view.shown_ask.set(Some(ask.request_id.clone()));
     view.typing.set(false);
     let title = ask_title(&ask);
-    let subject = subject_of(&ask).filter(|subject| !title.contains(subject.as_str()));
+    let subject =
+        subject_of(&ask).filter(|subject| !is_plan(&ask) && !title.contains(subject.as_str()));
     let reason = reason_of(&ask);
 
     let open = OpenAsk {
@@ -1570,6 +1459,20 @@ impl OpenAsk {
     /// Answers with the option or choice at `index`. The option that saves
     /// command rules shows them first.
     fn press(&self, index: usize) {
+        let option = self.ask.options.get(index).filter(|_| is_plan(&self.ask));
+        match option.and_then(|option| plan_option(&option.option_id)) {
+            Some((PlanChoice::Revise, _)) => {
+                self.open_field(ApprovalField::Revision, "");
+                return;
+            }
+            Some((choice, _)) => {
+                if self.ready() {
+                    self.review(choice, None);
+                }
+                return;
+            }
+            None => {}
+        }
         let rules = self
             .ask
             .options
@@ -1585,6 +1488,13 @@ impl OpenAsk {
         } else if let Some(decision) = choice_decision(&self.ask, index) {
             self.answer(&decision);
         }
+    }
+
+    /// Answers the review of a plan.
+    fn review(&self, choice: PlanChoice, revision: Option<&str>) {
+        self.store.borrow_mut().review_plan(choice, revision);
+        self.view.typing.set(false);
+        refresh(&self.store, &self.rows, &self.lines);
     }
 
     fn command(&self) -> &str {
@@ -1620,6 +1530,10 @@ impl OpenAsk {
             return;
         }
         let (option_id, approval) = match what {
+            ApprovalField::Revision => {
+                self.review(PlanChoice::Revise, Some(&text));
+                return;
+            }
             ApprovalField::Command => {
                 let changed = text != self.command().trim();
                 (
@@ -1728,9 +1642,14 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
     // reject option reads as a refusal in the danger tone.
     let mut options = row().wrap(true).gap(CARD_GAP).align_items(Align::Center);
     for (index, option) in ask.options.iter().enumerate() {
-        let text = option_label(index, &option.name);
+        let plan = plan_option(&option.option_id).filter(|_| is_plan(ask));
+        let text = option_label(index, plan.map_or(option.name.as_str(), |(_, words)| words));
+        let refuses = match plan {
+            Some((choice, _)) => choice == PlanChoice::Reject,
+            None => is_reject_option(option.kind),
+        };
         let pressed = open.clone();
-        let button = if is_reject_option(option.kind) {
+        let button = if refuses {
             button("").child(label(text).text_color(ColorToken::ERROR))
         } else if index == 0 {
             button(text).primary()
@@ -1753,13 +1672,17 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
 
     let shown = open.draft.field.clone();
     let field = open.clone();
-    body = body.child(for_each(
-        move || shown.get().into_iter().collect(),
-        |what| format!("{what:?}"),
-        move |what| approval_field(&field, what),
-    ));
+    body = body.child(
+        for_each(
+            move || shown.get().into_iter().collect(),
+            |what| format!("{what:?}"),
+            move |what| approval_field(&field, what),
+        )
+        .column()
+        .width(pct(100.0)),
+    );
 
-    if reject_option_id(ask).is_some() {
+    if reject_option_id(ask).is_some() && !is_plan(ask) {
         let pressed = open.clone();
         let entered = open.clone();
         let typing = open.view.typing.clone();
@@ -1798,6 +1721,7 @@ fn approval_field(open: &OpenAsk, what: ApprovalField) -> AnyElement {
     let (help, send) = match what {
         ApprovalField::Rules(set) => (set.help(), "Save and run"),
         ApprovalField::Command => ("Change the command before it runs.", "Run it"),
+        ApprovalField::Revision => ("What should change in the plan?", "Send revision"),
     };
     let typing = open.view.typing.clone();
     let entered = open.clone();

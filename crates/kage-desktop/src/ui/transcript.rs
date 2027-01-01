@@ -564,7 +564,6 @@ fn row_builder(
 ) -> impl Fn(&Entry) -> AnyElement + use<> {
     let store = Rc::clone(&state.store);
     let rows_signal = state.transcript_rows.clone();
-    let lines_signal = state.transcript_lines.clone();
     let detail = detail.clone();
     let matches = openers.matches.clone();
     let current = openers.current.clone();
@@ -628,7 +627,6 @@ fn row_builder(
             let build = {
                 let store = Rc::clone(&store);
                 let rows_signal = rows_signal.clone();
-                let lines_signal = lines_signal.clone();
                 let detail = detail.clone();
                 let matches = matches.clone();
                 let current = current.clone();
@@ -641,7 +639,6 @@ fn row_builder(
                         &item,
                         &store,
                         &rows_signal,
-                        &lines_signal,
                         &detail,
                         &matches,
                         &current,
@@ -736,7 +733,6 @@ fn item_row(
     item: &TranscriptRow,
     store: &Rc<StoreCell>,
     rows_signal: &RwSignal<Vec<TranscriptRow>>,
-    lines_signal: &RwSignal<Vec<String>>,
     detail: &detail::DetailState,
     matches: &RwSignal<Vec<usize>>,
     current: &RwSignal<usize>,
@@ -758,8 +754,7 @@ fn item_row(
             })
         }
     };
-    if let Some(detail_row) = detail::row_for_item(store, rows_signal, lines_signal, detail, index)
-    {
+    if let Some(detail_row) = detail::row_for_item(store, rows_signal, detail, index) {
         return panel()
             .width(pct(100.0))
             .background(tint)

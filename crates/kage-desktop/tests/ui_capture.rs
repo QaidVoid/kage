@@ -1140,6 +1140,43 @@ fn capture_an_overwrite_approval() {
 
 #[test]
 #[ignore = "writes captures for a person to look at"]
+fn capture_a_plan_review() {
+    let (mut app, state) = shell();
+    let plan = "# Split the client\n\nThe retry logic moves into its own module.\n\n\
+                1. Add `retry.rs`\n2. Move `backoff` there\n3. Test the limits";
+    let call = json!({"toolCallId": "plan", "title": "exit_plan", "status": "pending",
+        "rawInput": {"plan": plan}});
+    let mut update = call.clone();
+    update["sessionUpdate"] = json!("tool_call");
+    let mut store = state.store.borrow_mut();
+    store.absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "drive", "update": update}),
+    });
+    store.absorb(Frame::Request {
+        id: kage_client::RequestId::Number(904),
+        method: "session/request_permission".to_owned(),
+        params: json!({"sessionId": "drive", "toolCall": call, "options": [
+            {"optionId": "approve", "name": "Approve", "kind": "allow_once"},
+            {"optionId": "revise", "name": "Revise", "kind": "reject_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]}),
+    });
+    drop(store);
+    state.refresh();
+    settle(&mut app);
+    let asked = state.detail.shown_ask.get().expect("the card shows");
+    let draft = state.detail.ask_draft(&asked);
+    draft.text.set("Keep the public names.".to_owned());
+    draft
+        .field
+        .set(Some(kage_desktop::ui::detail::ApprovalField::Revision));
+    settle(&mut app);
+    snap(&mut app, "50-plan-review");
+}
+
+#[test]
+#[ignore = "writes captures for a person to look at"]
 fn capture_a_run_of_reads() {
     let (mut app, state) = shell();
     let calls = [

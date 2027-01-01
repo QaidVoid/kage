@@ -599,6 +599,58 @@ fn show_ask_about(app: &mut App, state: &AppState, session: &str, id: u64, comma
     app.frame();
 }
 
+/// Shows the review `id` of a plan that the call `plan` holds.
+fn show_plan(app: &mut App, state: &AppState, id: u64) {
+    let input = json!({"plan": "# Split it\n\nMove the retry logic out."});
+    let mut store = state.store.borrow_mut();
+    store.absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "first", "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "plan", "title": "exit_plan",
+            "kind": "other", "status": "pending", "rawInput": input}}),
+    });
+    store.absorb(Frame::Request {
+        id: RequestId::Number(id),
+        method: "session/request_permission".to_owned(),
+        params: json!({"sessionId": "first",
+        "toolCall": {"toolCallId": "plan", "title": "exit_plan", "rawInput": input},
+        "options": [
+            {"optionId": "approve", "name": "Approve", "kind": "allow_once"},
+            {"optionId": "revise", "name": "Revise", "kind": "reject_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]}),
+    });
+    drop(store);
+    state.refresh();
+    app.frame();
+    app.frame();
+}
+
+#[test]
+fn a_plan_is_open_while_it_waits_and_takes_the_keys_of_its_answers() {
+    let (mut app, state) = shell();
+    show_plan(&mut app, &state, 901);
+    assert!(shows(&app, "Move the retry logic out."));
+    past_type_ahead(&mut app);
+    type_text(&mut app, "2");
+    app.frame();
+    type_text(&mut app, "smaller steps");
+    key(&mut app, Key::Enter);
+    let answer = answer_to(&state, 901).expect("the revision goes out");
+    assert_eq!(answer["outcome"]["optionId"], "revise");
+    assert_eq!(
+        answer["_meta"]["kage"]["planReview"]["revision"],
+        "smaller steps"
+    );
+
+    app.frame();
+    show_plan(&mut app, &state, 902);
+    past_type_ahead(&mut app);
+    type_text(&mut app, "1");
+    let answer = answer_to(&state, 902).expect("1 answers the plan");
+    assert_eq!(answer["outcome"]["optionId"], "approve");
+}
+
 /// Waits until a new approval card takes answers.
 fn past_type_ahead(app: &mut App) {
     std::thread::sleep(std::time::Duration::from_millis(450));

@@ -627,6 +627,29 @@ fn show_plan(app: &mut App, state: &AppState, id: u64) {
 }
 
 #[test]
+fn an_ask_of_an_agent_marks_its_session_and_the_folded_project() {
+    let (mut app, state) = shell();
+    let marks = |app: &App| {
+        let nodes = app.semantics_nodes().into_iter();
+        nodes
+            .filter(|node| node.value.as_deref() == Some("Approve"))
+            .count()
+    };
+    let child = json!({"sessionUpdate": "subagent_update", "subagentSessionId": "child",
+        "state": "running"});
+    state.store.borrow_mut().absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "second", "update": child}),
+    });
+    show_ask(&mut app, &state, "child", 901);
+    assert_eq!(marks(&app), 1, "the session of the agent waits");
+    click(&mut app, "back");
+    app.frame();
+    assert!(!shows(&app, "Other conversation"));
+    assert_eq!(marks(&app), 1, "its folded project says so");
+}
+
+#[test]
 fn a_plan_is_open_while_it_waits_and_takes_the_keys_of_its_answers() {
     let (mut app, state) = shell();
     show_plan(&mut app, &state, 901);

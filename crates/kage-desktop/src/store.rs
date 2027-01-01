@@ -827,9 +827,14 @@ impl Store {
     /// to open those.
     #[must_use]
     pub fn active_asks(&self) -> Vec<(&str, &PermissionAsk)> {
-        let Some(active) = self.active.as_deref() else {
-            return Vec::new();
-        };
+        let active = self.active.as_deref();
+        active.map_or_else(Vec::new, |id| self.asks_under(id))
+    }
+
+    /// The open asks of the session `root` and the subagents under it,
+    /// oldest session first.
+    #[must_use]
+    pub fn asks_under(&self, root: &str) -> Vec<(&str, &PermissionAsk)> {
         let state = self.state();
         state
             .open_asks()
@@ -839,7 +844,7 @@ impl Store {
                 // A parent chain is short; the bound only guards a cycle.
                 for _ in 0..32 {
                     match at {
-                        Some(id) if id == active => return true,
+                        Some(id) if id == root => return true,
                         Some(id) => {
                             at = state
                                 .session(id)

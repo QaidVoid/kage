@@ -36,7 +36,7 @@ use super::kage_palette::{
 };
 use super::keyboard::live_cap;
 use super::theme::FOCUS_INSIDE;
-use crate::store::plan_review;
+use crate::store::{Store, plan_review};
 
 /// The brand row's version, stamped from the package Cargo manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -96,8 +96,8 @@ pub fn engine_version(store: &crate::store::Store) -> Option<String> {
 /// The note a project group shows before any session exists under it.
 pub const EMPTY_GROUP: &str = "No conversations yet";
 
-/// What a session row leads or badges with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a session row leads or badges with, the most pressing one first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RowState {
     /// A permission ask waits; the row badges Approve.
     Approve,
@@ -127,19 +127,19 @@ impl RowState {
     }
 }
 
-/// Where session `session` stands, as its sidebar row shows it.
+/// Where session `session` stands, as its sidebar row shows it. What an
+/// agent under it waits for counts as its own.
 #[must_use]
-pub fn row_state(session: &Session) -> RowState {
+pub fn row_state(store: &Store, session: &Session) -> RowState {
+    let asks = store.asks_under(&session.id);
     if plan_review(session).is_some() {
         RowState::Review
-    } else if session
-        .permissions
-        .first()
-        .is_some_and(|ask| ask.question.is_some())
-    {
-        RowState::Answer
-    } else if !session.permissions.is_empty() {
-        RowState::Approve
+    } else if let Some((_, ask)) = asks.first() {
+        if ask.question.is_some() {
+            RowState::Answer
+        } else {
+            RowState::Approve
+        }
     } else if session.in_flight() {
         RowState::Running
     } else if session.last_stop == Some(StopReason::Refusal) {
@@ -434,7 +434,7 @@ pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
             project: group_name(session.cwd.as_deref(), "local"),
             dir: session.cwd.clone(),
             updated_at: last_used(store, session),
-            state: row_state(session),
+            state: row_state(store, session),
             active: store.active_id() == Some(id.as_str()),
             unread: store.is_unread(id),
             swarm: session
@@ -536,6 +536,15 @@ fn brand_mark() -> impl IntoElement {
         .shrink(0.0)
 }
 
+/// The badge of `state`, or the working cat. `None` for a quiet session.
+fn state_mark(state: RowState) -> Option<AnyElement> {
+    match state.badge() {
+        Some(text) => Some(state_badge(state, text).into_any()),
+        None if state == RowState::Running => Some(brand::working_mark(14.0).into_any()),
+        None => None,
+    }
+}
+
 /// The attention badge of a row, in its tone.
 fn state_badge(state: RowState, text: &'static str) -> Element<Panel> {
     let (ink, fill) = match state {
@@ -558,10 +567,8 @@ fn row_trail(entry: &SessionEntry, now: i64) -> AnyElement {
         .align_items(Align::Center)
         .shrink(0.0)
         .gap(Size::new(8.0, 0.0));
-    if let Some(badge) = entry.state.badge() {
-        trail = trail.child(state_badge(entry.state, badge));
-    } else if entry.state == RowState::Running {
-        trail = trail.child(brand::working_mark(14.0));
+    if let Some(mark) = state_mark(entry.state) {
+        trail = trail.child(mark);
     } else if entry.swarm {
         trail = trail.child(icon("waypoints", 12.0, || KAGE_DONE));
     } else if let Some(when) = ago(entry.updated_at.as_deref(), now) {
@@ -692,6 +699,8 @@ enum ListItem {
         name: String,
         count: usize,
         dir: Option<String>,
+        /// The most pressing state of the sessions a folded group hides.
+        hidden: RowState,
     },
     /// The note under an open group without sessions.
     Empty,
@@ -708,7 +717,7 @@ enum ListItem {
 /// draws does, so the list rebuilds the row then and keeps it otherwise.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ListKey {
-    Header(String, usize, Option<String>),
+    Header(String, usize, Option<String>, RowState),
     Empty,
     Row(String, String),
 }
@@ -716,7 +725,12 @@ enum ListKey {
 impl ListItem {
     fn key(&self) -> ListKey {
         match self {
-            Self::Header { name, count, dir } => ListKey::Header(name.clone(), *count, dir.clone()),
+            Self::Header {
+                name,
+                count,
+                dir,
+                hidden,
+            } => ListKey::Header(name.clone(), *count, dir.clone(), *hidden),
             Self::Empty => ListKey::Empty,
             Self::Row {
                 entry,
@@ -744,14 +758,17 @@ fn list_items(
 ) -> Rc<[ListItem]> {
     let mut items = Vec::new();
     for group in groups {
+        let folded = collapsed.contains(&group.name);
         if grouped {
+            let states = group.entries.iter().map(|entry| entry.state);
             items.push(ListItem::Header {
                 name: group.name.clone(),
                 count: group.count(),
                 dir: group.entries.iter().find_map(|entry| entry.dir.clone()),
+                hidden: states.min().filter(|_| folded).unwrap_or(RowState::Idle),
             });
         }
-        if collapsed.contains(&group.name) {
+        if folded {
             continue;
         }
         if group.entries.is_empty() {
@@ -786,10 +803,16 @@ fn list_row(
     state: &Rc<AppState>,
 ) -> AnyElement {
     let inner = match item {
-        ListItem::Header { name, count, dir } => group_header(
+        ListItem::Header {
+            name,
+            count,
+            dir,
+            hidden,
+        } => group_header(
             name.clone(),
             *count,
             dir.clone(),
+            *hidden,
             collapsed.clone(),
             Rc::clone(state),
         ),
@@ -825,11 +848,13 @@ fn list_row(
 }
 
 /// A group header: the folder, the name, the session count and the button
-/// that opens a new session in the group's folder. A press folds the group.
+/// that opens a new session in the group's folder. A press folds the group,
+/// and then it carries the mark of the `hidden` sessions.
 fn group_header(
     name: String,
     count: usize,
     dir: Option<String>,
+    hidden: RowState,
     collapsed: RwSignal<BTreeSet<String>>,
     state: Rc<AppState>,
 ) -> AnyElement {
@@ -900,6 +925,7 @@ fn group_header(
                     })
                 }),
         )
+        .children(state_mark(hidden))
         .child(
             label(count.to_string())
                 .font_size(12.0)

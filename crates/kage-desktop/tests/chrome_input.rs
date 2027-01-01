@@ -459,14 +459,14 @@ fn a_focused_panel_toggle_shows_its_focus_ring() {
         .into_iter()
         .find(|node| node.label.as_deref() == Some("panel-right"))
         .expect("the topbar has its panel toggle");
-    let edge = |renderer: &smudge_cpu::CpuRenderer| {
+    let beside = |renderer: &smudge_cpu::CpuRenderer| {
         let pixels = renderer.pixels();
         let (x0, x1) = (
             toggle.bounds.x0.ceil() as u32,
             toggle.bounds.x1.floor() as u32,
         );
         let y = (toggle.bounds.y0 + toggle.bounds.y1) as u32 / 2;
-        [x0, x1 - 1].map(|x| {
+        [x0 - 3, x1 + 2].map(|x| {
             let i = ((y * width + x) * 4) as usize;
             [pixels[i], pixels[i + 1], pixels[i + 2]]
         })
@@ -474,7 +474,7 @@ fn a_focused_panel_toggle_shows_its_focus_ring() {
     for _ in 0..2 {
         renderer.render(&app.frame());
     }
-    let resting = edge(&renderer);
+    let resting = beside(&renderer);
     for _ in 0..100 {
         if app.focused() == Some(toggle.id) {
             break;
@@ -485,10 +485,10 @@ fn a_focused_panel_toggle_shows_its_focus_ring() {
     for _ in 0..2 {
         renderer.render(&app.frame());
     }
-    let focused = edge(&renderer);
+    let focused = beside(&renderer);
     assert!(
         resting.iter().zip(focused).all(|(a, b)| a != &b),
-        "both edges change color with the focus: {resting:?} to {focused:?}"
+        "the focus draws a ring on both sides: {resting:?} to {focused:?}"
     );
 }
 

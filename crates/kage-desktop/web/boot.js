@@ -1,7 +1,7 @@
-// kage client boot. Draws the connection form, then loads the wasm
-// bundle once the form is submitted: the form hands the server URL and
-// the token to the wasm entry through window.__kageConnect, so the
-// token never rides any URL. No dependencies, no inline script, no
+// kage client boot. Draws the form for the token, then loads the wasm
+// bundle once the form is submitted: the server address and the token go
+// to the wasm entry through window.__kageConnect, so the token never
+// rides any URL. No dependencies, no inline script, no
 // inline styles: everything here is allowed by the strict CSP the
 // server sends on the page.
 
@@ -44,9 +44,11 @@ function applyStyles() {
   }
 }
 
-// The endpoint the form starts from: the ?ws= developer override, else
-// /acp on the page's own origin with the scheme mapped to ws or wss.
-function defaultEndpoint() {
+// The endpoint the app connects to: /acp on the page's own origin with
+// the scheme mapped to ws or wss. The policy of the page allows no other
+// server. The ?ws= override is for developers who serve the page with
+// serve_web.py, which sends no policy.
+function endpointOfPage() {
   const override = new URLSearchParams(window.location.search).get("ws");
   if (override) {
     return override;
@@ -108,7 +110,7 @@ function failure(error) {
   return pre;
 }
 
-// The connection form. Submitting stores the values for the wasm
+// The form for the token. Submitting stores the values for the wasm
 // entry, drops the form and boots the app.
 function connectionForm() {
   const form = document.createElement("form");
@@ -117,19 +119,10 @@ function connectionForm() {
   title.textContent = "kage";
   form.append(title);
 
+  const endpoint = endpointOfPage();
   const hint = document.createElement("p");
-  hint.textContent = "Connect to a kage serve endpoint.";
+  hint.textContent = "Connect to kage at " + endpoint;
   form.append(hint);
-
-  const serverLabel = document.createElement("label");
-  serverLabel.textContent = "Server URL";
-  const server = document.createElement("input");
-  server.name = "server";
-  server.value = defaultEndpoint();
-  server.spellcheck = false;
-  server.autocomplete = "url";
-  serverLabel.append(server);
-  form.append(serverLabel);
 
   const tokenLabel = document.createElement("label");
   tokenLabel.textContent = "Token";
@@ -157,9 +150,14 @@ function connectionForm() {
   error.hidden = true;
   form.append(error);
 
+  if (!/^wss?:\/\/[^/?#]/i.test(endpoint)) {
+    error.textContent = "The ws address must start with ws:// or wss://.";
+    error.hidden = false;
+    connect.disabled = true;
+  }
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const endpoint = server.value.trim();
     const secret = token.value.trim();
     if (!secret) {
       return;

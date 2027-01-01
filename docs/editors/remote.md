@@ -295,10 +295,9 @@ Then open the page URL from the startup output:
 
     kage serve: web UI: http://127.0.0.1:7433/
 
-The page shows a small form before the app boots: the server URL,
-prefilled with `/acp` on the page's own origin, and the token. Enter
+The page shows a small form for the token before the app boots. Enter
 the token from `connect.txt` and press Connect. The client dials
-`/acp` on the same origin and presents the token as the
+`/acp` on the page's own origin and presents the token as the
 `kage.<token>` `Sec-WebSocket-Protocol` entry, so the token never
 rides any URL; the serve log shows no query-string token. The three
 token forms above stay available for non-browser clients.

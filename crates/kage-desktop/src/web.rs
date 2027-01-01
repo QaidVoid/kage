@@ -1,8 +1,8 @@
 //! The browser entry: boots the shell once `web/boot.js` has drawn its
 //! connection form.
 //!
-//! `boot.js` owns the page. It renders the server URL and token form,
-//! reads the `?ws=` developer override, and only then loads this bundle.
+//! `boot.js` owns the page. It renders the token form, reads the `?ws=`
+//! developer override, and only then loads this bundle.
 //! It hands both values over through `window.__kageConnect`, so the token
 //! never rides a URL. This module reads that handoff, dials the WebSocket
 //! subprotocol with it, and starts the same shell the native binary runs,

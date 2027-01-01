@@ -165,30 +165,8 @@ impl Dialer {
                 }
             }
         });
-        let on_close = self.bind(|transport, _| {
-            let delay = {
-                let mut inner = transport.inner.borrow_mut();
-                inner.socket = None;
-                if inner.closed {
-                    return;
-                }
-                let delay = inner.backoff.retry_delay();
-                inner.attempt += 1;
-                Self::report(
-                    &inner,
-                    State::Reconnecting {
-                        attempt: inner.attempt,
-                        delay,
-                    },
-                );
-                delay
-            };
-            transport.schedule(delay, |transport| transport.dial());
-        });
-        let on_error = self.bind(|_, _| {
-            // The status of a failed handshake is invisible here; the
-            // close callback schedules the retry.
-        });
+        let on_close = self.bind(|transport, _| transport.lost());
+        let on_error = self.bind(|transport, _| transport.lost());
         socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
         socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
@@ -203,6 +181,32 @@ impl Dialer {
         // The last link's socket is closed, so its callbacks never run
         // again.
         inner.keepalive = vec![on_open, on_message, on_close, on_error];
+    }
+
+    /// Lets go of the live link and schedules the next dial.
+    ///
+    /// A failed link reports an error and then that it closed, so the
+    /// second report finds no link and changes nothing. A browser whose
+    /// page policy forbids the address reports only the error.
+    fn lost(&self) {
+        let delay = {
+            let mut inner = self.inner.borrow_mut();
+            let Some(socket) = inner.socket.take() else {
+                return;
+            };
+            socket.set_onclose(None);
+            let delay = inner.backoff.retry_delay();
+            inner.attempt += 1;
+            Self::report(
+                &inner,
+                State::Reconnecting {
+                    attempt: inner.attempt,
+                    delay,
+                },
+            );
+            delay
+        };
+        self.schedule(delay, |transport| transport.dial());
     }
 
     /// Builds one browser callback bound to this transport; the

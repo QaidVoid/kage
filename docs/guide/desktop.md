@@ -216,6 +216,9 @@ config that sets the same key still wins, and changes of the engine's
 options apply to sessions started afterwards. An open page shows an edit of
 either file as soon as the host has read it.
 
+The form of an MCP server shows and saves your own settings. When the
+project of the session adds the server or changes it, the form says so.
+
 On **Agent & Sessions**, an option you set is marked. The arrow next to the
 mark takes it back to its default.
 

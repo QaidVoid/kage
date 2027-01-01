@@ -46,7 +46,8 @@ use super::bridge::{AppState, McpRow, OptionRow, ProviderRow, ToolRuleRow};
 #[cfg(not(target_arch = "wasm32"))]
 use super::images;
 use super::settings_data::{
-    filled_lines, is_http_url, line_id, model_line, pairs, put, saved_entry, unless_empty,
+    filled_lines, is_http_url, line_id, model_line, own_server, pairs, put, saved_entry,
+    unless_empty,
 };
 use super::theme::FOCUS_INSIDE;
 
@@ -4461,14 +4462,18 @@ impl McpPanel {
             .child(chips)
     }
 
-    /// Opens server `id`'s entry, or a blank one for a new server.
+    /// Opens the user's own entry of server `id`, or a blank one for a new
+    /// server.
     fn open(&self, id: &str) {
-        let entry = snapshot_of(&self.store)
-            .mcp_server(id)
-            .cloned()
-            .unwrap_or_default();
+        let own = own_server(self.store.borrow().config(), id)
+            .and_then(|own| serde_json::from_value(serde_json::Value::Object(own)).ok());
+        let http = own
+            .as_ref()
+            .or(snapshot_of(&self.store).mcp.servers.get(id))
+            .is_some_and(|server: &super::settings_data::McpServer| server.url.is_some());
+        let entry = own.unwrap_or_default();
         self.name.set(String::new());
-        self.transport.set(if entry.url.is_some() {
+        self.transport.set(if http {
             "http".to_owned()
         } else {
             "stdio".to_owned()
@@ -4514,14 +4519,14 @@ impl McpPanel {
             return;
         }
         let path = ["mcp", "servers", &name];
-        let saved = saved_entry(self.store.borrow().config(), &path);
-        if new && saved.is_some() {
+        if new && saved_entry(self.store.borrow().config(), &path).is_some() {
             self.save.refuse(format!(
                 "A server named {name} already exists. Pick another name, or edit that one."
             ));
             return;
         }
-        let mut entry = saved.unwrap_or_default();
+        let own = own_server(self.store.borrow().config(), &name);
+        let mut entry = own.unwrap_or_default();
         if let Err(why) = self.fill(&mut entry) {
             self.save.refuse(why);
             return;
@@ -4594,6 +4599,8 @@ impl McpPanel {
         });
         let name = self.opened.get().unwrap_or_default();
         let new = name.is_empty();
+        let own = own_server(self.store.borrow().config(), &name).is_some();
+        let of_project = snapshot_of(&self.store).project_note(&name);
         let show_transport = self.transport.clone();
         let (save, delete, back) = (self.clone(), self.clone(), self.opened.clone());
         column()
@@ -4618,10 +4625,15 @@ impl McpPanel {
                     .child(spacer().grow(1.0))
                     .child(form_button("Back", Press::Plain, move || back.set(None))),
             )
-            .child(show(move || new, {
-                let this = self.clone();
-                move || this.presets()
-            }))
+            .child(match of_project {
+                _ if new => self.presets().into_any(),
+                Some(text) => label(text)
+                    .width(pct(100.0))
+                    .font_size(12.0)
+                    .text_color(KAGE_WARN)
+                    .into_any(),
+                None => panel().into_any(),
+            })
             .child(
                 settings_box()
                     .child(show(move || new, {
@@ -4721,7 +4733,7 @@ impl McpPanel {
                         save.save_form();
                     }))
                     .child(show(
-                        move || !new,
+                        move || own,
                         move || {
                             let delete = delete.clone();
                             form_button("Delete", Press::Danger, move || delete.delete())

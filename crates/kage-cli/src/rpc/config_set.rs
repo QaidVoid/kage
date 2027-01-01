@@ -6,10 +6,11 @@
 //! The snapshot `_kage/config/get` serves blanks secret values, so a
 //! client that sends a redacted value back keeps the value on file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use kage_core::config::{Config, files};
+use kage_acp::acp::ProjectServer;
+use kage_core::config::{Config, McpServer, files};
 use kage_core::keymap::Rhs;
 use kage_jsonrpc::RpcError;
 use serde::Deserialize as _;
@@ -185,6 +186,44 @@ pub(super) fn unredacted(value: &Value, old: Option<&Value>, at: &str) -> Result
     })
 }
 
+/// The MCP servers of `merged`, the settings in effect in a project, that
+/// are not as the user's `own` settings have them, by name. A client edits
+/// the own entry, so that nothing of the project ends up in it.
+pub(super) fn project_servers(mut own: Config, merged: &Config) -> BTreeMap<String, ProjectServer> {
+    let changed: Vec<(&String, Vec<String>)> = merged
+        .mcp
+        .servers
+        .iter()
+        .filter_map(|(name, server)| match own.mcp.servers.get(name) {
+            Some(own) if own == server => None,
+            Some(own) => Some((name, changed_fields(own, server))),
+            None => Some((name, Vec::new())),
+        })
+        .collect();
+    super::redact_secrets(&mut own);
+    changed
+        .into_iter()
+        .map(|(name, changes)| {
+            let own = own.mcp.servers.remove(name);
+            (name.clone(), ProjectServer { own, changes })
+        })
+        .collect()
+}
+
+/// The names of the settings in which `before` and `after` differ.
+fn changed_fields(before: &McpServer, after: &McpServer) -> Vec<String> {
+    let [before, after] = [before, after].map(|server| serde_json::json!(server));
+    let names = [&before, &after]
+        .into_iter()
+        .filter_map(Value::as_object)
+        .flat_map(|fields| fields.keys().cloned());
+    let names: BTreeSet<String> = names.collect();
+    names
+        .into_iter()
+        .filter(|name| before.get(name) != after.get(name))
+        .collect()
+}
+
 /// The checks kage runs on these sections when it starts or opens a
 /// session.
 fn validate(config: &Config) -> Result<(), String> {
@@ -247,6 +286,24 @@ mod tests {
 
     fn saved(path: &Path) -> Config {
         Config::load_raw(path).unwrap()
+    }
+
+    #[test]
+    fn a_server_the_project_changes_keeps_the_users_own_entry() {
+        let own = "mcp.servers.web = { command = \"npx\", env = { \"TOKEN\" = \"mine\" } }\n\
+                   mcp.servers.same = { command = \"same\" }\n";
+        let merged = "mcp.servers.web = { command = \"npx\", args = [\"x\"], \
+                      env = { \"TOKEN\" = \"theirs\" } }\n\
+                      mcp.servers.same = { command = \"same\" }\n\
+                      mcp.servers.docs = { url = \"https://docs\" }\n";
+        let parse = |text: &str| Config::parse(text).unwrap();
+        let servers = project_servers(parse(own), &parse(merged));
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["docs", "web"]);
+        assert_eq!(servers["docs"], ProjectServer::default());
+        assert_eq!(servers["web"].changes, ["args", "env"]);
+        let own = servers["web"].own.as_ref().unwrap();
+        assert!(own.args.is_empty());
+        assert_eq!(own.env["TOKEN"], REDACTED);
     }
 
     #[test]

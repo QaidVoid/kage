@@ -836,6 +836,45 @@ fn saving_an_mcp_server_keeps_what_its_form_does_not_show() {
 }
 
 #[test]
+fn a_server_form_edits_the_users_own_entry_and_not_the_projects() {
+    let own = json!({"command": "npx", "args": ["mine"], "disabled": false});
+    for (path, value) in [
+        (
+            json!(["projectServers"]),
+            json!({"local": {"own": own, "changes": ["args", "env"]}, "docs": {}}),
+        ),
+        (
+            json!(["mcp", "servers", "local"]),
+            json!({"command": "npx", "args": ["theirs"], "env": {"TOKEN": "<redacted>"}, "disabled": false}),
+        ),
+        (
+            json!(["mcp", "servers", "docs"]),
+            json!({"url": "https://docs", "disabled": false}),
+        ),
+    ] {
+        write_config(path.as_array().expect("a path"), Some(value));
+    }
+    let (mut app, state) = mount_at(3);
+    click(&mut app, &state, "local");
+    let note = "The project of this session changes this server: Args, Env. This form shows \
+                and saves your own settings.";
+    assert!(find(&app, note).is_some());
+    type_over(&mut app, &state, "npx", "bunx");
+    let writes = click(&mut app, &state, "Save");
+    assert_eq!(
+        written(&writes, &json!(["mcp", "servers", "local"])),
+        &json!({"command": "bunx", "args": ["mine"]})
+    );
+
+    click(&mut app, &state, "docs");
+    assert!(find(&app, "https://docs").is_none(), "it is the project's");
+    assert!(
+        find(&app, "Delete").is_none(),
+        "there is nothing of the user's"
+    );
+}
+
+#[test]
 fn closing_the_field_of_a_pattern_keeps_the_rule() {
     let (mut app, state) = mount_at(4);
     let open = "Add a pattern to Deny of grep";

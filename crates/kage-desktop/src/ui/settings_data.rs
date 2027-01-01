@@ -21,6 +21,9 @@ pub struct Snapshot {
     pub providers: Providers,
     /// The MCP servers.
     pub mcp: SnapshotMcp,
+    /// The servers of `mcp` that the project adds or changes.
+    #[serde(rename = "projectServers")]
+    pub project_servers: BTreeMap<String, ProjectServer>,
     /// Permission rules.
     pub permissions: Permissions,
     /// Plugin state.
@@ -69,10 +72,24 @@ impl Snapshot {
             .unwrap_or_else(|| id.to_owned())
     }
 
-    /// The MCP server configured as `name`.
+    /// What the form of MCP server `name` says about the project, when the
+    /// project adds or changes that server.
     #[must_use]
-    pub fn mcp_server(&self, name: &str) -> Option<&McpServer> {
-        self.mcp.servers.get(name)
+    pub fn project_note(&self, name: &str) -> Option<String> {
+        let server = self.project_servers.get(name)?;
+        if server.own.is_none() {
+            return Some(
+                "The project of this session sets this server. You have no settings of your \
+                 own for it, and what you save here goes into them."
+                    .to_owned(),
+            );
+        }
+        let names: Vec<&str> = server.changes.iter().map(|it| server_field(it)).collect();
+        Some(format!(
+            "The project of this session changes this server: {}. This form shows and saves \
+             your own settings.",
+            names.join(", ")
+        ))
     }
 }
 
@@ -161,6 +178,29 @@ pub struct SavedKey {
 pub struct SnapshotMcp {
     /// The configured servers.
     pub servers: BTreeMap<String, McpServer>,
+}
+
+/// An MCP server the project adds or changes.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ProjectServer {
+    /// The entry of the user's own settings, when they have the server.
+    pub own: Option<McpServer>,
+    /// The settings of `own` the project changes, by name.
+    pub changes: Vec<String>,
+}
+
+/// What the form of a server calls the setting `name`.
+fn server_field(name: &str) -> &str {
+    match name {
+        "command" => "Command",
+        "args" => "Args",
+        "env" => "Env",
+        "url" => "URL",
+        "headers" => "Headers",
+        "disabled" => "Disabled",
+        other => other,
+    }
 }
 
 /// What the form of a `mcp.servers.<name>` entry shows.
@@ -583,6 +623,17 @@ pub fn saved_entry(config: Option<&serde_json::Value>, path: &[&str]) -> Option<
         .try_fold(config?, |at, part| at.get(part))?
         .as_object()
         .cloned()
+}
+
+/// The user's own `mcp.servers.<name>` entry in the snapshot `config`,
+/// without what the project changes in it.
+#[must_use]
+pub fn own_server(config: Option<&serde_json::Value>, name: &str) -> Option<Entry> {
+    let of_project = saved_entry(config, &["projectServers", name]);
+    match of_project {
+        Some(server) => server.get("own")?.as_object().cloned(),
+        None => saved_entry(config, &["mcp", "servers", name]),
+    }
 }
 
 /// Sets `name` of `entry` to `value`, or removes it when there is none.

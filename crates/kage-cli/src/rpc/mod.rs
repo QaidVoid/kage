@@ -1484,6 +1484,8 @@ impl Agent for CliAcpAgent {
 
     fn config_get(&self, req: ConfigGetRequest) -> Result<ConfigGetResult, RpcError> {
         let mut config = self.load_config(&req)?;
+        let own = Config::load_default_raw().map_err(|e| RpcError::internal(e.to_string()))?;
+        let project_servers = config_set::project_servers(own, &config);
         redact_secrets(&mut config);
         let package_agents = crate::packages::add_acp_agents(&mut config.clone());
         let store =
@@ -1497,6 +1499,7 @@ impl Agent for CliAcpAgent {
         Ok(ConfigGetResult {
             providers: config.providers,
             mcp: config.mcp,
+            project_servers,
             permissions: config.permissions,
             plugins: config.plugins,
             ui: config.ui,

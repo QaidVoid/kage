@@ -23,7 +23,8 @@ pub use kage_acp_wire::schema::{
     UiCompletions, UiDialogRequest, UiNotice, UiOutput, UiSnapshot, UiUpdate,
 };
 use kage_core::config::{
-    AcpConfig, DesktopConfig, McpConfig, PluginsConfig, ProvidersConfig, UiConfig,
+    AcpConfig, DesktopConfig, McpConfig, McpServer as McpServerConfig, PluginsConfig,
+    ProvidersConfig, UiConfig,
 };
 use kage_core::permissions::PermissionsConfig;
 use kage_core::protocol::McpServerStatus;
@@ -76,6 +77,9 @@ pub struct ConfigGetResult {
     pub providers: ProvidersConfig,
     /// External MCP tool servers.
     pub mcp: McpConfig,
+    /// The servers of `mcp` that the project adds or changes, by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_servers: BTreeMap<String, ProjectServer>,
     /// Tool permission rules.
     pub permissions: PermissionsConfig,
     /// Plugin loader settings.
@@ -107,6 +111,20 @@ pub struct ConfigGetResult {
     /// its key, by provider id.
     #[serde(default)]
     pub provider_keys: BTreeMap<String, ProviderKey>,
+}
+
+/// An MCP server that is not as the user's own settings have it, because the
+/// project adds or changes it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectServer {
+    /// The entry of the user's own settings, which `_kage/config/set`
+    /// replaces. Missing when only the project has the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<McpServerConfig>,
+    /// The settings of `own` that the project changes, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
 }
 
 /// Where one provider finds its API key.

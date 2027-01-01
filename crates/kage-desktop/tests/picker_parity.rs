@@ -484,6 +484,20 @@ fn the_goal_dialog_keeps_the_reference_bounds_and_commits() {
 }
 
 #[test]
+fn enter_takes_the_highlighted_button_of_the_swarm_dialog() {
+    let state = AppState::new(configured_store());
+    state.swarm_dialog_open.set(true);
+    let (mut app, state) = mount(state, 900.0, 600.0, |state| swarm_dialog(state).into_any());
+    press(&mut app, Key::Enter);
+    assert!(!state.swarm_dialog_open.get());
+    let sent = state.store.borrow_mut().take_outgoing();
+    assert!(sent.iter().any(|frame| {
+        matches!(frame, Frame::Request { method, params, .. }
+            if method == "session/set_config_option" && params["value"] == "on")
+    }));
+}
+
+#[test]
 fn the_swarm_and_rewind_dialogs_keep_the_reference_widths() {
     let state = AppState::new(configured_store());
     state.swarm_dialog_open.set(true);

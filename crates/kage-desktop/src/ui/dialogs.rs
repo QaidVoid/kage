@@ -246,6 +246,11 @@ fn dialog_badge(icon_name: &'static str, fg: ColorToken, bg: ColorToken) -> Elem
 /// A dialog footer button: 26px tall with a 12px medium label, plain or
 /// primary.
 fn foot_button(label_text: String, primary: bool, on_press: impl Fn() + 'static) -> Element<Panel> {
+    let ink = if primary {
+        ColorToken::ACCENT_TEXT
+    } else {
+        ColorToken::TEXT
+    };
     let mut press = button("")
         .height(px(FOOT_BUTTON_H))
         .padding_xy(Size {
@@ -254,7 +259,12 @@ fn foot_button(label_text: String, primary: bool, on_press: impl Fn() + 'static)
         })
         .corner_radius(8.0)
         .accessible_label(label_text.clone())
-        .child(label(label_text).font_size(12.0).font_weight(500));
+        .child(
+            label(label_text)
+                .font_size(12.0)
+                .font_weight(500)
+                .text_color(ink),
+        );
     if primary {
         press = press.primary();
     }
@@ -497,6 +507,7 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
                         store.borrow_mut().set_option("swarm", "on");
                         close.set(false);
                     })
+                    .autofocus()
                 }),
         )
     })

@@ -1629,7 +1629,7 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
         let call = &ask.tool_call;
         let view = change_view(
             Changes::of_file(change, &ask.subject()),
-            approval_detail_height(),
+            approval_detail_height,
             &call.tool_call_id,
             &page,
         );

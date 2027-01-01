@@ -57,8 +57,12 @@ impl EmptyKind {
     }
 }
 
-/// The tallest the diff of the selected change grows before it scrolls.
-const DIFF_MAX_H: f32 = 560.0;
+/// The tallest the diff of the selected change grows before it scrolls:
+/// what the tabs, the row of one file and the bars around the diff leave of
+/// the window.
+fn diff_height() -> f32 {
+    (smudge::core::window::size().height - 200.0).max(240.0)
+}
 
 /// The path one change names: the diff content's path first, then the
 /// tool input's `path`, then the call title.
@@ -587,8 +591,10 @@ fn terminal_line(call: &ToolCallItem) -> TerminalLine {
 pub struct FetchEntry {
     /// The URL the call fetched, as its title carries it.
     pub url: String,
-    /// The reader text the call streamed, if any.
+    /// The reader text the call streamed, if any, or why it failed.
     pub text: String,
+    /// Whether the page could not be fetched.
+    pub failed: bool,
 }
 
 /// The remote fetches the transcript holds, in transcript order.
@@ -598,13 +604,13 @@ pub fn fetch_entries(items: &[TranscriptItem]) -> Vec<FetchEntry> {
         .iter()
         .filter_map(|item| match item {
             TranscriptItem::ToolCall(call) if call.kind == ToolKind::Fetch => Some(FetchEntry {
-                url: call
-                    .raw_output
-                    .as_ref()
-                    .and_then(|output| output.get("url"))
-                    .and_then(serde_json::Value::as_str)
+                url: [&call.raw_output, &call.input]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|value| value.get("url")?.as_str())
                     .map_or_else(|| change_path(call), str::to_owned),
                 text: call.text(),
+                failed: call.status == ToolCallStatus::Failed,
             }),
             _ => None,
         })
@@ -659,6 +665,13 @@ fn mono(text: String, size: f32) -> Element<smudge::text::Label> {
         .font_size(size)
 }
 
+/// `text` in the code font, which breaks a long word at any place.
+fn mono_lines(text: &str, size: f32) -> Element<smudge::text::RichText> {
+    super::controls::breaking_text(text.to_owned())
+        .font_family(FontFamily::Monospace)
+        .font_size(size)
+}
+
 fn empty(kind: EmptyKind, icon: &'static str) -> impl IntoElement {
     column()
         .width(pct(100.0))
@@ -694,6 +707,7 @@ fn ghost(text: &str) -> Element<smudge::core::widget::Panel> {
     panel()
         .row()
         .height(px(22.0))
+        .shrink(0.0)
         .align_items(Align::Center)
         .padding_edges(insets(0.0, 8.0))
         .corner_radius(6.0)
@@ -781,7 +795,7 @@ fn diff_content(
         1 => Changes::of_file(changes.remove(0), &entry.path),
         _ => Changes::of_calls(changes, &entry.path),
     };
-    change_view(changes, DIFF_MAX_H, &entry.calls[0], page)
+    change_view(changes, diff_height, &entry.calls[0], page)
 }
 
 fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> AnyElement {
@@ -951,27 +965,27 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
                     .text_color(KAGE_FAINT),
             );
         } else {
-            tree =
-                tree.child(
-                    column()
-                        .padding_edges(insets(6.0, 10.0))
-                        .background(KAGE_DEEP)
-                        .children(read.content.lines().enumerate().map(|(line, text)| {
-                            row()
-                                .height(px(19.0))
-                                .align_items(Align::Center)
-                                .gap(Size::new(12.0, 0.0))
-                                .child(row().width(px(28.0)).justify_content(Justify::End).child(
-                                    mono((line + 1).to_string(), 12.0).text_color(KAGE_GHOST),
-                                ))
-                                .child(
-                                    mono(text.to_owned(), 12.0)
-                                        .max_lines(Some(1))
-                                        .min_width(px(0.0))
-                                        .grow(1.0),
-                                )
-                        })),
-                );
+            tree = tree.child(
+                column()
+                    .padding_edges(insets(6.0, 10.0))
+                    .background(KAGE_DEEP)
+                    .children(read.content.lines().enumerate().map(|(line, text)| {
+                        row()
+                            .min_height(px(19.0))
+                            .align_items(Align::Start)
+                            .gap(Size::new(12.0, 0.0))
+                            .child(
+                                row()
+                                    .width(px(28.0))
+                                    .shrink(0.0)
+                                    .justify_content(Justify::End)
+                                    .child(
+                                        mono((line + 1).to_string(), 12.0).text_color(KAGE_GHOST),
+                                    ),
+                            )
+                            .child(mono_lines(text, 12.0).min_width(px(0.0)).grow(1.0))
+                    })),
+            );
             if read.truncated {
                 tree = tree.child(
                     label("Truncated: the file is longer than the preview.")
@@ -1114,10 +1128,13 @@ fn agents_body(
         .filter(|(_, agent)| current.keeps(agent))
     {
         let kind = agent.name.clone().unwrap_or_else(|| "agent".to_owned());
-        let task = agent.task.clone().filter(|task| !task.trim().is_empty());
-        let (name, kind) = match task {
-            Some(task) => (task, kind),
-            None => (kind, String::new()),
+        let named = |text: &String| !text.trim().is_empty();
+        let task = agent.task.clone().filter(named);
+        let item = agent.swarm.as_ref().map(|swarm| swarm.item.clone());
+        let (name, kind) = match (item.filter(named), task) {
+            (Some(item), task) => (item, task.unwrap_or(kind)),
+            (None, Some(task)) => (task, kind),
+            (None, None) => (kind, String::new()),
         };
         let phase = AgentPhase::of(agent);
         let open = id.clone();
@@ -1355,7 +1372,7 @@ fn terminal_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> 
                         body =
                             body.child(mono("(no output)".to_owned(), 12.0).text_color(KAGE_FAINT));
                     }
-                    column().child(separator()).child(body)
+                    column().width(pct(100.0)).child(separator()).child(body)
                 })),
         );
     }
@@ -1367,21 +1384,31 @@ fn fetched_body(session: &Session) -> AnyElement {
         return empty(EmptyKind::NoFetches, "globe").into_any();
     };
     let text = super::tool_output::strip_ansi(&page.text);
+    let sheet = column()
+        .width(pct(100.0))
+        .padding_edges(insets(14.0, 18.0))
+        .gap(Size::new(0.0, 10.0));
+    let heading = |text: String| {
+        super::controls::breaking_text(text)
+            .font_size(18.0)
+            .font_weight(600)
+            .text_color(KAGE_INK_STRONG)
+    };
+    let address = mono_lines(&page.url, 11.0).text_color(KAGE_FAINT);
+    if page.failed {
+        return sheet
+            .child(heading("This page could not be fetched".to_owned()))
+            .child(address)
+            .child(label(text).font_size(13.0).text_color(KAGE_DANGER))
+            .into_any();
+    }
     let title = text
         .lines()
         .find_map(|line| line.trim().strip_prefix("# "))
         .unwrap_or(&page.url);
-    column()
-        .width(pct(100.0))
-        .padding_edges(insets(14.0, 18.0))
-        .gap(Size::new(0.0, 10.0))
-        .child(
-            label(title.to_owned())
-                .font_size(18.0)
-                .font_weight(600)
-                .text_color(KAGE_INK_STRONG),
-        )
-        .child(mono(page.url, 11.0).text_color(KAGE_FAINT))
+    sheet
+        .child(heading(title.to_owned()))
+        .child(address)
         .children(
             fetch_paragraphs(&text)
                 .into_iter()

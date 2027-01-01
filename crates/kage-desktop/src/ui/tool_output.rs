@@ -126,7 +126,7 @@ pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement
             Some(detail_head(icon, path.clone(), review)),
             change_view(
                 Changes::of_file(change, &path),
-                OUTPUT_MAX_H,
+                || OUTPUT_MAX_H,
                 &call.tool_call_id,
                 &page,
             ),

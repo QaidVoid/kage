@@ -1,10 +1,13 @@
 //! The workbench tabs, its right-side overlay and the settings dialog.
 
+use std::rc::Rc;
+
 use smudge::core::element::{Layer, Placement};
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
+use smudge::text::RichTextWrapExt;
 
 use super::brand;
 use super::bridge::{AppState, WorkbenchHandles};
@@ -41,6 +44,12 @@ pub const MID_W: f32 = 1180.0;
 #[must_use]
 pub fn workbench_overlays() -> bool {
     smudge::core::window::size().width <= MID_W
+}
+
+/// `text` that breaks a word at any place when it is longer than a line.
+pub(super) fn breaking_text(text: String) -> Element<RichText> {
+    let spans: Rc<[Span]> = Rc::from([Span::new(text, SpanStyle::default())]);
+    rich_text(spans).overflow_wrap_anywhere(true)
 }
 
 /// The label a tab carries, given its index.
@@ -142,8 +151,8 @@ pub fn wb_view_sized(
     let mut tabs = row()
         .grow(1.0)
         .min_width(px(0.0))
-        .clip(true)
-        .gap(Size::new(2.0, 0.0))
+        .wrap(true)
+        .gap(Size::new(2.0, 2.0))
         .align_items(Align::Center);
     for (index, name) in TABS.iter().enumerate() {
         let picked = tab.clone();
@@ -159,24 +168,35 @@ pub fn wb_view_sized(
         };
         let has_count = counts.clone();
         let count_value = counts.clone();
+        let after_icon = || {
+            row().padding_edges(smudge::core::style::Edges {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 6.0,
+            })
+        };
         let item = row()
-            .gap(Size::new(6.0, 0.0))
             .align_items(Align::Center)
             .child(icon(TAB_ICONS[index], 14.0, tint))
             .child(show(
                 move || active_name.get() == index,
-                move || label(*name).font_size(13.0).text_color(KAGE_INK_STRONG),
+                move || {
+                    after_icon().child(label(*name).font_size(13.0).text_color(KAGE_INK_STRONG))
+                },
             ))
             .child(show(
                 move || has_count.with(|values| values[index].is_some()),
                 move || {
                     let count_value = count_value.clone();
-                    label(move || {
-                        count_value.with(|values| values[index].clone().unwrap_or_default())
-                    })
-                    .font_family(FontFamily::Monospace)
-                    .font_size(10.0)
-                    .text_color(KAGE_FAINT)
+                    after_icon().child(
+                        label(move || {
+                            count_value.with(|values| values[index].clone().unwrap_or_default())
+                        })
+                        .font_family(FontFamily::Monospace)
+                        .font_size(10.0)
+                        .text_color(KAGE_FAINT),
+                    )
                 },
             ));
         let selected = tab.clone();
@@ -211,13 +231,14 @@ pub fn wb_view_sized(
     }
     let closer = open.clone();
     let strip = row()
-        .height(px(48.0))
+        .min_height(px(48.0))
+        .shrink(0.0)
         .align_items(Align::Center)
         .gap(Size::new(4.0, 0.0))
         .padding_edges(smudge::core::style::Edges {
-            top: 0.0,
+            top: 8.0,
             right: 4.0,
-            bottom: 0.0,
+            bottom: 8.0,
             left: 8.0,
         })
         .border_edges(smudge::core::style::Edges {
@@ -233,6 +254,7 @@ pub fn wb_view_sized(
                 .row()
                 .width(px(20.0))
                 .height(px(20.0))
+                .shrink(0.0)
                 .corner_radius(8.0)
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)

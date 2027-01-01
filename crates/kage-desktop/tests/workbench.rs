@@ -411,6 +411,19 @@ fn a_fetched_page_names_its_final_url_and_splits_its_text() {
     );
 }
 
+#[test]
+fn a_page_that_could_not_be_fetched_keeps_its_address() {
+    let page = ToolCallItem {
+        status: ToolCallStatus::Failed,
+        content: vec![content("connection refused")],
+        input: Some(json!({"url": "https://example.com/gone"})),
+        ..call("c1", ToolKind::Fetch, "web_fetch")
+    };
+    let entries = fetch_entries(&[TranscriptItem::ToolCall(page)]);
+    assert!(entries[0].failed);
+    assert_eq!(entries[0].url, "https://example.com/gone");
+}
+
 mod pointer {
     use std::rc::Rc;
 
@@ -603,6 +616,24 @@ mod pointer {
         press(&mut app, "Files");
         list(&mut app, &["newer.rs"]);
         visible(&app, "newer.rs");
+    }
+
+    #[test]
+    fn the_agents_of_a_swarm_carry_the_names_of_their_items() {
+        let (mut app, state) = mount();
+        press(&mut app, "Agents");
+        for (index, item) in ["store.rs", "client.rs"].into_iter().enumerate() {
+            update(
+                &mut app,
+                &state,
+                "parent",
+                json!({"sessionUpdate": "subagent_update", "subagentSessionId": item,
+                    "state": "running", "name": "explore", "task": "Review every module",
+                    "swarm": {"id": "batch", "item": item, "index": index, "total": 2}}),
+            );
+        }
+        visible(&app, "store.rs");
+        visible(&app, "client.rs");
     }
 
     #[test]

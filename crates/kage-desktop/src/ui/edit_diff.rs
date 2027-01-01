@@ -259,11 +259,16 @@ fn patch(text: &str) -> Option<EditDiff> {
     hunks.map(EditDiff::from_hunks)
 }
 
-/// Draws `changes`, at most `max_height` tall. It shows
+/// Draws `changes`, at most what `max_height` says tall. It shows
 /// both sides next to each other from [`SPLIT_WIDTH`] on. More than
 /// [`WHOLE_LINES`](kage_core::diff::WHOLE_LINES) lines open by pages, and `page` keeps the one the call
 /// `id` is at. The keyboard scrolls the focused diff.
-pub fn change_view(changes: Changes, max_height: f32, id: &str, page: &DiffPage) -> AnyElement {
+pub fn change_view(
+    changes: Changes,
+    max_height: fn() -> f32,
+    id: &str,
+    page: &DiffPage,
+) -> AnyElement {
     let changes = Rc::new(changes);
     let diff = &changes.diff;
     let mut body = column().width(pct(100.0)).background(KAGE_DEEP);
@@ -339,6 +344,13 @@ fn pager(
             page.set((id.clone(), next));
         }
     };
+    let button = |text, forward: bool| {
+        let (ends, shown) = (if forward { last } else { 0 }, at.clone());
+        let faded = at.clone();
+        action(text, turn(forward))
+            .disabled(move || shown() == ends)
+            .opacity(move || if faded() == ends { 0.4 } else { 1.0 })
+    };
     row()
         .width(pct(100.0))
         .padding_edges(Edges {
@@ -357,8 +369,8 @@ fn pager(
         .align_items(Align::Center)
         .child(label(shown).font_size(11.5).text_color(KAGE_MUTED))
         .child(spacer().grow(1.0))
-        .child(action("Previous", turn(false)))
-        .child(action("Next", turn(true)))
+        .child(button("Previous", false))
+        .child(button("Next", true))
 }
 
 /// One row of the list.
@@ -384,7 +396,7 @@ fn page_view(
     changes: &Rc<Changes>,
     range: Range<usize>,
     wide: bool,
-    max_height: f32,
+    max_height: fn() -> f32,
 ) -> AnyElement {
     let mut regions = Vec::new();
     let mut rows = Vec::new();
@@ -450,7 +462,11 @@ fn page_view(
     );
     let extent = scroll.clone();
     list.width(pct(100.0))
-        .height(move || px(extent.extent().clamp(DETAIL_LINE, max_height)))
+        .height(move || {
+            px(extent
+                .extent()
+                .clamp(DETAIL_LINE, max_height().max(DETAIL_LINE)))
+        })
         .role(Role::Group)
         .accessible_label(changes.name())
         .on_key(move |event| scroll_key(&scroll, DETAIL_LINE, event))

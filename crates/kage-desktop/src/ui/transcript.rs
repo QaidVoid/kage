@@ -1204,7 +1204,7 @@ fn selectable_text(text: String) -> Element<Panel> {
         || Rc::from([0_u8]),
         move |_| copied.clone(),
         move || {
-            label(text.clone())
+            super::controls::breaking_text(text.clone())
                 .text_color(ColorToken::TEXT)
                 .selectable(0_u8)
         },

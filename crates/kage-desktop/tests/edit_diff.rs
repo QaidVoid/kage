@@ -56,7 +56,7 @@ fn mount(diff: EditDiff, width: f32) -> App {
             let page = RwSignal::new((String::new(), 0));
             change_view(
                 Changes::of_file(diff, "src/main.rs"),
-                MAX_HEIGHT,
+                || MAX_HEIGHT,
                 "call",
                 &page,
             )
@@ -162,7 +162,6 @@ fn the_keyboard_scrolls_a_diff_and_turns_its_pages() {
     press(&mut app, Key::Home);
     assert!(rows(&app).contains(&"Added line 1".to_owned()));
 
-    press(&mut app, Key::Tab);
     press(&mut app, Key::Tab);
     press(&mut app, Key::Enter);
     assert!(shows(&app, "Lines 501 to 1,000 of 3,000"));

@@ -833,7 +833,7 @@ fn diff(files: &[FileDiff]) -> Element<Panel> {
         .width(pct(100.0))
         .padding_edges(vertical(4.0))
         .background(KAGE_DEEP)
-        .child(change_view(changes, OUTPUT_MAX_H, "", &page))
+        .child(change_view(changes, || OUTPUT_MAX_H, "", &page))
 }
 
 fn shown_path(file: &FileDiff) -> &str {

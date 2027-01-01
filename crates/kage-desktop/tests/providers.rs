@@ -919,6 +919,27 @@ fn the_connection_page_follows_the_connection() {
 }
 
 #[test]
+fn the_general_page_follows_a_preference_changed_elsewhere() {
+    let (mut app, state) = mount_at(0);
+    let on = |app: &App| {
+        let nodes = app.semantics_nodes().into_iter();
+        let mut named = nodes.filter(|node| node.label.as_deref() == Some("Vim mode"));
+        named.find_map(|node| node.checked)
+    };
+    let before = on(&app);
+    assert!(before.is_some());
+    let vim = state.store.borrow().prefs().vim;
+    state
+        .store
+        .borrow_mut()
+        .update_prefs(|prefs| prefs.vim = !vim);
+    sync(&mut app, &state);
+    app.frame();
+    assert_ne!(on(&app), before);
+    assert_eq!(state.store.borrow().prefs().vim, !vim);
+}
+
+#[test]
 fn the_keyboard_page_follows_the_preferences() {
     let (mut app, state) = mount_at(7);
     assert!(find(&app, "Steer a running turn").is_some());

@@ -1565,8 +1565,9 @@ fn engine_options_list_and_set_answer_with_every_option() {
         id: n(id),
         result: listed,
     });
-    let [Change::Options { options }] = changes.as_slice() else {
+    let [Change::Options { request, options }] = changes.as_slice() else {
         panic!("one options change: {changes:?}");
     };
+    assert_eq!(*request, id);
     assert_eq!(options[0].value, serde_json::json!(2));
 }

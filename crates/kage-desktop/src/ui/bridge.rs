@@ -594,24 +594,26 @@ impl AppState {
     pub fn refresh_settings(&self) {
         let store = self.store.borrow();
         self.permission_mode.set(store.permission_mode());
-        self.engine_options.set(
-            store
-                .engine_options()
-                .unwrap_or_default()
-                .iter()
-                .map(|option| OptionRow {
-                    name: option.name.clone(),
-                    label: super::settings::option_label(&option.name),
-                    doc: option.doc.clone(),
-                    value: option_value(&option.value),
-                    choices: option.values.clone(),
-                    min: option.min,
-                    max: option.max,
-                    configured: option.configured,
-                    rev: store.options_rev(),
-                })
-                .collect(),
-        );
+        if store.options_settled() {
+            self.engine_options.set(
+                store
+                    .engine_options()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|option| OptionRow {
+                        name: option.name.clone(),
+                        label: super::settings::option_label(&option.name),
+                        doc: option.doc.clone(),
+                        value: option_value(&option.value),
+                        choices: option.values.clone(),
+                        min: option.min,
+                        max: option.max,
+                        configured: option.configured,
+                        rev: store.options_rev(),
+                    })
+                    .collect(),
+            );
+        }
         self.engine_options_error
             .set(store.options_error().map(str::to_owned));
         self.providers.set(

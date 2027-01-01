@@ -290,3 +290,52 @@ fn holding_a_step_button_keeps_stepping_until_release() {
         "releasing a held button must not step once more"
     );
 }
+
+#[test]
+fn an_open_page_follows_an_edit_of_the_config_file() {
+    let (mut app, state) = settings_shell();
+    answer_options(&mut app, &state, fraction_option(0.7));
+
+    state.store.borrow_mut().absorb(Frame::Notification {
+        method: "_kage/models/changed".to_owned(),
+        params: json!({}),
+    });
+    let (id, _) = request(
+        state.store.borrow_mut().take_outgoing(),
+        "_kage/options/list",
+    );
+    state.store.borrow_mut().absorb(Frame::Success {
+        id,
+        result: fraction_option(0.5),
+    });
+    state.refresh_all();
+    app.frame();
+
+    assert_eq!(spin_button_value(&app, "Compact at"), "50%");
+    assert!(
+        set_requests(state.store.borrow_mut().take_outgoing()).is_empty(),
+        "what the engine reports is not written back"
+    );
+}
+
+#[test]
+fn a_refused_number_goes_back_to_the_value_in_effect() {
+    let (mut app, state) = settings_shell();
+    answer_options(&mut app, &state, fraction_option(0.7));
+    let field = spin_button(&app, "Compact at");
+    let more = button_beside(&app, "More", field);
+    click_at(&mut app, center(more));
+    assert_eq!(spin_button_value(&app, "Compact at"), "75%");
+
+    let (id, _) = request(
+        state.store.borrow_mut().take_outgoing(),
+        "_kage/options/set",
+    );
+    state.store.borrow_mut().absorb(Frame::Failure {
+        id,
+        error: kage_client::RpcError::new(-32000, "the file is read only"),
+    });
+    state.refresh_all();
+    app.frame();
+    assert_eq!(spin_button_value(&app, "Compact at"), "70%");
+}

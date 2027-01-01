@@ -256,9 +256,14 @@ pub enum Change {
         /// The providers with their models.
         providers: Vec<ModelProvider>,
     },
+    /// The host read its configuration again, so an earlier answer about
+    /// it may be out of date. The models are already asked for again.
+    Reloaded,
     /// A `_kage/options` answer arrived: every engine option a client
     /// can change, with its value in effect.
     Options {
+        /// The list or the write this answers.
+        request: u64,
         /// The options, in the engine's order.
         options: Vec<OptionEntry>,
     },
@@ -395,6 +400,7 @@ impl Change {
             | Self::Directory
             | Self::Config { .. }
             | Self::Models { .. }
+            | Self::Reloaded
             | Self::Options { .. }
             | Self::Tested { .. }
             | Self::ProviderDirectory { .. }

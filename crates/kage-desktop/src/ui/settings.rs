@@ -1174,6 +1174,34 @@ fn commit<T: Clone + PartialEq + 'static>(source: RwSignal<T>, write: impl Fn(T)
     });
 }
 
+/// The value of a control that starts at `start`, follows `source` and
+/// hands what the user sets to `write`. A value that comes from `source`
+/// is not written back.
+fn synced<T: Clone + PartialEq + 'static>(
+    start: T,
+    source: impl Fn() -> Option<T> + 'static,
+    write: impl Fn(T) + 'static,
+) -> RwSignal<T> {
+    let value = RwSignal::new(start.clone());
+    let known = Rc::new(RefCell::new(start));
+    let (shown, seen) = (value.clone(), Rc::clone(&known));
+    let _follow = RenderEffect::new(move || {
+        let Some(now) = source() else { return };
+        seen.replace(now.clone());
+        if shown.read(|shown| *shown != now) {
+            shown.set(now);
+        }
+    });
+    let set = value.clone();
+    let _write = RenderEffect::new(move || {
+        let now = set.get();
+        if known.replace(now.clone()) != now {
+            write(now);
+        }
+    });
+    value
+}
+
 /// Whether `name` is made of letters, digits, dashes and underscores.
 fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
@@ -1554,31 +1582,28 @@ pub(super) fn settings_box() -> Element<Panel> {
 
 /// A bordered row, with the control taking its own space at the right.
 fn preference_row(name: &str, hint: &str, control: impl IntoElement) -> Element<Panel> {
-    preference_row_badged(name, None, hint, control)
+    preference_row_badged(name, row(), hint, control)
 }
 
 /// The least room the text of a [`preference_row`] keeps beside its control.
 /// A control that leaves less goes below the text.
 const ROW_TEXT_WIDTH: f32 = 180.0;
 
-/// A [`preference_row`] whose name can carry a trailing badge, as the
-/// reference marks options set in `kage.config.stav`.
+/// A [`preference_row`] whose name `badge` follows.
 fn preference_row_badged(
     name: &str,
-    badge: Option<&str>,
+    badge: impl IntoElement,
     hint: &str,
     control: impl IntoElement,
 ) -> Element<Panel> {
-    let mut name_line = row()
+    let name_line = row()
         .gap(Size {
             width: 6.0,
             height: 0.0,
         })
         .align_items(Align::Center)
-        .child(label(name.to_owned()).font_size(13.0));
-    if let Some(badge) = badge {
-        name_line = name_line.child(small_badge(badge, Tone::plain()));
-    }
+        .child(label(name.to_owned()).font_size(13.0))
+        .child(badge);
     row()
         .wrap(true)
         .min_height(px(58.0))
@@ -1656,14 +1681,40 @@ fn toggle_switch(name: &str, value: RwSignal<bool>) -> Element<Panel> {
         .on_press(move || flip.update(|on| *on = !*on))
 }
 
+/// The value of a preference, which follows the store and is written to it.
+fn preference<T: Clone + PartialEq + 'static>(
+    store: &Rc<StoreCell>,
+    tick: &RwSignal<u64>,
+    read: impl Fn(&Prefs) -> T + 'static,
+    write: impl Fn(&mut Prefs, T) + 'static,
+) -> RwSignal<T> {
+    let start = read(store.borrow().prefs());
+    let (tick, source, store) = (tick.clone(), Rc::clone(store), Rc::clone(store));
+    synced(
+        start,
+        move || {
+            tick.get();
+            Some(read(source.borrow().prefs()))
+        },
+        move |value| {
+            let mut store = store.borrow_mut();
+            store.update_prefs(|prefs| write(prefs, value));
+        },
+    )
+}
+
 /// The whole preference row toggles its trailing switch.
-fn preference_toggle(store: &Rc<StoreCell>, spec: GeneralToggle, prefs: &Prefs) -> Element<Panel> {
-    let value = RwSignal::new(toggle_value(prefs, spec.label));
-    let store = Rc::clone(store);
-    commit(value.clone(), move |on| {
-        let mut store = store.borrow_mut();
-        store.update_prefs(|prefs| set_toggle_value(prefs, spec.label, on));
-    });
+fn preference_toggle(
+    store: &Rc<StoreCell>,
+    tick: &RwSignal<u64>,
+    spec: GeneralToggle,
+) -> Element<Panel> {
+    let value = preference(
+        store,
+        tick,
+        |prefs| toggle_value(prefs, spec.label),
+        |prefs, on| set_toggle_value(prefs, spec.label, on),
+    );
     let checked = value.clone();
     let indicator = switch_track(value.clone());
     preference_row(spec.label, spec.description, indicator)
@@ -1679,13 +1730,17 @@ fn preference_toggle(store: &Rc<StoreCell>, spec: GeneralToggle, prefs: &Prefs) 
 
 /// The card of System and one for every theme, the chosen one outlined.
 /// They follow the themes of the engine's machine.
-fn theme_cards(store: &Rc<StoreCell>, themes: RwSignal<Vec<UserTheme>>) -> AnyElement {
-    let theme = RwSignal::new(String::from(store.borrow().prefs().theme.clone()));
-    let store = Rc::clone(store);
-    commit(theme.clone(), move |name| {
-        let mut store = store.borrow_mut();
-        store.update_prefs(|prefs| prefs.theme = ThemeChoice::from(name));
-    });
+fn theme_cards(
+    store: &Rc<StoreCell>,
+    tick: &RwSignal<u64>,
+    themes: RwSignal<Vec<UserTheme>>,
+) -> AnyElement {
+    let theme = preference(
+        store,
+        tick,
+        |prefs| String::from(prefs.theme.clone()),
+        |prefs, name| prefs.theme = ThemeChoice::from(name),
+    );
     let key = themes.clone();
     rebuild_on(
         move || format!("{:?}", key.get()),
@@ -1708,7 +1763,7 @@ fn theme_cards(store: &Rc<StoreCell>, themes: RwSignal<Vec<UserTheme>>) -> AnyEl
 /// General: theme cards and the two System picks, then grouped app preferences.
 fn general(handles: &super::bridge::SettingsState) -> AnyElement {
     let store = &handles.store;
-    let prefs = store.borrow().prefs().clone();
+    let tick = &handles.engine_tick;
     let mut picks = settings_box();
     for (dark, name, hint, picked) in [
         (
@@ -1737,7 +1792,7 @@ fn general(handles: &super::bridge::SettingsState) -> AnyElement {
         let control = theme_select_control(name, picked.clone(), themes);
         picks = picks.child(preference_row(name, hint, control));
     }
-    let cards = theme_cards(store, handles.user_themes.clone());
+    let cards = theme_cards(store, tick, handles.user_themes.clone());
     let mut content = column()
         .child(settings_group("Appearance", cards))
         .child(panel().height(px(10.0)))
@@ -1749,7 +1804,7 @@ fn general(handles: &super::bridge::SettingsState) -> AnyElement {
     ] {
         let mut rows = settings_box();
         for &spec in specs {
-            rows = rows.child(preference_toggle(store, spec, &prefs));
+            rows = rows.child(preference_toggle(store, tick, spec));
         }
         content = content.child(settings_group(title, rows));
     }
@@ -1759,8 +1814,8 @@ fn general(handles: &super::bridge::SettingsState) -> AnyElement {
 /// Agent and Sessions: the engine's options, grouped as the reference
 /// groups them, each written back on change.
 ///
-/// The rows read the options signal, so a fresh answer from the engine
-/// redraws the page. Each row is keyed by name so a value updates in place.
+/// The controls follow the options signal, so a fresh answer from the
+/// engine shows in the rows that are open.
 fn agents(
     store: &Rc<StoreCell>,
     options: &RwSignal<Vec<OptionRow>>,
@@ -1820,17 +1875,13 @@ fn agents(
             move || !rows_condition.with(|options| options.is_empty()),
             move || {
                 let list = build_rows.with(|options| options.clone());
-                let find = |name: &str| {
-                    list.iter()
-                        .find(|option| option.name == name)
-                        .cloned()
-                };
+                let find = |name: &str| list.iter().find(|option| option.name == name);
                 let mut page = column();
                 let mut other = settings_box();
                 let mut has_other = false;
                 for option in list.iter().filter(|option| is_unlisted_option(option)) {
                     has_other = true;
-                    other = other.child(option_row(&rows_store, option.clone()));
+                    other = other.child(option_row(&rows_store, &build_rows, option));
                 }
                 for (title, names) in ENGINE_OPTION_GROUPS {
                     let mut rows = settings_box();
@@ -1838,7 +1889,7 @@ fn agents(
                     for (name, _) in names {
                         if let Some(option) = find(name) {
                             found = true;
-                            rows = rows.child(option_row(&rows_store, option));
+                            rows = rows.child(option_row(&rows_store, &build_rows, option));
                         }
                     }
                     if found {
@@ -1864,20 +1915,35 @@ fn agents(
         .into_any()
 }
 
-/// The control of one engine option: segments for a choice, a switch for
-/// on or off, a stepper for a number, and the raw value for anything else.
-fn option_row(store: &Rc<StoreCell>, option: OptionRow) -> Element<Panel> {
-    let name = option.name.clone();
+/// The row of one engine option: segments or a list for a choice, a switch
+/// for on or off, a stepper for a number, and the raw value for anything
+/// else. It follows what `options` says about it.
+fn option_row(
+    store: &Rc<StoreCell>,
+    options: &RwSignal<Vec<OptionRow>>,
+    option: &OptionRow,
+) -> Element<Panel> {
+    let reported = {
+        let (options, name) = (options.clone(), option.name.clone());
+        move || {
+            options.with(|options| {
+                let option = options.iter().find(|option| option.name == name);
+                option.cloned()
+            })
+        }
+    };
+    let set = {
+        let (store, name) = (Rc::clone(store), option.name.clone());
+        move |value| store.borrow_mut().set_engine_option(&name, value)
+    };
+    let source = reported.clone();
     let control = if !option.choices.is_empty() {
         let choices = option.choices.clone();
-        let selected = RwSignal::new(option.value.clone());
-        let store = Rc::clone(store);
-        let name_write = name.clone();
-        commit(selected.clone(), move |choice| {
-            store
-                .borrow_mut()
-                .set_engine_option(&name_write, serde_json::Value::from(choice));
-        });
+        let selected = synced(
+            option.value.clone(),
+            move || source().map(|option| option.value),
+            move |choice| set(serde_json::Value::from(choice)),
+        );
         if choices.len() > MAX_SEGMENTS {
             let labelled = move || {
                 let choices = choices.iter();
@@ -1890,45 +1956,37 @@ fn option_row(store: &Rc<StoreCell>, option: OptionRow) -> Element<Panel> {
             choice_segments(&choices, selected).into_any()
         }
     } else if let Ok(on) = option.value.parse::<bool>() {
-        let value = RwSignal::new(on);
-        let store = Rc::clone(store);
-        commit(value.clone(), move |on| {
-            store
-                .borrow_mut()
-                .set_engine_option(&name, serde_json::Value::from(on));
-        });
+        let value = synced(
+            on,
+            move || source()?.value.parse().ok(),
+            move |on| set(serde_json::Value::from(on)),
+        );
         toggle_switch(&option.label, value).into_any()
     } else if let Ok(number) = option.value.trim().parse::<f64>() {
-        let value = RwSignal::new(number);
-        let store = Rc::clone(store);
-        let name_write = name.clone();
-        commit(value.clone(), move |number| {
-            store
-                .borrow_mut()
-                .set_engine_option(&name_write, stepper_json(&name_write, number));
-        });
-        let fraction = stepper_is_fraction(&name);
-        let bounds = if fraction {
+        let name = option.name.clone();
+        let value = synced(
+            number,
+            move || source()?.value.trim().parse().ok(),
+            move |number| set(stepper_json(&name, number)),
+        );
+        let bound = |bound: Option<i64>, open: i64| bound.unwrap_or(open) as f64;
+        let bounds = if stepper_is_fraction(&option.name) {
             (0.0, 1.0)
         } else {
-            (
-                option
-                    .min
-                    .map(|bound| bound as f64)
-                    .unwrap_or(i64::MIN as f64),
-                option
-                    .max
-                    .map(|bound| bound as f64)
-                    .unwrap_or(i64::MAX as f64),
-            )
+            (bound(option.min, i64::MIN), bound(option.max, i64::MAX))
         };
-        number_stepper(&name, value, bounds).into_any()
+        number_stepper(&option.name, value, bounds).into_any()
     } else {
-        small_badge(option.value.clone(), Tone::plain()).into_any()
+        let shown = option.value.clone();
+        label(move || source().map_or_else(|| shown.clone(), |option| option.value))
+            .font_size(12.0)
+            .text_color(KAGE_MUTED)
+            .into_any()
     };
+    let configured = move || reported().is_some_and(|option| option.configured);
     preference_row_badged(
         &option.label,
-        option.configured.then_some("set in config"),
+        show(configured, || small_badge("set in config", Tone::plain())),
         &option.doc,
         control,
     )
@@ -2002,27 +2060,48 @@ fn choice_segments(choices: &[String], selected: RwSignal<String>) -> Element<Pa
 fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Element<Panel> {
     let step = stepper_step(name);
     let name = Rc::new(str::to_owned(name));
-    let text = RwSignal::new(stepper_display(&name, value.get()));
+    let start = stepper_display(&name, value.get());
+    let text = RwSignal::new(start.clone());
+    // What the field was given last, so only other text counts as typed.
+    let given = Rc::new(RefCell::new(start));
+    let give = {
+        let (text, given) = (text.clone(), Rc::clone(&given));
+        move |shown: String| {
+            given.replace(shown.clone());
+            text.set(shown);
+        }
+    };
+    let editing = Rc::new(Cell::new(false));
+    let _follow = RenderEffect::new({
+        let (name, value) = (Rc::clone(&name), value.clone());
+        let (give, editing) = (give.clone(), Rc::clone(&editing));
+        move || {
+            let now = value.get();
+            if !editing.get() {
+                give(stepper_display(&name, now));
+            }
+        }
+    });
     let commit_typed = Rc::new({
         let name = Rc::clone(&name);
         let text = text.clone();
         let value = value.clone();
+        let give = give.clone();
         move || {
             let (now, typed) = (value.get(), text.get());
-            let untouched =
-                typed == stepper_display(&name, now) || typed == stepper_edit_text(&name, now);
+            let untouched = typed == *given.borrow();
             if !untouched && let Some(number) = stepper_parse(&name, &typed) {
                 let next = number.clamp(bounds.0, bounds.1);
                 if now != next {
                     value.set(next);
                 }
             }
-            text.set(stepper_display(&name, value.get()));
+            give(stepper_display(&name, value.get()));
         }
     });
     let step_to: Rc<dyn Fn(f64)> = Rc::new({
         let name = Rc::clone(&name);
-        let text = text.clone();
+        let give = give.clone();
         let value = value.clone();
         let commit_typed = Rc::clone(&commit_typed);
         move |amount: f64| {
@@ -2033,13 +2112,13 @@ fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Eleme
             }
             // The text shows the step at once, so a hold reads the value
             // it just wrote rather than the number before.
-            text.set(stepper_display(&name, value.get()));
+            give(stepper_display(&name, value.get()));
         }
     });
     let field = {
         let name = Rc::clone(&name);
         let commit_typed = Rc::clone(&commit_typed);
-        let (key_name, key_text) = (Rc::clone(&name), text.clone());
+        let (key_name, give) = (Rc::clone(&name), give.clone());
         let (range_value, key_value) = (value.clone(), value.clone());
         text_input(text.clone())
             .grow(1.0)
@@ -2067,7 +2146,7 @@ fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Eleme
                         Handled::Yes
                     }
                     Key::Escape => {
-                        key_text.set(stepper_display(&key_name, key_value.get()));
+                        give(stepper_display(&key_name, key_value.get()));
                         Handled::Yes
                     }
                     _ => Handled::No,
@@ -2081,12 +2160,12 @@ fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Eleme
         .clip(true)
         .on_focus_within({
             let name = Rc::clone(&name);
-            let text = text.clone();
             let value = value.clone();
             let commit_typed = Rc::clone(&commit_typed);
             move |inside| {
+                editing.set(inside);
                 if inside {
-                    text.set(stepper_edit_text(&name, value.get()));
+                    give(stepper_edit_text(&name, value.get()));
                 } else {
                     commit_typed();
                 }
@@ -4357,32 +4436,24 @@ fn permissions(
         height: 8.0,
     });
     if let Some(option) = options_for(store, "mode") {
-        let current = mode.read(|mode| mode.clone()).unwrap_or_default();
-        let selected = RwSignal::new(
-            option
-                .options
-                .iter()
-                .position(|choice| choice.value == current)
-                .unwrap_or(0),
+        let (store, mode) = (Rc::clone(store), mode.clone());
+        let selected = synced(
+            mode.get().unwrap_or_default(),
+            move || mode.get(),
+            move |mode| {
+                store.borrow_mut().set_permission(&mode);
+            },
         );
-        let choices = option.options.clone();
-        let store = Rc::clone(store);
-        let commit_choices = choices.clone();
-        commit(selected.clone(), move |index| {
-            if let Some(choice) = commit_choices.get(index) {
-                store.borrow_mut().set_permission(&choice.value);
-            }
-        });
         let mut cards = row().wrap(true).gap(Size {
             width: 10.0,
             height: 10.0,
         });
-        for (index, choice) in choices.iter().enumerate() {
+        for choice in &option.options {
             cards = cards.child(mode_card(
                 choice.name.clone(),
                 choice.description.clone(),
                 selected.clone(),
-                index,
+                choice.value.clone(),
             ));
         }
         content = content.child(settings_group("This session", cards));
@@ -4703,13 +4774,12 @@ fn rules_table(store: &Rc<StoreCell>, rules: &RwSignal<Vec<ToolRuleRow>>) -> Any
 fn mode_card(
     name: String,
     description: Option<String>,
-    selected: RwSignal<usize>,
-    index: usize,
+    picked: RwSignal<String>,
+    mode: String,
 ) -> Element<Panel> {
-    let picked = selected.clone();
     let is_on = {
-        let picked = picked.clone();
-        move || picked.get() == index
+        let (picked, mode) = (picked.clone(), mode.clone());
+        move || picked.with(|picked| *picked == mode)
     };
     let checked = is_on.clone();
     let border = {
@@ -4753,7 +4823,7 @@ fn mode_card(
         .accessible_checked(move || Checked::from(checked()))
         .activate_on_keys()
         .cursor(Cursor::Pointer)
-        .on_press(move || picked.set(index))
+        .on_press(move || picked.set(mode.clone()))
         .child(
             row()
                 .align_items(Align::Center)

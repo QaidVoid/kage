@@ -1974,7 +1974,7 @@ impl Client {
             "_kage/ui/update" => self.apply_ui_update(params),
             "_kage/models/changed" => {
                 self.models_list();
-                Vec::new()
+                vec![Change::Reloaded]
             }
             "_kage/config/changed" => vec![Change::ConfigChanged],
             "_kage/sessions/changed" => {
@@ -3659,6 +3659,7 @@ fn settings_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
         Pending::Options => match answer::<OptionsResponse>(id, result, "_kage/options result") {
             Err(failed) => failed,
             Ok(answer) => vec![Change::Options {
+                request: id,
                 options: answer.options,
             }],
         },

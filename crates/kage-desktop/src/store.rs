@@ -431,6 +431,8 @@ pub struct Store {
     /// Config writes by request id: `None` while in flight, then
     /// whether the engine took the write.
     writes: HashMap<u64, Option<Result<(), String>>>,
+    /// The option writes the engine has not answered.
+    option_writes: HashSet<u64>,
     /// The writes of new shortcuts the engine has not answered.
     shortcut_writes: HashSet<u64>,
     /// The keys as the host last sent them.
@@ -544,6 +546,7 @@ impl Store {
             boot_asked: false,
             options_error: None,
             writes: HashMap::new(),
+            option_writes: HashSet::new(),
             shortcut_writes: HashSet::new(),
             shortcuts: Shortcuts::default(),
             shortcuts_rev: 0,
@@ -1269,6 +1272,7 @@ impl Store {
         }
         if changes.contains(&Change::Connection) {
             self.boot_asked = false;
+            self.option_writes.clear();
             self.leave_host_prefs();
             self.gate = gate::check(self.client.state());
             self.gate_dismissed = false;
@@ -1444,6 +1448,7 @@ impl Store {
                         self.note(NoticeTone::Error, format!("{failed}: {}", error.message));
                         self.options_rev += 1;
                     }
+                    self.option_writes.remove(request);
                     if self.options_request == Some(*request) {
                         self.options_request = None;
                         self.options_error = Some(error.message.clone());
@@ -1537,7 +1542,14 @@ impl Store {
                     self.tests.insert(*request, Some(result.clone()));
                 }
                 Change::KeySaved { .. } => self.ask_config(),
-                Change::Options { options } => {
+                Change::Reloaded => {
+                    self.ask_config();
+                    if self.engine_options.is_some() {
+                        self.ask_engine_options();
+                    }
+                }
+                Change::Options { request, options } => {
+                    self.option_writes.remove(request);
                     self.engine_options = Some(options.clone());
                     self.options_request = None;
                     self.options_error = None;
@@ -2396,8 +2408,16 @@ impl Store {
     /// Stores engine option `name` in the user config; the answer
     /// refreshes [`Store::engine_options`], a refusal toasts.
     pub fn set_engine_option(&mut self, name: &str, value: serde_json::Value) {
-        let request = self.client.set_engine_option(name, value);
-        self.expect(request, "The setting was not saved");
+        let id = self.client.set_engine_option(name, value);
+        self.option_writes.insert(id);
+        self.expect(id, "The setting was not saved");
+    }
+
+    /// Whether the engine answered every [`Store::set_engine_option`], so
+    /// [`Store::engine_options`] is not behind what the user picked.
+    #[must_use]
+    pub fn options_settled(&self) -> bool {
+        self.option_writes.is_empty()
     }
 
     /// Replaces the user config entry at `path` with `value`, or removes

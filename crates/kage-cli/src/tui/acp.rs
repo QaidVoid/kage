@@ -2399,6 +2399,7 @@ impl Pump {
             | Change::PromptReturned { .. }
             | Change::Replaced { .. }
             | Change::ProviderDirectory { .. }
+            | Change::Reloaded
             | Change::Registry { .. }
             | Change::RegistryInstalled { .. }
             | Change::SessionsChanged

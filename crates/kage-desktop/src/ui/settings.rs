@@ -3228,81 +3228,64 @@ impl ProviderPanel {
             .into_any()
     }
 
+    /// The providers that are ready and those that need a key, built again
+    /// whenever one of them changes.
     fn groups(&self) -> AnyElement {
-        let this = self.clone();
-        let mut list = column().width(pct(100.0)).gap(Size {
-            width: 0.0,
-            height: 8.0,
-        });
-        for (title, needs) in [("Ready", false), ("Needs a key", true)] {
-            list = list.child(
-                show(
-                    {
-                        let this = this.clone();
-                        move || {
-                            this.detail_rows()
-                                .iter()
-                                .any(|row| row.needs_key() == needs)
-                        }
-                    },
-                    {
-                        let this = this.clone();
-                        move || {
-                            let count = {
-                                let this = this.clone();
-                                move || {
-                                    this.detail_rows()
-                                        .iter()
-                                        .filter(|row| row.needs_key() == needs)
-                                        .count()
-                                }
-                            };
-                            let rows = {
-                                let this = this.clone();
-                                move || {
-                                    this.detail_rows()
-                                        .into_iter()
-                                        .filter(|row| row.needs_key() == needs)
-                                        .collect::<Vec<_>>()
-                                }
-                            };
-                            column()
-                                .width(pct(100.0))
-                                .gap(Size {
-                                    width: 0.0,
-                                    height: 6.0,
-                                })
-                                .child(subgroup(format!("{title} \u{b7} {}", count())))
-                                .child(
-                                    settings_box().child(
-                                        for_each(rows, |row| row.id.clone(), {
-                                            let this = this.clone();
-                                            move |entry| this.row(entry)
-                                        })
-                                        .column(),
-                                    ),
-                                )
-                                .child(panel().height(px(6.0)))
-                        }
-                    },
-                )
-                .width(pct(100.0)),
-            );
-        }
-        list.into_any()
+        let listed = {
+            let this = self.clone();
+            move || -> Vec<(usize, super::settings_data::ProviderRow)> {
+                let rows = this.detail_rows().into_iter();
+                rows.map(|row| (this.served(&row), row)).collect()
+            }
+        };
+        let (key, this) = (listed.clone(), self.clone());
+        rebuild_on(
+            move || format!("{:?}", key()),
+            move || {
+                let mut list = column().width(pct(100.0)).gap(Size {
+                    width: 0.0,
+                    height: 8.0,
+                });
+                let (waiting, ready): (Vec<_>, Vec<_>) =
+                    listed().into_iter().partition(|(_, row)| row.needs_key());
+                for (title, rows) in [("Ready", ready), ("Needs a key", waiting)] {
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let heading = format!("{title} \u{b7} {}", rows.len());
+                    let rows = rows.into_iter().map(|(served, row)| this.row(row, served));
+                    list = list.child(
+                        column()
+                            .width(pct(100.0))
+                            .gap(Size {
+                                width: 0.0,
+                                height: 6.0,
+                            })
+                            .child(subgroup(heading))
+                            .child(settings_box().child(column().width(pct(100.0)).children(rows)))
+                            .child(panel().height(px(6.0))),
+                    );
+                }
+                list.into_any()
+            },
+        )
+        .into_any()
     }
 
-    fn row(&self, entry: super::settings_data::ProviderRow) -> AnyElement {
+    /// How many models of `entry` sessions can run.
+    fn served(&self, entry: &super::settings_data::ProviderRow) -> usize {
+        self.store
+            .borrow()
+            .models()
+            .and_then(|catalog| catalog.iter().find(|provider| provider.id == entry.id))
+            .map_or(entry.models.len(), |provider| provider.models.len())
+    }
+
+    fn row(&self, entry: super::settings_data::ProviderRow, served: usize) -> AnyElement {
         let this = self.clone();
         let protocol = entry.protocol.clone().unwrap_or_default();
         let has_protocol = entry.protocol.is_some();
         let needs_key = entry.needs_key();
-        let runnable = self
-            .store
-            .borrow()
-            .models()
-            .and_then(|catalog| catalog.iter().find(|provider| provider.id == entry.id))
-            .map_or(entry.models.len(), |provider| provider.models.len());
         let meta = {
             let mut parts = Vec::new();
             if needs_key {
@@ -3316,7 +3299,7 @@ impl ProviderPanel {
             if let Some(url) = &entry.base_url {
                 parts.push(url.clone());
             }
-            match runnable {
+            match served {
                 0 => {}
                 1 => parts.push("1 model".to_owned()),
                 n => parts.push(format!("{n} models")),

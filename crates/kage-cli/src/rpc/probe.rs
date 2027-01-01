@@ -525,8 +525,13 @@ fn list_models(id: &str, target: &Target) -> ConfigTestResult {
     let mut response = match response {
         Ok(response) => response,
         Err(error) => {
+            let message = if started.elapsed() >= TIMEOUT {
+                format!("GET {url}: no answer within {}s", TIMEOUT.as_secs())
+            } else {
+                format!("GET {url} failed: {error}")
+            };
             return ConfigTestResult {
-                message: format!("GET {url} failed: {error}"),
+                message,
                 millis,
                 ..ConfigTestResult::default()
             };

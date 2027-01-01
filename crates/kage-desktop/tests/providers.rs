@@ -684,6 +684,37 @@ fn saving_a_form_keeps_arguments_that_lines_cannot_show() {
 }
 
 #[test]
+fn a_provider_changed_elsewhere_shows_its_new_address_and_models() {
+    let (mut app, state) = mount();
+    let ready = |app: &App| (1..20).find(|n| find(app, &format!("Ready \u{b7} {n}")).is_some());
+    let before = ready(&app).expect("some are ready");
+    let path = json!(["providers", "custom", "mine"]);
+    let path = path.as_array().expect("a path");
+    for (url, models, shown) in [
+        (
+            "http://one/v1",
+            json!([{"id": "a"}]),
+            "http://one/v1 \u{b7} 1 model",
+        ),
+        (
+            "http://two/v1",
+            json!([{"id": "a"}, {"id": "b"}]),
+            "http://two/v1 \u{b7} 2 models",
+        ),
+    ] {
+        let provider = json!({"kind": "openai", "base_url": url, "models": models});
+        write_config(path, Some(provider));
+        state.store.borrow_mut().absorb(Frame::Notification {
+            method: "_kage/config/changed".to_owned(),
+            params: json!({}),
+        });
+        sync(&mut app, &state);
+        assert!(find(&app, shown).is_some(), "{shown}");
+        assert_eq!(ready(&app), Some(before + 1));
+    }
+}
+
+#[test]
 fn an_agent_changed_elsewhere_opens_with_its_new_command() {
     let (mut app, state) = mount();
     let path = json!(["acp", "agents", "codex", "command"]);

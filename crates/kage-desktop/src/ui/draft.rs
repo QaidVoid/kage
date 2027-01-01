@@ -278,7 +278,7 @@ impl ComposerDraft {
     pub(super) fn paste_image(&self, store: &Rc<StoreCell>) {
         let (draft, store) = (self.clone(), Rc::clone(store));
         clipboard::read(move |text| {
-            if text.is_none() {
+            if text.is_none_or(|text| text.is_empty()) {
                 draft.read_image(&store, |_| ());
             }
         });

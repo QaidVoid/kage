@@ -1597,7 +1597,10 @@ pub(super) fn list_page(
         .map(|s| SessionInfo {
             session_id: s.id.to_string(),
             cwd: s.cwd.display().to_string(),
-            title: s.title,
+            title: s
+                .title
+                .clone()
+                .or_else(|| s.label().map(|prompt| crate::truncate_one_line(prompt, 60))),
             updated_at: Some(
                 s.updated_at
                     .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),

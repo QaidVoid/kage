@@ -1809,15 +1809,10 @@ pub(crate) fn print_session_table<W: Write>(out: &mut W, summaries: &[SessionSum
             .format("%Y-%m-%d %H:%M")
             .to_string();
         let model = &s.model;
-        let title = s
-            .title
-            .as_deref()
-            .or(s.first_user_prompt.as_deref())
-            .or(s.last_user_prompt.as_deref())
-            .map_or_else(
-                || "(untitled session)".to_owned(),
-                |text| truncate_one_line(text, 60),
-            );
+        let title = s.label().map_or_else(
+            || "(untitled session)".to_owned(),
+            |text| truncate_one_line(text, 60),
+        );
         let _ = writeln!(out, "{id_short:<8}  {created:<16}  {model:<32}  {title}");
     }
 }

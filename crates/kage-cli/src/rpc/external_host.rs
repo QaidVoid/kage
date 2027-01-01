@@ -230,12 +230,12 @@ fn trusted_agent(name: &str, cwd: &str) -> Result<AcpAgent, RpcError> {
     let mut config = Config::load_layered(Path::new(cwd))
         .map_err(|e| RpcError::internal(format!("cannot load configuration for {cwd}: {e}")))?;
     crate::packages::add_acp_agents(&mut config);
-    config
-        .acp
-        .agents
-        .get(name)
-        .cloned()
-        .ok_or_else(|| RpcError::new(-32602, format!("unknown external agent {name}")))
+    config.acp.agents.get(name).cloned().ok_or_else(|| {
+        RpcError::new(
+            -32602,
+            format!("unknown external agent {name}: it is not in the acp.agents setting"),
+        )
+    })
 }
 
 // The recorded working directory and backend identity of an external

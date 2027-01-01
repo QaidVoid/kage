@@ -27,7 +27,7 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 
-use crate::entry::{EntryId, Header, SessionEntry, SessionId};
+use crate::entry::{EntryId, ExternalAcpPresentation, Header, SessionEntry, SessionId};
 use crate::error::SessionError;
 
 /// Kind of the [`SessionEntry::Custom`] entry that marks a session an
@@ -169,14 +169,13 @@ pub struct SessionSummary {
     pub parent_session: Option<SessionId>,
     /// Text of the most recent user message, if any.
     pub last_user_prompt: Option<String>,
-    /// Text of the first user message, from the head probe. The label
-    /// a picker falls back to when no title was ever generated: stable
-    /// for the session's life, unlike [`Self::last_user_prompt`].
+    /// Text of the first user message, or of the first prompt to an
+    /// external agent, from the head probe.
     #[serde(default)]
     pub first_user_prompt: Option<String>,
     /// Generated session title, from the last `Title` entry on the
-    /// file's active branch. `None` for pre-title sessions; callers fall
-    /// back to [`Self::last_user_prompt`] for a label.
+    /// file's active branch. `None` until the session has one. Lists show
+    /// [`Self::label`].
     pub title: Option<String>,
     /// Agent definition name when an `agent` call started this session,
     /// read from the [`AGENT_ENTRY_KIND`] entry wherever it sits, so a
@@ -186,6 +185,19 @@ pub struct SessionSummary {
     /// absent for native sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<String>,
+}
+
+impl SessionSummary {
+    /// What a list shows for the session: its title, else its first prompt,
+    /// which stays the same for the session's life, else its latest one.
+    /// `None` for a session without any.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        self.title
+            .as_deref()
+            .or(self.first_user_prompt.as_deref())
+            .or(self.last_user_prompt.as_deref())
+    }
 }
 
 /// The JSON index of summaries older builds kept in the sessions
@@ -471,6 +483,14 @@ fn summarize_from(path: &Path, before: Option<(u64, Option<String>)>) -> Option<
                 {
                     first_user_prompt = first_text(&m.message)
                         .map(|text| text.chars().take(PROMPT_CHARS).collect());
+                }
+            }
+            Some(b"custom") if first_user_prompt.is_none() => {
+                if let Ok(SessionEntry::Custom(custom)) = serde_json::from_slice(line)
+                    && let Ok(Some(ExternalAcpPresentation::Prompt { text })) =
+                        ExternalAcpPresentation::from_custom(&custom)
+                {
+                    first_user_prompt = Some(text.as_str().chars().take(PROMPT_CHARS).collect());
                 }
             }
             _ => {}

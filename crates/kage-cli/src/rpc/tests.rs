@@ -3614,7 +3614,7 @@ fn unknown_external_session_is_refused_instead_of_opening_an_engine_session() {
 }
 
 #[test]
-fn restoring_an_external_session_with_an_unknown_backend_is_refused() {
+fn an_external_session_of_an_unknown_agent_is_listed_by_its_prompt_and_not_restored() {
     if !external::SUPPORTED {
         return;
     }
@@ -3637,7 +3637,11 @@ fn restoring_an_external_session_with_an_unknown_backend_is_refused() {
         parent_session: None,
         parent_entry: None,
     };
-    let source = record_header(dir.path(), header, &[]);
+    let prompt = kage_session::entry::ExternalAcpPresentation::Prompt {
+        text: kage_session::entry::PresentationText::new("Fix the parser".into()).unwrap(),
+    };
+    let entries = [prompt.into_entry(EntryId::new(), chrono::Utc::now())];
+    let source = record_header(dir.path(), header, &entries);
     let h = serve(Vec::new(), dir.path(), dir.path());
     let params = serde_json::json!({
         "sessionId": source,
@@ -3647,6 +3651,11 @@ fn restoring_an_external_session_with_an_unknown_backend_is_refused() {
     let err = h.client.request("session/load", params).unwrap_err();
     assert_eq!(err.code, -32602);
     assert!(err.message.contains("unknown external agent"), "{err:?}");
+    let page = h
+        .client
+        .request("session/list", serde_json::json!({}))
+        .unwrap();
+    assert_eq!(page["sessions"][0]["title"], "Fix the parser");
 }
 
 #[test]

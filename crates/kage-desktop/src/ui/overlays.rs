@@ -5,6 +5,7 @@
 //! before building, so the smudge closures can live for the whole app. The
 //! pure types at the top are what the tests exercise: they hold no widget.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -152,6 +153,34 @@ pub const SUGGESTIONS: [(&str, Option<(&str, &str)>); 4] = [
     ),
     ("Delegate a docs check to subagents", None),
 ];
+
+/// Turns on the mode of a pressed suggestion card, which `option` names, in
+/// place of the one `suggested` says the card before it turned on. Swarm
+/// mode asks first where the user wants that.
+fn take_mode(
+    state: &AppState,
+    suggested: &Cell<Option<&'static str>>,
+    option: Option<&'static str>,
+) {
+    let mut store = state.store.borrow_mut();
+    match suggested.take() {
+        Some("swarm") => _ = store.set_option("swarm", "off"),
+        Some(_) => _ = store.exit_plan(),
+        None => {}
+    }
+    let on = match option {
+        Some("swarm") if store.swarm_on() => false,
+        Some("swarm") => store.prefs().confirm_swarm || store.set_option("swarm", "on"),
+        Some(_) => store.enter_plan(),
+        None => false,
+    };
+    let asks = on && option == Some("swarm") && store.prefs().confirm_swarm;
+    drop(store);
+    suggested.set(option.filter(|_| on));
+    if asks {
+        state.swarm_dialog_open.set(true);
+    }
+}
 
 /// The splash mark's height, the egui design's 44px.
 pub const SPLASH_MARK_PX: f32 = 44.0;
@@ -641,14 +670,12 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
             let project_open = app.welcome_project_open.clone();
             let project = app.project_name.clone();
             let projects = app.projects.clone();
-            let draft = app.draft.clone();
             let store = Rc::clone(&app.store);
             let picker_open = app.folder_browser_open.clone();
             let picker_path = app.folder_browser_path.clone();
             let picker_listing = app.folder_browser_listing.clone();
             let picker_asked = app.folder_browser_asked.clone();
 
-            let welcome_focus = app.composer_focus.clone();
             let hint_keys = app.keys.clone();
 
             let toggle = {
@@ -820,9 +847,8 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 );
 
             let cards = {
-                let draft = draft.clone();
-                let welcome_focus = welcome_focus.clone();
-                let store = Rc::clone(&store);
+                let app = Rc::clone(&app);
+                let suggested = Rc::new(Cell::new(None));
                 let icons = ["lightbulb", "waypoints", "list-todo", "file-text"];
                 move || {
                     let mut cards = grid([Track::Fr(1.0), Track::Fr(1.0)])
@@ -832,9 +858,8 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                             height: 8.0,
                         });
                     for (index, (text, option)) in SUGGESTIONS.iter().enumerate() {
-                        let draft = draft.clone();
-                        let welcome_focus = welcome_focus.clone();
-                        let store = Rc::clone(&store);
+                        let app = Rc::clone(&app);
+                        let suggested = Rc::clone(&suggested);
                         let text = *text;
                         let option = *option;
                         let mut card = panel()
@@ -878,11 +903,9 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                             card = card.child(suggestion_tag_view(tag));
                         }
                         cards = cards.child(card.cursor(Cursor::Pointer).on_press(move || {
-                            draft.replace(text.into());
-                            if let Some((id, value)) = option {
-                                store.borrow_mut().hold_option(id, value);
-                            }
-                            welcome_focus.request_focus(None);
+                            app.draft.replace(text.into());
+                            app.composer_focus.request_focus(None);
+                            take_mode(&app, &suggested, option.map(|(id, _)| id));
                         }));
                     }
                     cards

@@ -866,6 +866,20 @@ fn text_typed_while_a_session_opens_goes_along_and_is_not_sent() {
 }
 
 #[test]
+fn a_suggestion_turns_off_what_the_one_before_it_turned_on() {
+    let (mut app, state) = shell();
+    click_at(&mut app, 56.0, 48.0);
+    click(&mut app, "Plan the next change before touching code");
+    assert!(state.store.borrow().plan_on());
+    click(&mut app, "Review every module for unhandled errors");
+    assert!(!state.store.borrow().plan_on());
+    assert!(
+        state.swarm_dialog_open.get(),
+        "swarm mode asks first here too"
+    );
+}
+
+#[test]
 fn undo_brings_back_the_prompt_a_suggestion_took_the_place_of() {
     let (mut app, state) = shell();
     click_at(&mut app, 56.0, 48.0);

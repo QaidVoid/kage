@@ -30,6 +30,13 @@ fn model_entry(
     Some(kage_provider::ProviderModel::from(m))
 }
 
+/// The context window of `qualified_model` in tokens, or the one assumed for
+/// a model whose window is unknown.
+#[must_use]
+pub fn window_or_default(registry: &ProviderRegistry, qualified_model: &str) -> u64 {
+    context_window_for(registry, qualified_model).unwrap_or(kage_loop::DEFAULT_CONTEXT_WINDOW)
+}
+
 /// Look up how many tokens a prompt to `qualified_model`
 /// (`provider/model`) may fill: the provider's own `models()` entry when
 /// it declares one, so custom and plugin providers can surface a window,

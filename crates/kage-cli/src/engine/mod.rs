@@ -3099,9 +3099,7 @@ fn fit_context(
     pinned: Option<u32>,
 ) {
     crate::runtime_env::update_model(&mut cx.system_prompt, model);
-    if let Some(window) = crate::runtime_env::context_window_for(registry, model) {
-        cx.context_window = window;
-    }
+    cx.context_window = crate::runtime_env::window_or_default(registry, model);
     cx.max_output_tokens =
         pinned.or_else(|| crate::runtime_env::max_output_tokens_for(registry, model));
     cx.reasoning = crate::runtime_env::reasoning_for(registry, model);

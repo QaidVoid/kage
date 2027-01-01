@@ -5647,6 +5647,22 @@ fn a_model_switch_refreshes_the_context_window() {
     wait_for(&h.events, |e| window_of(e) == Some(500_000));
 }
 
+/// The window of the last model says nothing about the next one, and a
+/// larger one would keep compaction from starting in time.
+#[test]
+fn a_model_with_an_unknown_window_does_not_keep_the_last_one() {
+    let h = harness_on(windowed(MockProvider::replaying(text_turn("ok")), 500_000));
+    let id = SessionId::new();
+    h.open(id, None);
+    set_model(&h.engine, id, "mock/other");
+    set_model(&h.engine, id, "mock/m");
+    wait_for(&h.events, |e| window_of(e) == Some(500_000));
+    set_model(&h.engine, id, "mock/other");
+    wait_for(&h.events, |e| {
+        window_of(e) == Some(kage_loop::DEFAULT_CONTEXT_WINDOW)
+    });
+}
+
 #[test]
 fn a_model_switch_during_a_run_shows_the_new_window_when_the_run_ends() {
     let mock = MockProvider::sequence(vec![tool_turn("gate"), text_turn("done")]);

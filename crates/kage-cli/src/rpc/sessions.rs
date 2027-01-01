@@ -1164,8 +1164,7 @@ fn held_usage(
     registry: &kage_provider::ProviderRegistry,
 ) -> Option<SessionUpdate> {
     let mut usage = crate::engine::usage_from_replay(replay, registry);
-    usage.context_window = crate::runtime_env::context_window_for(registry, &replay.model)
-        .unwrap_or(kage_loop::DEFAULT_CONTEXT_WINDOW);
+    usage.context_window = crate::runtime_env::window_or_default(registry, &replay.model);
     super::bridge::usage_update(&usage)
 }
 

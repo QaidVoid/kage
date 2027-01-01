@@ -466,10 +466,7 @@ impl Dispatcher {
                     numbers.usage
                 };
                 let model = &session.state.model;
-                if let Some(window) = crate::runtime_env::context_window_for(&self.registry, model)
-                {
-                    usage.context_window = window;
-                }
+                usage.context_window = crate::runtime_env::window_or_default(&self.registry, model);
                 let answer = numbers.answer(&usage, &session.state);
                 serde_json::to_string(&answer).map_err(|err| format!("read_usage: {err}"))
             }

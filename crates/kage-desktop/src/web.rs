@@ -277,6 +277,8 @@ mod wasm {
     /// Installs the theme and the on-demand store pump.
     fn configure(app: &mut App, state: &Rc<AppState>) {
         let choice = install_pump(state);
+        state.system_dark.set(crate::appearance::system_dark_now());
+        crate::appearance::follow(state.system_dark.clone());
         bind_theme(app, state, choice);
     }
 }

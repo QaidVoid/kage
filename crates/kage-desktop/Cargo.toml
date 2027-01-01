@@ -110,6 +110,7 @@ web-sys = { version = "=0.3.106", features = [
     "HtmlCanvasElement",
     "HtmlMediaElement",
     "Location",
+    "MediaQueryList",
     "MessageEvent",
     "Node",
     "Request",

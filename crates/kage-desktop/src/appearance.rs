@@ -1,17 +1,19 @@
-//! The desktop's light or dark preference on Linux, read from the XDG
-//! settings portal, since the windowing layer reports no system theme there.
+//! The system's light or dark preference. On Linux it comes from the XDG
+//! settings portal, and in a browser from `prefers-color-scheme`.
 //!
-//! Like the reference, only an explicit dark preference is dark, and a
-//! desktop with no portal reads as light. The first answer settles the
-//! color the window opens with; later changes reach the theme binding on
-//! a UI channel that wakes the window.
+//! Only an explicit dark preference is dark, and a desktop with no portal
+//! reads as light. The first answer settles the color the window opens
+//! with. Later changes reach the theme binding on a UI channel that wakes
+//! the window.
 
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
-use smudge::core::channel::{UiSender, channel};
-#[cfg(target_os = "linux")]
+use smudge::core::channel::UiSender;
+#[cfg(any(target_os = "linux", target_arch = "wasm32"))]
+use smudge::core::channel::channel;
+#[cfg(any(target_os = "linux", target_arch = "wasm32"))]
 use smudge::prelude::{RwSignal, Set};
 
 #[cfg(target_os = "linux")]
@@ -22,11 +24,11 @@ const KEY: &str = "color-scheme";
 #[cfg(target_os = "linux")]
 const FIRST_WAIT: Duration = Duration::from_millis(250);
 
-/// Reads the desktop's dark preference once, for the window's first frame.
+/// Reads the system's dark preference once, for the window's first frame.
 ///
-/// Runs before any reactive runtime, on the main thread, so it waits on a
-/// worker's answer with a short timeout rather than the signal `follow`
-/// installs afterwards.
+/// On a desktop it runs before any reactive runtime, on the main thread,
+/// so it waits on a worker's answer with a short timeout rather than the
+/// signal `follow` installs afterwards.
 #[must_use]
 pub fn system_dark_now() -> bool {
     #[cfg(target_os = "linux")]
@@ -39,10 +41,38 @@ pub fn system_dark_now() -> bool {
             });
         rx.recv_timeout(FIRST_WAIT).unwrap_or(false)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_arch = "wasm32")]
+    {
+        dark_query().is_some_and(|query| query.matches())
+    }
+    #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
     {
         false
     }
+}
+
+/// The browser's question whether the user prefers a dark page.
+#[cfg(target_arch = "wasm32")]
+fn dark_query() -> Option<web_sys::MediaQueryList> {
+    web_sys::window()?
+        .match_media("(prefers-color-scheme: dark)")
+        .ok()?
+}
+
+/// Updates `dark` when the browser changes between light and dark, for as
+/// long as the page is open.
+#[cfg(target_arch = "wasm32")]
+pub fn follow(dark: RwSignal<bool>) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+
+    let Some(query) = dark_query() else { return };
+    let sender = channel(move |value| dark.set(value));
+    let asked = query.clone();
+    let changed = Closure::<dyn FnMut()>::new(move || {
+        let _ = sender.send(asked.matches());
+    });
+    query.set_onchange(Some(changed.as_ref().unchecked_ref()));
+    changed.forget();
 }
 
 /// Wakes the window and updates `dark` when the portal changes appearance.

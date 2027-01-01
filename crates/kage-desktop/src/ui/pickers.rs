@@ -891,6 +891,8 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     let store = Rc::clone(&state.store);
     let query = state.picker_query.clone();
     let options = store.borrow().composer_option("mode");
+    // What the modes allow is known for those of kage only.
+    let own = store.borrow().active_external_agent().is_none();
     let active = store.borrow().permission_mode().unwrap_or_default();
     // The highlighted row, moved by the arrow keys and described by the
     // policy grid, so a mode can be previewed before it is applied. It
@@ -985,7 +987,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                         })
                         .shrink(0.0)
                         .align_items(Align::Center)
-                        .child(policy_dots(&dots_mode))
+                        .children(own.then(|| policy_dots(&dots_mode)))
                         .child(panel().width(px(14.0)).child(show(
                             move || is_active,
                             || icon("check", ColorToken::ACCENT, 14.0),
@@ -1136,8 +1138,8 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             )
             .min_height(px(0.0)),
         )
-        .child(separator().background(KAGE_SUBTLE))
-        .child(
+        .children(own.then(|| separator().background(KAGE_SUBTLE)))
+        .children(own.then(|| {
             column()
                 .shrink(0.0)
                 .gap(Size {
@@ -1153,8 +1155,8 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                     bottom_left: CARD_RADIUS,
                 })
                 .child(policy)
-                .child(label(POLICY_NOTE).font_size(11.5).text_color(KAGE_MUTED)),
-        )
+                .child(label(POLICY_NOTE).font_size(11.5).text_color(KAGE_MUTED))
+        }))
 }
 
 /// One thinking level of the picker's foot.
@@ -1511,13 +1513,18 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         move || empty_choices().is_empty(),
         move || {
             let data = loading_store.borrow();
-            label(if data.no_model() {
-                "There is no model yet. Add a provider to get one."
-            } else if data.models().is_none() && data.composer_option("model").is_none() {
-                "Loading models..."
-            } else {
-                "No models match"
-            })
+            label(
+                if data.active_external_agent().is_some() && data.composer_option("model").is_none()
+                {
+                    "This agent picks its model itself."
+                } else if data.no_model() {
+                    "There is no model yet. Add a provider to get one."
+                } else if data.models().is_none() && data.composer_option("model").is_none() {
+                    "Loading models..."
+                } else {
+                    "No models match"
+                },
+            )
             .font_size(13.0)
             .text_color(KAGE_FAINT)
             .padding(px(14.0))
@@ -1555,6 +1562,14 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         width: 2.0,
         height: 0.0,
     });
+    let own = state.store.borrow().active_external_agent().is_none();
+    let no_levels = {
+        let (store, tick) = (Rc::clone(&state.store), state.tick.clone());
+        move || {
+            tick.get();
+            store.borrow().composer_option("thinking").is_none()
+        }
+    };
     let manage_close = close.clone();
     let manage_store = Rc::clone(&state.store);
     let manage_settings = state.settings_open.clone();
@@ -1615,31 +1630,37 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             )
             .max_height(px(PICKER_LIST_H)),
         )
-        .child(separator().background(KAGE_SUBTLE))
         .child(
             column()
-                .gap(Size {
-                    width: 0.0,
-                    height: 8.0,
+                .hidden({
+                    let no_levels = no_levels.clone();
+                    move || !own && no_levels()
                 })
-                .padding(px(12.0))
+                .child(separator().background(KAGE_SUBTLE))
                 .child(
-                    row()
-                        .gap(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
-                        .align_items(Align::Center)
-                        .child(icon("lightbulb", KAGE_MUTED, 12.0))
+                    column()
+                        .gap(Size::new(0.0, 8.0))
+                        .padding(px(12.0))
                         .child(
-                            label("Thinking level")
-                                .font_size(12.0)
-                                .text_color(KAGE_MUTED),
-                        ),
-                )
-                .child(think_row)
-                .child(label(CACHE_NOTE).font_size(11.0).text_color(KAGE_FAINT))
-                .child(manage),
+                            column()
+                                .hidden(no_levels)
+                                .gap(Size::new(0.0, 8.0))
+                                .child(
+                                    row()
+                                        .gap(Size::new(8.0, 0.0))
+                                        .align_items(Align::Center)
+                                        .child(icon("lightbulb", KAGE_MUTED, 12.0))
+                                        .child(
+                                            label("Thinking level")
+                                                .font_size(12.0)
+                                                .text_color(KAGE_MUTED),
+                                        ),
+                                )
+                                .child(think_row)
+                                .child(label(CACHE_NOTE).font_size(11.0).text_color(KAGE_FAINT)),
+                        )
+                        .children(own.then_some(manage)),
+                ),
         )
 }
 

@@ -11,7 +11,7 @@ use kage_client::wire::{
     ContentBlock, DiffContent, MessageChunk, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use kage_desktop::ui::composer::{
-    COMPOSER_HINT, COMPOSER_PLACEHOLDER, cost_gauge_label, model_name_label, progress_chip_text,
+    COMPOSER_PLACEHOLDER, cost_gauge_label, model_name_label, progress_chip_text,
 };
 use kage_desktop::ui::transcript::{
     Meta, USER_BUBBLE_BACKGROUND, meta_chips, thinking_label, tool_card_subtitle, tool_card_title,
@@ -227,47 +227,31 @@ fn model_and_cost_labels_follow_the_store() {
 }
 
 #[test]
-fn composer_hint_strip_names_the_keys() {
-    assert_eq!(COMPOSER_HINT, "Enter send  Shift+Enter newline");
-}
-
-#[test]
 fn composer_state_hints_and_builtins_follow_the_reference() {
-    use kage_desktop::ui::composer::{
-        EscStep, builtin_command, composer_hint, composer_placeholder, esc_step,
-    };
+    use kage_desktop::ui::composer::{EscStep, builtin_command, composer_placeholder, esc_step};
     assert_eq!(
-        composer_placeholder(true, true, true, true),
+        composer_placeholder(true, true, true, true, true),
         "Queue a follow-up, or Ctrl+Enter to steer the running turn"
     );
     assert_eq!(
-        composer_placeholder(false, true, false, false),
+        composer_placeholder(true, false, true, true, true),
+        "Queue a follow-up"
+    );
+    assert_eq!(
+        composer_placeholder(false, false, true, false, false),
         "Describe work to split across parallel agents..."
     );
     assert_eq!(
-        composer_placeholder(false, false, true, false),
+        composer_placeholder(false, false, false, true, false),
         "Describe what to plan..."
     );
     assert_eq!(
-        composer_placeholder(false, false, false, true),
+        composer_placeholder(false, false, false, false, true),
         "Answer the open request above to keep going"
     );
     assert_eq!(
-        composer_placeholder(false, false, false, false),
+        composer_placeholder(false, false, false, false, false),
         COMPOSER_PLACEHOLDER
-    );
-    assert_eq!(composer_hint(true, false, false, false), COMPOSER_HINT);
-    assert_eq!(
-        composer_hint(false, false, false, false),
-        "Ctrl Enter send  Enter newline"
-    );
-    assert_eq!(
-        composer_hint(true, true, true, false),
-        "Enter queue  Ctrl Enter steer  Esc Esc interrupt"
-    );
-    assert_eq!(
-        composer_hint(true, true, true, true),
-        "Press Esc again to interrupt"
     );
     assert_eq!(builtin_command("/plan on"), Some(("plan", "on")));
     assert_eq!(builtin_command("/goal"), Some(("goal", "")));

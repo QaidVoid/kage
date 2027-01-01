@@ -44,8 +44,7 @@ fn waiting(store: &StoreCell) -> Vec<Waiting> {
     let Some(session) = data.active_session() else {
         return Vec::new();
     };
-    let steers =
-        session.running && data.state().steer_available() && data.active_external_agent().is_none();
+    let steers = session.running && data.can_steer();
     let newest = session.steers.len().saturating_sub(1);
     let steered = session.steers.iter().enumerate().map(|(index, steer)| {
         let newest = index == newest;

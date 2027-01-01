@@ -83,9 +83,11 @@ project's `acp` table is ignored.
   to the whole upstream session, including prompts from other clients.
   With no running prompt the request is cancelled.
 - **Cancelling.** Only the client whose prompt is running can cancel it.
+- **Models and modes.** The options the agent offers, such as its models
+  and modes, can be changed in the client. The mode only changes between
+  turns.
 - **Not supported.** Downstream MCP servers, forking, steering a running
-  turn and kage's own models, modes, compaction and swarm. The desktop
-  refuses those actions on an external session with a notice.
+  turn and kage's own models, modes, compaction and swarm.
 - **Memory.** Each session buffers at most 4 MiB of updates for slow
   clients. A client that falls 2 MiB behind fails the session, which
   you can reopen.

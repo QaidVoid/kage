@@ -3256,13 +3256,7 @@ impl Store {
                 .find(|option| option.id == id)
                 .cloned();
         }
-        if id != "model"
-            && self
-                .held
-                .options
-                .iter()
-                .any(|(option, value)| option == "model" && value.starts_with("acp:"))
-        {
+        if id != "model" && self.composer_agent().is_some() {
             return None;
         }
         let mut option = self
@@ -3323,12 +3317,13 @@ impl Store {
 
     /// Remembers the model and thinking options of session `id` for the
     /// welcome pane to offer. The permission mode is left out, so a new
-    /// session starts in the configured one.
+    /// session starts in the configured one. What an external agent offers
+    /// is its own and not for a session of kage.
     fn keep_template(&mut self, id: &str) {
         let Some(session) = self
             .state()
             .session(id)
-            .filter(|s| s.opened && s.parent.is_none())
+            .filter(|s| s.opened && s.parent.is_none() && s.external_agent.is_none())
         else {
             return;
         };
@@ -3629,15 +3624,26 @@ impl Store {
         self.active_session()?.external_agent.as_deref()
     }
 
-    // External sessions take prompts, cancellation and permission answers
-    // only. Their agent owns models, modes, history and files.
+    /// The external agent that gets the next prompt: the one of the active
+    /// session, or the one picked for the next session.
+    #[must_use]
+    pub fn composer_agent(&self) -> Option<&str> {
+        if self.active.is_some() {
+            return self.active_external_agent();
+        }
+        let (_, model) = self.held.options.iter().find(|(id, _)| id == "model")?;
+        model.strip_prefix("acp:")
+    }
+
+    /// Says that the agent of an external session owns its history and
+    /// files, so that kage cannot change them.
     fn refuse_external(&mut self) -> bool {
         let Some(agent) = self.active_external_agent().map(str::to_owned) else {
             return false;
         };
         self.note(
             NoticeTone::Warn,
-            format!("{agent} is an external agent session. Its agent manages models, modes, history and files, so kage cannot change them here."),
+            format!("{agent} is an external agent. It keeps its own history, files and settings, so kage cannot do this here."),
         );
         true
     }
@@ -3652,14 +3658,16 @@ impl Store {
         true
     }
 
-    /// Sets one config option of the active session, by option id.
-    /// Reports whether a session is open to carry it.
+    /// Sets one config option of the active session, by option id. An
+    /// external agent takes those it offers itself. Reports whether a
+    /// session is open to carry it.
     pub fn set_option(&mut self, id: &str, value: &str) -> bool {
         let Some(session) = self.active.clone() else {
             self.hold_option(id, value);
             return true;
         };
-        if self.refuse_external() || self.refuse_read_only() {
+        let offered = self.composer_option(id).is_some();
+        if (!offered && self.refuse_external()) || self.refuse_read_only() {
             return false;
         }
         if id == "model" && value.starts_with("acp:") {
@@ -4130,6 +4138,13 @@ impl Store {
         self.client.steer_queued(&session, index)
     }
 
+    /// Whether a run of the active session can be steered. An external
+    /// agent cannot.
+    #[must_use]
+    pub fn can_steer(&self) -> bool {
+        self.state().steer_available() && self.active_external_agent().is_none()
+    }
+
     /// Dismisses the gate banner until the next initialize answer.
     pub fn dismiss_gate(&mut self) {
         self.gate_dismissed = true;
@@ -4511,6 +4526,25 @@ mod tests {
         assert_eq!(store.steer("faster"), Err(SteerError::NotAdvertised));
         assert!(store.take_outgoing().is_empty());
         assert_eq!(store.take_notes().len(), 9);
+
+        store.absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: serde_json::json!({"sessionId": "external", "update": {
+                "sessionUpdate": "config_option_update",
+                "configOptions": [{
+                    "id": "model", "name": "Model", "type": "select", "currentValue": "opus",
+                    "options": [
+                        {"value": "opus", "name": "Opus"}, {"value": "haiku", "name": "Haiku"},
+                    ],
+                }],
+            }}),
+        });
+        assert!(store.set_option("model", "haiku"), "the agent offers it");
+        request_of(&store.take_outgoing(), "session/set_config_option");
+        store.new_session();
+        assert!(store.held.options.is_empty());
+        let kept = &store.prefs().template;
+        assert!(kept.is_empty(), "no model of the agent: {kept:?}");
     }
 
     #[test]

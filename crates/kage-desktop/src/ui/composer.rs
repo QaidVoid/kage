@@ -44,9 +44,6 @@ use crate::transport::State;
 /// The text the composer shows while it is empty.
 pub const COMPOSER_PLACEHOLDER: &str = "Ask kage anything, @ to mention, / for commands";
 
-/// The key hints under the composer.
-pub const COMPOSER_HINT: &str = "Enter send  Shift+Enter newline";
-
 /// The context gauge popover's width.
 pub const GAUGE_W: f32 = 400.0;
 
@@ -142,11 +139,19 @@ pub fn esc_step(
 
 /// The placeholder for the composer's state, as the reference phrases it:
 /// queueing while a run is in flight, then swarm, then plan, then an open
-/// ask, then the default.
+/// ask, then the default. `steer` is whether Ctrl+Enter steers that run.
 #[must_use]
-pub fn composer_placeholder(running: bool, swarm: bool, plan: bool, approval: bool) -> String {
-    if running {
+pub fn composer_placeholder(
+    running: bool,
+    steer: bool,
+    swarm: bool,
+    plan: bool,
+    approval: bool,
+) -> String {
+    if running && steer {
         "Queue a follow-up, or Ctrl+Enter to steer the running turn".to_owned()
+    } else if running {
+        "Queue a follow-up".to_owned()
     } else if swarm {
         "Describe work to split across parallel agents...".to_owned()
     } else if plan {
@@ -155,32 +160,6 @@ pub fn composer_placeholder(running: bool, swarm: bool, plan: bool, approval: bo
         "Answer the open request above to keep going".to_owned()
     } else {
         COMPOSER_PLACEHOLDER.to_owned()
-    }
-}
-
-/// The key hint under the composer for its state.
-#[must_use]
-pub fn composer_hint(
-    enter_sends: bool,
-    running: bool,
-    steer_available: bool,
-    esc_armed: bool,
-) -> String {
-    if esc_armed {
-        return "Press Esc again to interrupt".to_owned();
-    }
-    if running {
-        return match (enter_sends, steer_available) {
-            (true, true) => "Enter queue  Ctrl Enter steer  Esc Esc interrupt".to_owned(),
-            (true, false) => "Enter queue  Esc Esc interrupt".to_owned(),
-            (false, true) => "Ctrl Enter queue  Esc Esc interrupt".to_owned(),
-            (false, false) => "Ctrl Enter queue  Esc Esc interrupt".to_owned(),
-        };
-    }
-    if enter_sends {
-        "Enter send  Shift+Enter newline".to_owned()
-    } else {
-        "Ctrl Enter send  Enter newline".to_owned()
     }
 }
 
@@ -220,8 +199,6 @@ pub fn hint_row(
         if steer_available {
             parts.push(HintPart::Cap("Ctrl Enter"));
             parts.push(HintPart::Word("steer"));
-        } else {
-            parts.push(HintPart::Word("steering not advertised"));
         }
         parts.push(HintPart::Cap("Esc Esc"));
         parts.push(HintPart::Word("interrupt"));
@@ -691,7 +668,7 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
                 let running = store
                     .active_session()
                     .is_some_and(|session| session.in_flight());
-                let steer_ok = store.state().steer_available();
+                let steer_ok = store.can_steer();
                 if store.active_id().is_none() {
                     if store.pending_prompt() {
                         store.note(
@@ -708,8 +685,6 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
                         None => cleared = false,
                     }
                 } else if steer && running && steer_ok {
-                    // An external session cannot steer, so the text
-                    // queues as a plain prompt instead.
                     if store.steer(prompt.clone()).is_err() {
                         let _ = store.submit(prompt);
                     }
@@ -785,7 +760,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             .active_session()
             .is_some_and(|session| session.in_flight());
         let approval = !data.active_asks().is_empty();
-        composer_placeholder(running, data.swarm_on(), data.plan_on(), approval)
+        let steer = data.can_steer() && data.prefs().enter_sends;
+        composer_placeholder(running, steer, data.swarm_on(), data.plan_on(), approval)
     };
 
     let input_send = Rc::clone(&send);
@@ -918,11 +894,13 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         let thinking = data
             .composer_option("thinking")
             .map(|option| option.current_value);
-        super::pickers::model_pill_label(
-            data.composer_option("model").as_ref(),
-            catalog,
-            thinking.as_deref(),
-        )
+        let model = data.composer_option("model");
+        let name = super::pickers::model_pill_label(model.as_ref(), catalog, thinking.as_deref());
+        match data.active_external_agent() {
+            Some(agent) if model.is_some() => format!("{agent} \u{b7} {name}"),
+            Some(agent) => agent.to_owned(),
+            None => name,
+        }
     };
     let cost_store = Rc::clone(&store);
     let cost_rows = rows.clone();
@@ -1137,6 +1115,15 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 })
                 .corner_radius(PILL_H / 2.0)
                 .hover(|patch| patch.background(KAGE_HOVER))
+                .hidden({
+                    let store = Rc::clone(&store);
+                    let rows = rows.clone();
+                    move || {
+                        let _ = rows.get();
+                        let data = store.borrow();
+                        data.composer_agent().is_some() && data.composer_option("mode").is_none()
+                    }
+                })
                 .activate_on_keys()
                 .role(Role::Button)
                 .accessible_label("Permission mode")
@@ -1325,7 +1312,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         let running = data
             .active_session()
             .is_some_and(|session| session.in_flight());
-        let steer_available = data.state().steer_available();
+        let steer_available = data.can_steer();
         let enter_sends = data.prefs().enter_sends;
         let armed = hint_armed.get().is_some_and(|at| at.elapsed() < ESC_WINDOW);
         let parts = hint_row(enter_sends, running, steer_available, armed);
@@ -1993,6 +1980,9 @@ impl GaugeFacts {
             session.and_then(|session| session.usage.tokens),
         );
         let busy = session.and_then(|session| match session {
+            session if session.external_agent.is_some() => {
+                Some("The external agent compacts its own context.")
+            }
             session if session.compacting => Some("Compacting now."),
             session if session.in_flight() => Some("Wait until the run ends to compact."),
             _ => None,

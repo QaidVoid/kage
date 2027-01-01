@@ -280,11 +280,12 @@ External ACP agents. Picking one opens a session on that agent
 instead of the kage engine, and the session keeps its conversation
 between turns. See
 [external sessions](/editors/acp-client#external-sessions). The toolbar
-shows the agent's name where the model picker was. Prompts, cancelling
-and permission answers work as usual. Changing the model or mode, forking,
-renaming, compacting, exporting, browsing files, restoring files and
-swarms are refused with a notice, because the agent owns them. Pressing Ctrl+Enter sends a
-plain prompt, as external agents cannot be steered.
+shows the agent's name, and the model, thinking level and mode menus list
+what the agent itself offers. Prompts, cancelling and permission answers
+work as usual. The agent keeps its own history and files, so its sessions
+cannot be forked, renamed, compacted, exported or rewound here, and the
+Files tab and swarms are not available. Pressing Ctrl+Enter sends a plain
+prompt, as external agents cannot be steered.
 
 ## where preferences live
 

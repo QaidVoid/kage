@@ -141,7 +141,11 @@ pub fn describe(name: &str, input: &Value) -> ToolLabel {
         "edit" => edit_label(input, &EditDiff::from_input(input)),
         "shell" => {
             let command = field(input, "command");
-            label(["Run", "Running", "Ran"], one_line(command), String::new())
+            let shown = match one_line(command) {
+                line if line.is_empty() => "a command".to_owned(),
+                line => line,
+            };
+            label(["Run", "Running", "Ran"], shown, String::new())
                 .full(command.trim().to_owned())
                 .body(ToolBody::Tail)
         }
@@ -560,7 +564,7 @@ mod tests {
     fn partial_input_describes_without_panicking() {
         assert_eq!(describe("edit", &Value::Null).target, "");
         assert_eq!(describe("edit", &json!({"path": "a"})).stats, "");
-        assert_eq!(describe("shell", &json!({})).target, "");
+        assert_eq!(describe("shell", &json!({})).target, "a command");
     }
 
     #[test]

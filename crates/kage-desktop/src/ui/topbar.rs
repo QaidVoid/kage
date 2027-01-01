@@ -131,6 +131,8 @@ pub const MENU_ACTIONS: [&str; 7] = [
 ];
 
 /// The full session menu order: Rename leads, as the reference menu does.
+/// An external agent keeps its own history, so its sessions go without
+/// Rename, Fork, Compact and Export.
 pub const SESSION_MENU_ACTIONS: [&str; 8] = [
     "Rename", "Pin", "Fork", "Compact", "Export", "CopyId", "Close", "Archive",
 ];
@@ -625,7 +627,7 @@ fn menu_divider() -> impl IntoElement {
 /// and Compact dimmed while that session's turn runs.
 #[must_use]
 pub(super) fn session_menu_panel(id: &str, state: &Rc<AppState>) -> Element<Panel> {
-    let (pinned, running) = {
+    let (pinned, running, external) = {
         let store = state.store.borrow();
         (
             store.prefs().pinned.contains(id),
@@ -633,6 +635,10 @@ pub(super) fn session_menu_panel(id: &str, state: &Rc<AppState>) -> Element<Pane
                 .state()
                 .session(id)
                 .is_some_and(|session| session.in_flight()),
+            store
+                .state()
+                .session(id)
+                .is_some_and(|session| session.external_agent.is_some()),
         )
     };
     let mut panel = column()
@@ -649,6 +655,9 @@ pub(super) fn session_menu_panel(id: &str, state: &Rc<AppState>) -> Element<Pane
         .corner_radius(8.0);
     let id = id.to_owned();
     for action in SESSION_MENU_ACTIONS {
+        if external && matches!(action, "Rename" | "Fork" | "Compact" | "Export") {
+            continue;
+        }
         if action == "Close" {
             panel = panel.child(menu_divider());
         }

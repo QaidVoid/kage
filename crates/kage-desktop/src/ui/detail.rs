@@ -44,7 +44,7 @@ use super::AppState;
 use super::overlays::small_icon_button;
 use super::tool_output::{DETAIL_LINE, OUTPUT_MAX_H, detail_box};
 
-use super::bridge::{TranscriptRow, transcript_lines_from_store, transcript_rows_from_store};
+use super::bridge::TranscriptRow;
 
 /// The icon name of a fold chevron: down when open, right when closed.
 #[must_use]
@@ -730,7 +730,7 @@ pub fn row_for_item(
     let signature_rows = rows.clone();
     let signature = move || {
         // A refresh writes new rows; recompute the item's shape then.
-        let _ = signature_rows.get();
+        signature_rows.with(|_| ());
         let data = signature_store.borrow();
         let session = data.active_session()?;
         let item = session.items.get(index)?;
@@ -1216,7 +1216,6 @@ pub(super) fn approval_dock(state: &AppState) -> impl IntoElement + use<> {
     let (asks, tick) = (Rc::clone(&state.store), state.transcript_rows.clone());
     let store = Rc::clone(&state.store);
     let rows = state.transcript_rows.clone();
-    let lines = state.transcript_lines.clone();
     let detail = state.detail.clone();
     let shown = state.detail.clone();
     let draft = state.composer_text.clone();
@@ -1233,7 +1232,7 @@ pub(super) fn approval_dock(state: &AppState) -> impl IntoElement + use<> {
         Clone::clone,
         move |_| {
             let idle = draft.read(|text| text.to_string().is_empty());
-            let Some(card) = approval_card(&store, &rows, &lines, &detail, idle) else {
+            let Some(card) = approval_card(&store, &rows, &detail, idle) else {
                 return column().into_any();
             };
             column()
@@ -1269,7 +1268,6 @@ pub(super) fn approval_dock(state: &AppState) -> impl IntoElement + use<> {
 pub fn approval_card(
     store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
-    lines: &RwSignal<Vec<String>>,
     view: &DetailState,
     takes_focus: bool,
 ) -> Option<AnyElement> {
@@ -1298,7 +1296,6 @@ pub fn approval_card(
     let open = OpenAsk {
         store: Rc::clone(store),
         rows: rows.clone(),
-        lines: lines.clone(),
         view: view.clone(),
         draft: view.ask_draft(&ask.request_id),
         session: session_id,
@@ -1402,7 +1399,6 @@ fn ask_steps(open: &OpenAsk) -> impl IntoElement + use<> {
 struct OpenAsk {
     store: Rc<StoreCell>,
     rows: RwSignal<Vec<TranscriptRow>>,
-    lines: RwSignal<Vec<String>>,
     view: DetailState,
     draft: AskDraft,
     session: String,
@@ -1450,14 +1446,13 @@ impl OpenAsk {
         }
     }
 
-    /// Sends the answer and refreshes the rows the transcript reads.
+    /// Sends the answer.
     fn reply(&self, decision: &PermissionDecision) {
         let id = self.ask.request_id.clone();
         self.store
             .borrow_mut()
             .reply_permission(&self.session, id, decision);
         self.view.typing.set(false);
-        refresh(&self.store, &self.rows, &self.lines);
     }
 
     /// Answers with the option or choice at `index`. The option that saves
@@ -1498,7 +1493,6 @@ impl OpenAsk {
     fn review(&self, choice: PlanChoice, revision: Option<&str>) {
         self.store.borrow_mut().review_plan(choice, revision);
         self.view.typing.set(false);
-        refresh(&self.store, &self.rows, &self.lines);
     }
 
     fn command(&self) -> &str {
@@ -1911,15 +1905,4 @@ fn toggle_pick(picks: &mut Vec<usize>, index: usize) {
         picks.push(index);
         picks.sort_unstable();
     }
-}
-
-/// Reads the active session's rows and lines into their signals.
-pub(super) fn refresh(
-    store: &Rc<StoreCell>,
-    rows: &RwSignal<Vec<TranscriptRow>>,
-    lines: &RwSignal<Vec<String>>,
-) {
-    let data = store.borrow();
-    rows.set(transcript_rows_from_store(&data));
-    lines.set(transcript_lines_from_store(&data));
 }

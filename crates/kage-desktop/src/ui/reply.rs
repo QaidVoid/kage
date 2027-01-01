@@ -21,17 +21,17 @@ use super::transcript::markdown_options;
 /// at once when the message ends.
 pub struct Reply {
     source: MarkdownSource,
+    /// Everything that arrived.
+    text: RefCell<String>,
     writing: RwSignal<Option<String>>,
     live: RefCell<Option<Live>>,
 }
 
 /// What a message that is still being written keeps.
 struct Live {
-    /// Everything that arrived.
-    text: String,
-    /// How much of `text` its pace has reached, in bytes.
+    /// How much of the text its pace has reached, in bytes.
     reached: usize,
-    /// How much of `text` is on screen, in bytes. An open table stays off.
+    /// How much of the text is on screen, in bytes. An open table stays off.
     shown: usize,
     /// When the next step may run.
     due: Instant,
@@ -48,12 +48,12 @@ impl Reply {
     pub fn new(text: &str, live: bool) -> Rc<Self> {
         let reply = Rc::new(Self {
             source: MarkdownSource::new(),
+            text: RefCell::new(text.to_owned()),
             writing: RwSignal::new(None),
             live: RefCell::new(None),
         });
         if live {
             *reply.live.borrow_mut() = Some(Live {
-                text: text.to_owned(),
                 reached: text.len(),
                 shown: 0,
                 due: now(),
@@ -68,32 +68,41 @@ impl Reply {
         reply
     }
 
-    /// Adds `more`, the text that arrived since the last call. The first
-    /// call with `live` false shows the whole message. `paced` is whether a
-    /// burst appears over a few steps rather than at once.
-    pub fn follow(self: &Rc<Self>, more: &str, live: bool, paced: bool) {
-        if !live {
+    /// Shows `text`, which starts with what arrived before. The first call
+    /// with `live` false shows the whole message. `paced` is whether a burst
+    /// appears over a few steps rather than at once. Returns `false`, and
+    /// leaves the message as it is, when `text` starts otherwise.
+    pub fn follow(self: &Rc<Self>, text: &str, live: bool, paced: bool) -> bool {
+        let before = self.text.borrow().len();
+        let Some(more) = text.strip_prefix(self.text.borrow().as_str()) else {
+            return false;
+        };
+        self.text.borrow_mut().push_str(more);
+        if live {
+            self.write(before, paced);
+        } else {
             self.end(more);
-            return;
         }
+        true
+    }
+
+    /// Goes on with the text after `before`, what the last call held.
+    fn write(self: &Rc<Self>, before: usize, paced: bool) {
         if self.live.borrow().is_none() {
-            let text = self.source.text();
             *self.live.borrow_mut() = Some(Live {
-                reached: text.len(),
-                shown: text.len(),
-                text,
+                reached: before,
+                shown: before,
                 due: now(),
                 step: None,
                 paced,
             });
         }
-        if more.is_empty() {
+        if self.text.borrow().len() == before {
             return;
         }
         let wait = {
             let mut live = self.live.borrow_mut();
             let Some(live) = live.as_mut() else { return };
-            live.text.push_str(more);
             live.paced = paced;
             if live.step.is_some() {
                 return;
@@ -119,7 +128,8 @@ impl Reply {
             let mut live = self.live.borrow_mut();
             let Some(live) = live.as_mut() else { return };
             let now = now();
-            let rest = &live.text[live.reached..];
+            let text = self.text.borrow();
+            let rest = &text[live.reached..];
             let still = smudge::core::window::try_reduced_motion() == Some(true);
             let characters = if live.paced && !still {
                 reply::next_characters(rest.chars().count(), now - live.due)
@@ -132,7 +142,7 @@ impl Reply {
                 .map_or(rest.len(), |(at, _)| at);
             live.due = now + reply::STEP;
             live.step = None;
-            live.reached < live.text.len()
+            live.reached < text.len()
         };
         self.show_reached();
         if waits {
@@ -158,7 +168,8 @@ impl Reply {
         let (more, note) = {
             let mut live = self.live.borrow_mut();
             let Some(live) = live.as_mut() else { return };
-            let reached = &live.text[..live.reached];
+            let text = self.text.borrow();
+            let reached = &text[..live.reached];
             let table = reply::open_table(reached);
             let end = table.unwrap_or(live.reached).max(live.shown);
             let more = reached[live.shown..end].to_owned();
@@ -173,16 +184,16 @@ impl Reply {
         }
     }
 
-    /// Shows everything, with `more` as its last part.
+    /// Shows everything, of which `more` came last.
     fn end(&self, more: &str) {
         let live = self.live.borrow_mut().take();
         if live.is_none() && more.is_empty() {
             return;
         }
-        if let Some(live) = live {
-            self.source.push(&live.text[live.shown..]);
+        match live {
+            Some(live) => self.source.push(&self.text.borrow()[live.shown..]),
+            None => self.source.push(more),
         }
-        self.source.push(more);
         self.source.finish();
         if self.writing.read(Option::is_some) {
             self.writing.set(None);
@@ -192,10 +203,7 @@ impl Reply {
     /// The Markdown that arrived so far.
     #[must_use]
     pub fn text(&self) -> String {
-        match self.live.borrow().as_ref() {
-            Some(live) => live.text.clone(),
-            None => self.source.text().trim_end().to_owned(),
-        }
+        self.text.borrow().trim_end().to_owned()
     }
 
     /// The message as Markdown, over the line about a table to come. A

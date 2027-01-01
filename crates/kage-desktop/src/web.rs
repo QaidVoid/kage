@@ -245,7 +245,7 @@ mod wasm {
         }
 
         let apply = Rc::clone(&state);
-        let sender = channel(move |event: Event| apply.apply_event(&event));
+        let sender = channel(move |event: Event| apply.take_event(&event));
         *state.sender.borrow_mut() = Some(sender.clone());
 
         let mut transport = super::transport(handshake.server, handshake.token);

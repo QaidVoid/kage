@@ -433,14 +433,8 @@ fn permission_buttons_wrap_inside_the_card() {
         }),
     });
     let (app, _) = mount(AppState::new(store), 310.0, 360.0, |state| {
-        approval_card(
-            &state.store,
-            &state.transcript_rows,
-            &state.transcript_lines,
-            &state.detail,
-            true,
-        )
-        .expect("the active permission ask draws a card")
+        approval_card(&state.store, &state.transcript_rows, &state.detail, true)
+            .expect("the active permission ask draws a card")
     });
     let first = bounds(&app, "1. Choice 1");
     let last = bounds(&app, "Choice 10");
@@ -470,14 +464,8 @@ fn an_ask_of_kage_reads_as_a_question_and_fills_the_column() {
         }),
     });
     let (app, _) = mount(AppState::new(store), 600.0, 400.0, |state| {
-        let card = approval_card(
-            &state.store,
-            &state.transcript_rows,
-            &state.transcript_lines,
-            &state.detail,
-            true,
-        )
-        .expect("the active permission ask draws a card");
+        let card = approval_card(&state.store, &state.transcript_rows, &state.detail, true)
+            .expect("the active permission ask draws a card");
         column()
             .width(pct(100.0))
             .align_items(smudge::prelude::Align::Center)

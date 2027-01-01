@@ -404,7 +404,7 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
     }
 
     let apply = Rc::clone(&state);
-    let sender = channel(move |event: Event| apply.apply_event(&event));
+    let sender = channel(move |event: Event| apply.take_event(&event));
     *state.sender.borrow_mut() = Some(sender.clone());
 
     let mut transport = launch.options.transport(launch.saved_engine.as_deref());
@@ -660,7 +660,6 @@ fn show_note(shown: &NoteViews, store: &Rc<StoreCell>, note: crate::store::Note)
 
     if note.undo_archive.is_none() && !shown.settings_open.get() {
         if note.stays && store.borrow_mut().keep_note(note.clone()) {
-            detail::refresh(store, &shown.rows, &shown.lines);
             return;
         }
         let reading = reading_time(&note.text);
@@ -696,8 +695,6 @@ struct NoteViews {
     flash: RwSignal<Option<bridge::Flash>>,
     settings_open: RwSignal<bool>,
     toasts: Toasts,
-    rows: RwSignal<Vec<bridge::TranscriptRow>>,
-    lines: RwSignal<Vec<String>>,
 }
 
 /// Runs the transport and message queues on demand. A frame tick would keep
@@ -710,8 +707,6 @@ pub(crate) fn install_pump(state: &Rc<AppState>) -> RwSignal<crate::theme::Theme
         flash: state.flash.clone(),
         settings_open: state.settings_open.clone(),
         toasts: state.toasts.clone(),
-        rows: state.transcript_rows.clone(),
-        lines: state.transcript_lines.clone(),
     };
     let weak_store = Rc::downgrade(&store);
     let theme = RwSignal::new(store.borrow().prefs().theme.clone());

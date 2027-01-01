@@ -1160,7 +1160,7 @@ pub fn vim_modeline(state: &AppState) -> Element<Slot> {
     let enabled = state.vim_enabled.clone();
     let mode = state.vim_mode.clone();
     let cursor = state.vim_cursor.clone();
-    let lines = state.transcript_lines.clone();
+    let rows = state.transcript_rows.clone();
     let command_open = state.vim_command_open.clone();
     let command = state.vim_command.clone();
     let store = Rc::clone(&state.store);
@@ -1171,7 +1171,7 @@ pub fn vim_modeline(state: &AppState) -> Element<Slot> {
         move || {
             let mode = mode.clone();
             let cursor = cursor.clone();
-            let lines = lines.clone();
+            let rows = rows.clone();
             let command_open = command_open.clone();
             let command = command.clone();
             let store = Rc::clone(&store);
@@ -1186,7 +1186,7 @@ pub fn vim_modeline(state: &AppState) -> Element<Slot> {
                         if command_open.get() {
                             format!("-- COMMAND --  :{}", command.get())
                         } else {
-                            let total = lines.get().len();
+                            let total = rows.with(Vec::len);
                             let modeline = crate::vim::Modeline {
                                 mode: Some(mode.get()),
                                 cursor: cursor

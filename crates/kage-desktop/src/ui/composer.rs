@@ -580,8 +580,6 @@ fn pill(child: impl IntoElement, accessible: &'static str) -> Element<Panel> {
 /// Creates a handler for submitting the draft from the composer or shell.
 pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     let draft = state.draft.clone();
-    let lines = state.transcript_lines.clone();
-    let rows = state.transcript_rows.clone();
     let store = Rc::clone(&state.store);
     let goal_open = state.goal_dialog_open.clone();
     let swarm_open = state.swarm_dialog_open.clone();
@@ -711,8 +709,6 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
                     let _ = store.submit(prompt);
                 }
             }
-            lines.set(super::bridge::transcript_lines_from_store(&store));
-            rows.set(super::bridge::transcript_rows_from_store(&store));
         }
         if cleared {
             draft.set(next);
@@ -771,7 +767,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let placeholder_store = Rc::clone(&store);
     let placeholder_rows = rows.clone();
     let placeholder = move || {
-        let _ = placeholder_rows.get();
+        placeholder_rows.with(|_| ());
         let data = placeholder_store.borrow();
         if let Some(reason) = data.active_read_only() {
             return reason.to_owned();
@@ -786,7 +782,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let input_send = Rc::clone(&send);
     let input_store = Rc::clone(&store);
     let shortcuts = state.shortcuts();
-    let refresh_modes = rows.clone();
     let draft = state.draft.clone();
     let (menu, reading) = (state.menu.clone(), state.reading.clone());
     menu.ask(state);
@@ -832,9 +827,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             if event.key == Key::Tab && modifiers.shift && !secondary && !modifiers.alt {
                 if !event.repeat {
                     shortcuts.run("cycle-mode");
-                    refresh_modes.set(super::bridge::transcript_rows_from_store(
-                        &input_store.borrow(),
-                    ));
                 }
                 return Handled::Yes;
             }

@@ -116,7 +116,7 @@ pub fn tab_counts(handles: &WorkbenchHandles) -> [Option<String>; 5] {
     let Some(session) = store.active_session() else {
         return [None, None, None, None, None];
     };
-    let changes = workbench::session_changes(&store, session);
+    let changes = workbench::changed_files(&store, session);
     let agents = session
         .agents
         .values()
@@ -128,7 +128,7 @@ pub fn tab_counts(handles: &WorkbenchHandles) -> [Option<String>; 5] {
     let terminal = workbench::session_run_count(&store, session);
     let fetched = workbench::fetch_count(session);
     [
-        (!changes.is_empty()).then(|| changes.len().to_string()),
+        (changes > 0).then(|| changes.to_string()),
         None,
         (agents.0 > 0)
             .then(|| format!("{} live", agents.0))
@@ -290,7 +290,7 @@ pub fn wb_view_sized(
     let body = for_each(
         move || vec![tab.get().min(TABS.len() - 1)],
         |index| *index,
-        move |index| workbench::workbench_body(handles.clone(), index, filter.clone()),
+        move |index| workbench::workbench_body(handles.clone(), index, &filter),
     )
     .column()
     .grow(1.0)

@@ -10,8 +10,8 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use kage_client::TranscriptItem;
 use kage_client::wire::{NoticeTone, ToolCallStatus};
-use kage_client::{Session, TranscriptItem};
 use kage_core::user_text::Injected;
 use smudge::core::input::{ButtonEvent, Handled};
 use smudge::core::style::Edges;
@@ -24,6 +24,7 @@ use super::kage_palette::{
     KAGE_ACCENT, KAGE_DANGER, KAGE_DONE, KAGE_FILL_HOVER, KAGE_INFO, KAGE_MUTED, KAGE_OK,
 };
 use super::transcript::EntryKey;
+use crate::store::Store;
 
 /// The minimap's width.
 const MAP_W: f32 = 72.0;
@@ -63,10 +64,34 @@ pub enum Mark {
     Plan,
 }
 
-/// The mark for the item at `index` of `session`, with the text its tooltip
-/// shows, or `None` for an item the minimap leaves unmarked.
+/// The mark for `item`, or `None` for an item the minimap leaves unmarked.
 #[must_use]
-pub fn mark(session: &Session, index: usize) -> Option<(Mark, String)> {
+pub fn mark(item: &TranscriptItem) -> Option<Mark> {
+    match item {
+        TranscriptItem::User { .. } => Some(Mark::Turn),
+        TranscriptItem::Injected(Injected::Report(_)) => Some(Mark::Agent),
+        TranscriptItem::ToolCall(call) if call.status == ToolCallStatus::Failed => Some(Mark::Fail),
+        TranscriptItem::ToolCall(call) => match call.title.as_str() {
+            "swarm" => Some(Mark::Swarm),
+            "agent" => Some(Mark::Agent),
+            "edit" | "write" => Some(Mark::Edit),
+            _ => None,
+        },
+        TranscriptItem::Decision { allowed, .. } => {
+            Some(if *allowed { Mark::Approval } else { Mark::Fail })
+        }
+        TranscriptItem::Plan { .. } => Some(Mark::Plan),
+        TranscriptItem::Notice {
+            tone: NoticeTone::Error,
+            ..
+        } => Some(Mark::Fail),
+        _ => None,
+    }
+}
+
+/// What the tooltip of the mark for `item` says.
+#[must_use]
+pub fn mark_text(item: &TranscriptItem) -> String {
     let short = |text: &str| -> String {
         let line = text.lines().next().unwrap_or_default().trim();
         if line.chars().count() > 60 {
@@ -75,45 +100,35 @@ pub fn mark(session: &Session, index: usize) -> Option<(Mark, String)> {
             line.to_owned()
         }
     };
-    match session.items.get(index)? {
+    match item {
         TranscriptItem::User { content, .. } => {
-            let text = super::transcript::prompt_line(content);
-            Some((Mark::Turn, format!("You: {}", short(&text))))
+            format!("You: {}", short(&super::transcript::prompt_line(content)))
         }
-        TranscriptItem::Injected(Injected::Report(report)) => {
-            Some((Mark::Agent, format!("Agent {}", report.name)))
-        }
+        TranscriptItem::Injected(Injected::Report(report)) => format!("Agent {}", report.name),
         TranscriptItem::ToolCall(call) if call.status == ToolCallStatus::Failed => {
-            Some((Mark::Fail, format!("Failed: {}", short(&call.title))))
+            format!("Failed: {}", short(&call.title))
         }
         TranscriptItem::ToolCall(call) => match call.title.as_str() {
-            "swarm" => Some((Mark::Swarm, "Swarm".to_owned())),
-            "agent" => Some((Mark::Agent, "Subagent".to_owned())),
-            "edit" | "write" => {
+            "swarm" => "Swarm".to_owned(),
+            "agent" => "Subagent".to_owned(),
+            _ => {
                 let path = call
                     .input
                     .as_ref()
                     .and_then(|input| input.get("path"))
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default();
-                let name = path.rsplit('/').next().unwrap_or(path);
-                Some((Mark::Edit, format!("Edited {name}")))
+                format!("Edited {}", path.rsplit('/').next().unwrap_or(path))
             }
-            _ => None,
         },
         TranscriptItem::Decision {
             subject, allowed, ..
-        } => Some(if *allowed {
-            (Mark::Approval, format!("Approved: {}", short(subject)))
-        } else {
-            (Mark::Fail, format!("Rejected: {}", short(subject)))
-        }),
-        TranscriptItem::Plan { .. } => Some((Mark::Plan, "Plan".to_owned())),
-        TranscriptItem::Notice {
-            tone: NoticeTone::Error,
-            text,
-        } => Some((Mark::Fail, short(text))),
-        _ => None,
+        } => {
+            let verb = if *allowed { "Approved" } else { "Rejected" };
+            format!("{verb}: {}", short(subject))
+        }
+        TranscriptItem::Notice { text, .. } => short(text),
+        _ => "Plan".to_owned(),
     }
 }
 
@@ -265,7 +280,7 @@ impl Geometry {
 /// The minimap over the transcript's right gutter, drawing `entries` and
 /// moving the list through `geometry`. `following` is the list's follow
 /// signal, and `tick` bumps when the store changes, so the marks and the
-/// preference follow it.
+/// preference follow it. Hovering a mark names it beside the map.
 pub(super) fn minimap(
     geometry: &Geometry,
     entries: Memo<EntriesRef>,
@@ -302,6 +317,15 @@ pub(super) fn minimap(
         }
     };
     let press = seek.clone();
+    let marks = {
+        let (geometry, spans, store) = (geometry.clone(), spans.clone(), Rc::clone(store));
+        Memo::new(move || {
+            tick.get();
+            Marks(marks(&store.borrow(), &spans.get(), geometry.scale()))
+        })
+    };
+    let pointer = RwSignal::new(None::<f32>);
+    let (moved, left) = (pointer.clone(), pointer.clone());
     let strip_rect = geometry.strip.clone();
     let hovered = RwSignal::new(false);
     let hover = hovered.clone();
@@ -318,14 +342,20 @@ pub(super) fn minimap(
         .cursor(Cursor::Pointer)
         .accessible_label("Transcript minimap")
         .on_layout(move |rect| strip_rect.set(rect))
-        .on_hover(move |on| hover.set(on))
+        .on_hover(move |on| {
+            hover.set(on);
+            if !on {
+                left.set(None);
+            }
+        })
+        .on_pointer_move(move |at| moved.set(Some(at.y)))
         .on_button_down(move |event| {
             press(event);
             Handled::Yes
         })
         .on_button_move(seek)
-        .child(miniature(geometry, &spans, store, hovered))
-        .child(marks(geometry, &spans, store, tick))
+        .child(miniature(geometry, &spans, &marks, store, hovered))
+        .child(mark_tip(marks, pointer, store))
 }
 
 /// The transcript list's entries, compared by identity, so a memo that
@@ -343,17 +373,18 @@ impl PartialEq for EntriesRef {
 #[derive(Clone, PartialEq)]
 struct Spans(Rc<[(usize, f32, f32)]>);
 
-/// The canvas that draws the rows in miniature and shades the part on
-/// screen, more strongly while `hovered`.
+/// The canvas that draws the rows in miniature, shades the part on screen,
+/// more strongly while `hovered`, and ticks `marks` along the left edge.
 fn miniature(
     geometry: &Geometry,
     spans: &Memo<Spans>,
+    marks: &Memo<Marks>,
     store: &Rc<StoreCell>,
     hovered: RwSignal<bool>,
 ) -> AnyElement {
     let geometry = geometry.clone();
     let store = Rc::clone(store);
-    let spans = spans.clone();
+    let (spans, marks) = (spans.clone(), marks.clone());
     canvas(move |painter| {
         let theme = painter.theme().clone();
         let width = painter.size().width;
@@ -377,15 +408,16 @@ fn miniature(
                     .collect()
             })
         };
+        let muted = theme.color(KAGE_MUTED);
         let (mut bubbles, mut lines) = (0.0_f32, 0.0_f32);
         for (index, y0, y1, user) in rows {
             let (y, h) = (y0 * scale, (y1 - y0) * scale);
             if user && y >= bubbles {
-                let end = draw_bubble(painter, &theme, y, h);
+                let end = draw_bubble(painter, muted, y, h);
                 bubbles = end + 2.0 * LINE_STEP;
                 lines = lines.max(end + 1.0);
             } else if !user {
-                lines = draw_lines(painter, &theme, index, y.max(lines), y + h).max(lines);
+                lines = draw_lines(painter, muted, index, y.max(lines), y + h).max(lines);
             }
         }
         let content = geometry.scroll.extent() * scale;
@@ -397,6 +429,17 @@ fn miniature(
             Corners::all(3.0),
             faded(theme.color(KAGE_FILL_HOVER), shade),
         );
+        marks.with(|marks| {
+            for &(y, _, kind) in &marks.0 {
+                let (height, color, radius) = mark_shape(kind);
+                let top = y - height / 2.0;
+                painter.fill_rect(
+                    Rect::new(0.0, top, 3.0, top + height),
+                    Corners::all(radius),
+                    theme.color(color),
+                );
+            }
+        });
     })
     .width(pct(100.0))
     .height(pct(100.0))
@@ -405,13 +448,13 @@ fn miniature(
 
 /// Draws a user turn `y` down and `h` tall as a small bubble on the
 /// right, where the user's bubbles sit. Returns where the bubble ends.
-fn draw_bubble(painter: &mut Painter, theme: &Theme, y: f32, h: f32) -> f32 {
+fn draw_bubble(painter: &mut Painter, color: Color, y: f32, h: f32) -> f32 {
     let width = painter.size().width;
     let h = (h * 0.5).clamp(2.0, 8.0);
     painter.fill_rect(
         Rect::new(width * 0.55, y, width - 2.0, y + h),
         Corners::all(1.5),
-        faded(theme.color(KAGE_MUTED), 0.6),
+        faded(color, 0.6),
     );
     y + h
 }
@@ -423,9 +466,9 @@ const LINE_STEP: f32 = 3.0;
 /// that vary from line to line the way prose does. `index` seeds the
 /// lengths, so a row keeps its look. Returns where the next line has room,
 /// so the many rows of a long session thin out and never run together.
-fn draw_lines(painter: &mut Painter, theme: &Theme, index: usize, y: f32, end: f32) -> f32 {
+fn draw_lines(painter: &mut Painter, color: Color, index: usize, y: f32, end: f32) -> f32 {
     let span = painter.size().width - INK_X - 2.0;
-    let color = faded(theme.color(KAGE_MUTED), 0.35);
+    let color = faded(color, 0.35);
     if end <= y {
         return y;
     }
@@ -443,107 +486,71 @@ fn draw_lines(painter: &mut Painter, theme: &Theme, index: usize, y: f32, end: f
     y + lines as f32 * LINE_STEP
 }
 
-/// The marks, each a target with its tooltip at its row's top. Prompts too
-/// close to tell apart share the mark of the first one.
-fn marks(
-    geometry: &Geometry,
-    spans: &Memo<Spans>,
-    store: &Rc<StoreCell>,
-    tick: RwSignal<u64>,
-) -> AnyElement {
-    let source = {
-        let store = Rc::clone(store);
-        let (geometry, spans) = (geometry.clone(), spans.clone());
-        move || {
-            tick.get();
-            let scale = geometry.scale();
-            let mut turns = f32::MIN;
-            let data = store.borrow();
-            let Some(session) = data.active_session() else {
-                return Vec::new();
-            };
-            spans.with(|spans| {
-                spans
-                    .0
-                    .iter()
-                    .filter_map(|&(index, top, _)| {
-                        let (kind, text) = mark(session, index)?;
-                        if kind == Mark::Turn {
-                            if top * scale < turns {
-                                return None;
-                            }
-                            turns = top * scale + MARK_HIT;
-                        }
-                        Some((index, kind, text))
-                    })
-                    .collect::<Vec<_>>()
-            })
-        }
+/// Where each mark sits on the minimap, from the top down, with the index of
+/// its item.
+#[derive(Clone, PartialEq)]
+struct Marks(Vec<(f32, usize, Mark)>);
+
+/// The marks of the session on screen at `scale`. Prompts too close to tell
+/// apart share the mark of the first one.
+fn marks(store: &Store, spans: &Spans, scale: f32) -> Vec<(f32, usize, Mark)> {
+    let Some(session) = store.active_session() else {
+        return Vec::new();
     };
-    let geometry = geometry.clone();
-    let spans = spans.clone();
-    for_each(
-        source,
-        |(index, kind, text)| (*index, *kind, text.clone()),
-        move |(index, kind, text)| mark_target(&geometry, &spans, index, kind, text),
-    )
-    .absolute()
-    .inset(Edges::all(px(0.0)))
-    .into_any()
+    let mut turns = f32::MIN;
+    let place = |&(index, top, _): &(usize, f32, f32)| {
+        let kind = mark(session.items.get(index)?)?;
+        let y = top * scale;
+        if kind == Mark::Turn {
+            if y < turns {
+                return None;
+            }
+            turns = y + MARK_HIT;
+        }
+        Some((y, index, kind))
+    };
+    spans.0.iter().filter_map(place).collect()
 }
 
-/// One mark's pointer target, centered on its row's top, with its bar.
-fn mark_target(
-    geometry: &Geometry,
-    spans: &Memo<Spans>,
-    index: usize,
-    kind: Mark,
-    text: String,
-) -> AnyElement {
-    let (height, color, radius) = mark_shape(kind);
-    let place = {
-        let geometry = geometry.clone();
-        let spans = spans.clone();
-        move || {
-            let scale = geometry.scale();
-            let top = spans.with(|spans| {
-                spans
-                    .0
-                    .iter()
-                    .find(|(at, _, _)| *at == index)
-                    .map_or(0.0, |(_, y0, _)| *y0)
-            });
-            Edges {
-                top: px(top * scale - MARK_HIT / 2.0),
-                right: px(0.0),
-                bottom: Length::Auto,
-                left: px(0.0),
-            }
-        }
+/// The name of the mark under the pointer at `pointer`, left of the map.
+fn mark_tip(
+    marks: Memo<Marks>,
+    pointer: RwSignal<Option<f32>>,
+    store: &Rc<StoreCell>,
+) -> impl IntoElement {
+    let store = Rc::clone(store);
+    let under = move || {
+        let at = pointer.get()?;
+        let (y, index, _) = marks.with(|marks| {
+            let away = |mark: &(f32, usize, Mark)| (mark.0 - at).abs();
+            let near = marks.0.iter().filter(|mark| away(mark) <= MARK_HIT / 2.0);
+            near.copied().min_by(|a, b| away(a).total_cmp(&away(b)))
+        })?;
+        let store = store.borrow();
+        let item = store.active_session()?.items.get(index)?;
+        Some((y.to_bits(), mark_text(item)))
     };
-    let tip = text.clone();
-    panel()
-        .absolute()
-        .inset(place)
-        .height(px(MARK_HIT))
-        .accessible_description(text)
-        .tooltip(move || super::transcript::action_tip(&tip))
-        .child(
-            panel()
+    for_each(
+        move || under().into_iter().collect(),
+        Clone::clone,
+        |(y, text): (u32, String)| {
+            super::transcript::action_tip(&text)
                 .absolute()
                 .inset(Edges {
-                    top: px((MARK_HIT - height) / 2.0),
-                    right: Length::Auto,
+                    top: px(f32::from_bits(y) - TIP_RISE),
+                    right: px(MAP_W + 6.0),
                     bottom: Length::Auto,
-                    left: px(0.0),
+                    left: Length::Auto,
                 })
-                .width(px(3.0))
-                .height(px(height))
-                .corner_radius(radius)
-                .background(color),
-        )
-        .into_any()
+                .max_width(px(TIP_W))
+        },
+    )
 }
+
+/// How far the name of a mark starts over the mark.
+const TIP_RISE: f32 = 12.0;
+/// The widest the name of a mark gets.
+const TIP_W: f32 = 360.0;
 
 /// A mark's tick on the minimap's left edge: its height, color and
 /// corner radius.
@@ -572,10 +579,10 @@ fn faded(color: Color, alpha: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use kage_client::wire::{ContentBlock, NoticeTone, TextContent, ToolCallStatus, ToolKind};
-    use kage_client::{Session, ToolCallItem, TranscriptItem};
+    use kage_client::{ToolCallItem, TranscriptItem};
     use serde_json::json;
 
-    use super::{Mark, mark};
+    use super::{Mark, mark, mark_text};
 
     fn call(title: &str, status: ToolCallStatus) -> TranscriptItem {
         TranscriptItem::ToolCall(ToolCallItem {
@@ -593,19 +600,9 @@ mod tests {
         })
     }
 
-    fn kinds(items: Vec<TranscriptItem>) -> Vec<Option<Mark>> {
-        let session = Session {
-            items,
-            ..Session::default()
-        };
-        (0..session.items.len())
-            .map(|index| mark(&session, index).map(|(kind, _)| kind))
-            .collect()
-    }
-
     #[test]
     fn turns_edits_and_failures_are_marked_and_prose_is_not() {
-        let marks = kinds(vec![
+        let items = [
             TranscriptItem::User {
                 content: vec![ContentBlock::Text(TextContent {
                     text: "fix it".to_owned(),
@@ -622,9 +619,9 @@ mod tests {
                 tone: NoticeTone::Error,
                 text: "provider down".to_owned(),
             },
-        ]);
+        ];
         assert_eq!(
-            marks,
+            items.each_ref().map(mark),
             [
                 Some(Mark::Turn),
                 None,
@@ -638,13 +635,8 @@ mod tests {
 
     #[test]
     fn an_edit_mark_names_the_file() {
-        let session = Session {
-            items: vec![call("write", ToolCallStatus::Completed)],
-            ..Session::default()
-        };
-        assert_eq!(
-            mark(&session, 0),
-            Some((Mark::Edit, "Edited main.rs".to_owned()))
-        );
+        let item = call("write", ToolCallStatus::Completed);
+        assert_eq!(mark(&item), Some(Mark::Edit));
+        assert_eq!(mark_text(&item), "Edited main.rs");
     }
 }

@@ -144,7 +144,7 @@ fn type_in_prompt(state: &AppState, event: &KeyEvent) -> Handled {
 }
 
 /// Builds the conversation beside the docked workbench, which collapses
-/// while it is closed or floats over a narrow window.
+/// and leaves while it is closed or floats over a narrow window.
 ///
 /// The conversation mounts once, so opening the workbench keeps the
 /// transcript's place.
@@ -153,16 +153,22 @@ fn main_pane(state: &Rc<AppState>) -> impl IntoElement + use<> {
         let open = state.workbench_open.clone();
         move || !open.get() || workbench_overlays()
     };
-    split(
-        Direction::Row,
-        conversation(state),
-        wb_pane(state.workbench_handles(), state.workbench_open.clone()),
-    )
-    .ratio(state.workbench_ratio.clone())
-    .min_first(CONVERSATION_MIN)
-    .min_second(WORKBENCH_MIN)
-    .collapse_second(undocked)
-    .grow(1.0)
+    let docked = {
+        let undocked = undocked.clone();
+        let (handles, open) = (state.workbench_handles(), state.workbench_open.clone());
+        show(
+            move || !undocked(),
+            move || wb_pane(handles.clone(), open.clone()),
+        )
+        .width(pct(100.0))
+        .height(pct(100.0))
+    };
+    split(Direction::Row, conversation(state), docked)
+        .ratio(state.workbench_ratio.clone())
+        .min_first(CONVERSATION_MIN)
+        .min_second(WORKBENCH_MIN)
+        .collapse_second(undocked)
+        .grow(1.0)
 }
 
 /// Default logical width of the session sidebar.
@@ -303,7 +309,7 @@ fn size_split_panes(state: &AppState) {
 pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
     size_split_panes(state);
     fold_sidebar(state);
-    let effect_lines = state.transcript_lines.clone();
+    let (effect_rows, effect_store) = (state.transcript_rows.clone(), Rc::clone(&state.store));
     let effect_query = state.find_query.clone();
     let effect_matches = state.find_matches.clone();
     let effect_current = state.find_current.clone();
@@ -312,7 +318,9 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         let found = if query.is_empty() {
             Vec::new()
         } else {
-            effect_lines.with(|lines| find::find_matches(lines, &query))
+            effect_rows.with(|_| ());
+            let lines = super::bridge::transcript_lines_from_store(&effect_store.borrow());
+            find::find_matches(&lines, &query)
         };
         let clamped = found.len().saturating_sub(1);
         if effect_matches.with(|previous| *previous != found) {
@@ -473,7 +481,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         }
 
         if vim_enabled.get() && !matches!(connect.get(), State::Refused(_)) {
-            let total = rows.get().len();
+            let total = rows.with(Vec::len);
             let outcome = {
                 let mut machine = vim.borrow_mut();
                 machine.handle(event, total)

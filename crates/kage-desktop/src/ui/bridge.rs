@@ -180,13 +180,13 @@ impl ToolRuleRow {
 
 /// One row of the transcript view.
 ///
-/// A user turn, a tool call or a notice is a plain line. Assistant text is
-/// a growing Markdown document, so a reply streams as it arrives.
+/// Assistant text is a growing Markdown document, so a reply streams as it
+/// arrives. Any other row draws its item as it is.
 #[derive(Clone)]
 pub enum TranscriptRow {
-    /// A line shown as-is.
-    Plain(String),
-    /// Assistant or thinking text shown as Markdown.
+    /// A row that draws the item at its place.
+    Plain,
+    /// Assistant text shown as Markdown.
     Markdown(Rc<Reply>),
 }
 
@@ -251,9 +251,8 @@ pub struct AppState {
     pub find_matches: RwSignal<Vec<usize>>,
     /// The index into `find_matches` the find bar is on.
     pub find_current: RwSignal<usize>,
-    /// The lines of the active transcript.
-    pub transcript_lines: RwSignal<Vec<String>>,
     /// The rows the transcript view draws, with assistant text as Markdown.
+    /// Set on every refresh, so a view that reads it follows the store.
     pub transcript_rows: RwSignal<Vec<TranscriptRow>>,
     /// How many items older pages had put before the active session's
     /// loaded ones when the rows were last drawn, so the next refresh
@@ -473,7 +472,6 @@ impl AppState {
             find_panel_open: RwSignal::new(false),
             find_matches: RwSignal::new(Vec::new()),
             find_current: RwSignal::new(0),
-            transcript_lines: RwSignal::new(Vec::new()),
             transcript_rows,
             transcript_prepended: Rc::new(Cell::new(0)),
             transcript_epoch: Cell::new(0),
@@ -550,13 +548,12 @@ impl AppState {
         }
     }
 
-    /// Applies one event to the signals and to the store.
+    /// Applies one event of the transport to the store.
     ///
-    /// A state move updates the connection label; a frame goes through the
-    /// store's client as well as the status line, so session titles and the
-    /// transcript follow the engine. The store's commands and outgoing frames
-    /// are run by the pump on this frame.
-    pub fn apply_event(&self, event: &Event) {
+    /// A state move updates the connection label at once. What the store
+    /// holds shows once the pump ran, so a burst of events costs the views
+    /// one refresh.
+    pub(crate) fn take_event(&self, event: &Event) {
         let snapshot = snapshot_from_event(event);
         self.row.set(snapshot.row);
         if let Event::State(state) = event {
@@ -565,11 +562,15 @@ impl AppState {
         if !snapshot.connection.is_empty() {
             self.connection.set(snapshot.connection);
         }
-        {
-            let mut store = self.store.borrow_mut();
-            apply_event_to_store(&mut store, event);
-            store.ask_at_boot();
-        }
+        let mut store = self.store.borrow_mut();
+        apply_event_to_store(&mut store, event);
+        store.ask_at_boot();
+    }
+
+    /// Applies one event and refreshes the views, as the app does by its
+    /// next frame. Lets a headless test, which runs no pump, show an event.
+    pub fn apply_event(&self, event: &Event) {
+        self.take_event(event);
         self.refresh_all();
     }
 
@@ -759,7 +760,6 @@ impl AppState {
     pub fn refresh(&self) {
         let store = self.store.borrow();
         self.session_titles.set(session_titles_from_store(&store));
-        let lines = transcript_lines_from_store(&store);
         let epoch = store.transcript_epoch();
         let same_epoch = self.transcript_epoch.replace(epoch) == epoch;
         let same_session = same_epoch
@@ -778,6 +778,7 @@ impl AppState {
         let landed_matches =
             if same_session && shift > 0 && self.find_matches.read(|matches| !matches.is_empty()) {
                 let query = self.find_query.read(Clone::clone);
+                let lines = transcript_lines_from_store(&store);
                 find::find_matches(&lines[..shift.min(lines.len())], &query).len()
             } else {
                 0
@@ -788,17 +789,11 @@ impl AppState {
                 self.vim.borrow_mut().set_cursor(self.detail.cursor());
                 self.rewind_index.update(|index| *index += shift);
             }
-            self.transcript_lines.read(|old_lines| {
-                self.transcript_rows.read(|old_rows| {
-                    project_transcript_rows(&store, &lines, old_lines, old_rows, shift)
-                })
-            })
+            self.transcript_rows
+                .read(|old| project_transcript_rows(&store, old, shift))
         } else {
-            project_transcript_rows(&store, &lines, &[], &[], 0)
+            project_transcript_rows(&store, &[], 0)
         };
-        if self.transcript_lines.read(|previous| *previous != lines) {
-            self.transcript_lines.set(lines);
-        }
         if landed_matches > 0 {
             self.find_current
                 .update(|current| *current += landed_matches);
@@ -1033,58 +1028,55 @@ fn transcript_line(item: &TranscriptItem) -> String {
 /// [`Reply`] that streams.
 #[must_use]
 pub fn transcript_rows_from_store(store: &Store) -> Vec<TranscriptRow> {
-    let lines = transcript_lines_from_store(store);
-    project_transcript_rows(store, &lines, &[], &[], 0)
+    project_transcript_rows(store, &[], 0)
 }
 
-/// Keeps history parsed and pushes only the new text of a streaming reply.
-/// A debug-build refresh with 60 historical replies and a 2 MiB media row
-/// took about 47 ms when it rebuilt the transcript on each token. The
-/// `old_lines` and `old_rows` sit `shift` rows higher than `lines`, by the
-/// older pages that landed since they were drawn.
+/// The rows of the active session, see [`rows_of`].
 fn project_transcript_rows(
     store: &Store,
-    lines: &[String],
-    old_lines: &[String],
-    old_rows: &[TranscriptRow],
+    old: &[TranscriptRow],
     shift: usize,
 ) -> Vec<TranscriptRow> {
-    let Some(session) = store.active_session() else {
-        return Vec::new();
-    };
-    let paced = store.prefs().smooth_stream;
+    store.active_session().map_or_else(Vec::new, |session| {
+        rows_of(session, old, shift, store.prefs().smooth_stream)
+    })
+}
+
+/// The rows of `session`. A reply that `old` already shows keeps its parsed
+/// text and takes only what is new, so a word that streams in costs the same
+/// however long the session is. The rows of `old` sit `shift` places higher,
+/// by the older pages that landed since. `paced` is whether new text appears
+/// over a few steps.
+pub(super) fn rows_of(
+    session: &kage_client::Session,
+    old: &[TranscriptRow],
+    shift: usize,
+    paced: bool,
+) -> Vec<TranscriptRow> {
     let writing = session
         .items
         .len()
         .checked_sub(1)
         .filter(|_| session.in_flight());
-    session
-        .items
-        .iter()
-        .zip(lines)
-        .enumerate()
-        .map(|(index, (item, line))| match item {
-            TranscriptItem::Assistant { text } => {
-                let live = writing == Some(index);
-                let old = index.checked_sub(shift);
-                if let Some(old_line) = old.and_then(|old| old_lines.get(old))
-                    && let Some(more) = text.strip_prefix(old_line)
-                    && let Some(TranscriptRow::Markdown(reply)) =
-                        old.and_then(|old| old_rows.get(old))
-                {
-                    reply.follow(more, live, paced);
-                    return TranscriptRow::Markdown(Rc::clone(reply));
-                }
-                if old_rows.is_empty() {
-                    return TranscriptRow::Markdown(Reply::new(text, live));
-                }
-                let reply = Reply::new("", live);
-                reply.follow(text, live, paced);
-                TranscriptRow::Markdown(reply)
-            }
-            _ => TranscriptRow::Plain(line.clone()),
-        })
-        .collect()
+    let row = |(index, item): (usize, &TranscriptItem)| {
+        let TranscriptItem::Assistant { text } = item else {
+            return TranscriptRow::Plain;
+        };
+        let live = writing == Some(index);
+        if let Some(TranscriptRow::Markdown(reply)) =
+            index.checked_sub(shift).and_then(|at| old.get(at))
+            && reply.follow(text, live, paced)
+        {
+            return TranscriptRow::Markdown(Rc::clone(reply));
+        }
+        if old.is_empty() {
+            return TranscriptRow::Markdown(Reply::new(text, live));
+        }
+        let reply = Reply::new("", live);
+        reply.follow(text, live, paced);
+        TranscriptRow::Markdown(reply)
+    };
+    session.items.iter().enumerate().map(row).collect()
 }
 
 /// Joins the text blocks of `content` with line feeds.
@@ -1312,8 +1304,6 @@ pub struct WorkbenchHandles {
     pub agent_pinned: RwSignal<Option<String>>,
     /// The titles of the sessions in the sidebar.
     pub session_titles: RwSignal<Vec<String>>,
-    /// The lines of the active transcript.
-    pub transcript_lines: RwSignal<Vec<String>>,
     /// The rows of the active transcript.
     pub transcript_rows: RwSignal<Vec<TranscriptRow>>,
     /// The id of the active session.
@@ -1332,12 +1322,6 @@ pub struct WorkbenchHandles {
 pub struct ShortcutState {
     /// The store, for the New command.
     pub store: Rc<StoreCell>,
-    /// The sidebar titles, refreshed when New shows the welcome pane.
-    pub session_titles: RwSignal<Vec<String>>,
-    /// The transcript lines, refreshed with the titles.
-    pub transcript_lines: RwSignal<Vec<String>>,
-    /// The transcript rows, refreshed with the lines.
-    pub transcript_rows: RwSignal<Vec<TranscriptRow>>,
     /// The find bar's visibility.
     pub find_open: RwSignal<bool>,
     /// This shell's find bar visibility.
@@ -1430,7 +1414,6 @@ impl AppState {
             diff_page: self.workbench_diff_page.clone(),
             agent_pinned: self.workbench_agent.clone(),
             session_titles: self.session_titles.clone(),
-            transcript_lines: self.transcript_lines.clone(),
             transcript_rows: self.transcript_rows.clone(),
             active_session: self.active_session.clone(),
             welcome_open: self.welcome_open.clone(),
@@ -1461,9 +1444,6 @@ impl AppState {
             vim_cursor: self.vim_cursor.clone(),
             vim_command_open: self.vim_command_open.clone(),
             vim_command: self.vim_command.clone(),
-            session_titles: self.session_titles.clone(),
-            transcript_lines: self.transcript_lines.clone(),
-            transcript_rows: self.transcript_rows.clone(),
             settings_open: self.settings_open.clone(),
             settings_section: self.settings_section.clone(),
             welcome_open: self.welcome_open.clone(),
@@ -1479,9 +1459,6 @@ impl AppState {
     pub fn shortcuts(&self) -> ShortcutState {
         ShortcutState {
             store: Rc::clone(&self.store),
-            session_titles: self.session_titles.clone(),
-            transcript_lines: self.transcript_lines.clone(),
-            transcript_rows: self.transcript_rows.clone(),
             find_open: self.find_open.clone(),
             find_panel_open: self.find_panel_open.clone(),
             find_text: self.find_text.clone(),
@@ -1526,12 +1503,6 @@ impl ShortcutState {
                 self.store.borrow_mut().show_welcome();
                 self.welcome_open.set(true);
                 self.active_session.set(None);
-                self.session_titles
-                    .set(session_titles_from_store(&self.store.borrow()));
-                self.transcript_lines
-                    .set(transcript_lines_from_store(&self.store.borrow()));
-                self.transcript_rows
-                    .set(transcript_rows_from_store(&self.store.borrow()));
             }
             "find" => {
                 self.find_panel_open.set(true);
@@ -1590,12 +1561,6 @@ pub struct VimHandles {
     pub vim_command_open: RwSignal<bool>,
     /// The `:` line's text.
     pub vim_command: RwSignal<String>,
-    /// The sidebar titles, refreshed by `:new`.
-    pub session_titles: RwSignal<Vec<String>>,
-    /// The transcript lines, refreshed by `:new`.
-    pub transcript_lines: RwSignal<Vec<String>>,
-    /// The transcript rows, refreshed by `:new`.
-    pub transcript_rows: RwSignal<Vec<TranscriptRow>>,
     /// The settings dialog's visibility.
     pub settings_open: RwSignal<bool>,
     /// The section showing in the dialog's nav.
@@ -1740,12 +1705,6 @@ impl VimHandles {
                 self.store.borrow_mut().show_welcome();
                 self.welcome_open.set(true);
                 self.active_session.set(None);
-                self.session_titles
-                    .set(session_titles_from_store(&self.store.borrow()));
-                self.transcript_lines
-                    .set(transcript_lines_from_store(&self.store.borrow()));
-                self.transcript_rows
-                    .set(transcript_rows_from_store(&self.store.borrow()));
             }
             Command::Settings => {
                 open_settings_dialog(&self.store, &self.settings_open, &self.settings_section);
@@ -1785,12 +1744,6 @@ impl VimHandles {
         self.welcome_open.set(true);
         self.active_session.set(None);
         self.detail.set_cursor(None);
-        self.session_titles
-            .set(session_titles_from_store(&self.store.borrow()));
-        self.transcript_lines
-            .set(transcript_lines_from_store(&self.store.borrow()));
-        self.transcript_rows
-            .set(transcript_rows_from_store(&self.store.borrow()));
     }
 
     /// Warns the user with `text`.

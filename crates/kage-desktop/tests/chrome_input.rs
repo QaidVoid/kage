@@ -180,13 +180,7 @@ fn key(app: &mut App, key: Key) {
 fn sidebar_new_session_waits_for_a_welcome_prompt() {
     let (mut app, state) = shell();
     assert_eq!(state.active_session.get().as_deref(), Some("first"));
-    assert!(
-        state
-            .transcript_lines
-            .get()
-            .iter()
-            .any(|line| line == FIRST_PROMPT)
-    );
+    assert!(state.lines().iter().any(|line| line == FIRST_PROMPT));
     click_at(&mut app, 56.0, 48.0);
     assert!(
         state.welcome_open.get(),
@@ -965,6 +959,7 @@ fn a_click_for_one_approval_does_not_answer_the_next() {
     assert_eq!(answer_to(&state, 901), None, "the card only just came up");
     past_type_ahead(&mut app);
     click(&mut app, "1. Allow");
+    state.refresh_all();
     app.frame();
     click(&mut app, "1. Allow");
     let sent = state.store.borrow_mut().take_outgoing();
@@ -985,6 +980,7 @@ fn the_prompt_takes_the_keyboard_once_every_approval_is_answered() {
     past_type_ahead(&mut app);
     type_text(&mut app, "1");
     assert!(answer_to(&state, 901).is_some());
+    state.refresh_all();
     app.frame();
     type_text(&mut app, "next");
     assert_eq!(state.composer_text.get().to_string(), "next");
@@ -1103,6 +1099,7 @@ fn a_sent_prompt_shows_though_the_user_had_scrolled_up() {
     app.frame();
     type_text(&mut app, "look at this");
     key(&mut app, Key::Enter);
+    state.refresh_all();
     app.frame();
     app.frame();
     assert!(shows(&app, "look at this"));

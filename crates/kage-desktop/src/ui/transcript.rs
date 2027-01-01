@@ -259,12 +259,11 @@ impl Entry {
     }
 }
 
-/// The transcript list's entries, compared by identity, so the memo that
-/// holds them wakes its readers once per rebuild.
-#[derive(Clone)]
-struct EntryList(Rc<[Entry]>);
+/// The entries of a list, compared by identity, so the memo that holds them
+/// wakes its readers once per rebuild.
+struct Shared<T>(Rc<[T]>);
 
-impl PartialEq for EntryList {
+impl<T> PartialEq for Shared<T> {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
@@ -374,7 +373,7 @@ fn session_rows(state: &AppState, session: Option<&str>) -> Element<Panel> {
                 }
             });
             list.push(Entry::Working);
-            EntryList(Rc::from(list))
+            Shared(Rc::<[Entry]>::from(list))
         })
     };
     let reveal = RwSignal::new(None::<EntryKey>);
@@ -535,8 +534,10 @@ fn keep_place(
                 if view.returning.borrow().is_some() {
                     return;
                 }
-                let top = geometry.item_at(&rows.0, offset).filter(|_| !follows);
-                let place = top.map(|(index, hidden)| Place::of(session, index, hidden));
+                let top = (!follows).then(|| geometry.item_at(&rows.0, offset));
+                let place = top
+                    .flatten()
+                    .map(|(index, hidden)| Place::of(session, index, hidden));
                 reading.keep(&id, place);
             });
         });
@@ -808,17 +809,14 @@ fn item_row(
                 Some(jumps),
             ));
         } else {
-            body = body.child(match item {
-                TranscriptRow::Plain(text) => panel()
-                    .width(pct(100.0))
-                    .column()
-                    .child(label(text.clone()))
-                    .into_any(),
-                TranscriptRow::Markdown(reply) => panel()
-                    .width(pct(100.0))
-                    .column()
-                    .child(reply.view(Some(jumps)))
-                    .into_any(),
+            body = body.children(match item {
+                TranscriptRow::Plain => None,
+                TranscriptRow::Markdown(reply) => Some(
+                    panel()
+                        .width(pct(100.0))
+                        .column()
+                        .child(reply.view(Some(jumps))),
+                ),
             });
         }
     }
@@ -948,7 +946,9 @@ struct RowVersions {
 }
 
 impl RowVersions {
-    fn follow(&mut self, session: Option<&Session>) {
+    /// Goes on with `session`, and returns how many items older pages put
+    /// before those it knows.
+    fn follow(&mut self, session: Option<&Session>) -> usize {
         let id = session.map(|session| session.id.as_str());
         let prepended = session.map_or(0, |session| session.prepended);
         if self.session.as_deref() != id || prepended < self.prepended {
@@ -962,6 +962,7 @@ impl RowVersions {
         self.prepended = prepended;
         self.items
             .truncate(session.map_or(0, |session| session.items.len()));
+        landed
     }
 
     fn key(
@@ -989,7 +990,7 @@ impl RowVersions {
         let shape = match (row, thinking) {
             (_, Some(status)) => RowShape::Thinking(status),
             (TranscriptRow::Markdown(source), _) => RowShape::Markdown(Rc::clone(source)),
-            (TranscriptRow::Plain(_), _) => RowShape::Item(Box::new(item.clone())),
+            (TranscriptRow::Plain, _) => RowShape::Item(Box::new(item.clone())),
         };
         let entry = Some((shape, self.next));
         if let Some(slot) = self.items.get_mut(index) {
@@ -1019,7 +1020,7 @@ impl RowShape {
         match (self, row) {
             (Self::Thinking(shown), _) => Some(*shown) == thinking,
             (Self::Markdown(shown), TranscriptRow::Markdown(next)) => Rc::ptr_eq(shown, next),
-            (Self::Item(shown), TranscriptRow::Plain(_)) => shown.as_ref() == item,
+            (Self::Item(shown), TranscriptRow::Plain) => shown.as_ref() == item,
             _ => false,
         }
     }
@@ -1088,12 +1089,7 @@ fn row_body(
         TranscriptItem::Injected(part) => injected_row(part, index, fold, jumps),
         TranscriptItem::Assistant { .. } => match row {
             TranscriptRow::Markdown(reply) => answer(reply, jumps),
-            TranscriptRow::Plain(text) => panel()
-                .width(pct(100.0))
-                .column()
-                .padding_xy(PROSE_PAD)
-                .child(label(text.clone()))
-                .into_any(),
+            TranscriptRow::Plain => column().into_any(),
         },
         TranscriptItem::Thinking { text, took_ms } => thinking_row(
             ThinkingStatus::of(session, index, *took_ms, times),
@@ -1157,7 +1153,7 @@ fn row_body(
         TranscriptItem::Media { .. } => column().into_any(),
         TranscriptItem::Plan { .. } => match row {
             TranscriptRow::Markdown(reply) => panel().child(reply.view(jumps)).into_any(),
-            TranscriptRow::Plain(text) => label(text.clone()).into_any(),
+            TranscriptRow::Plain => column().into_any(),
         },
     }
 }
@@ -1500,10 +1496,12 @@ fn phase_of(call: &ToolCallItem) -> ToolPhase {
 pub fn tool_title_parts(call: &ToolCallItem) -> (String, String) {
     let title = call.title.trim();
     let target = tool_target(call);
+    let phase = phase_of(call);
+    let ran = phase == ToolPhase::Failed && super::workbench::exit_code(call).is_some();
     let verb = match title {
         "read" | "edit" | "write" | "shell" | "grep" | "find" | "ls" | "web_fetch" => {
             tool_label::describe(title, call.input.as_ref().unwrap_or(&Value::Null))
-                .verb_for(phase_of(call), super::workbench::exit_code(call).is_some())
+                .verb_for(phase, ran)
         }
         "web_search" => return ("Searched the web".to_owned(), String::new()),
         "todo_list" => return ("Updated todos".to_owned(), String::new()),
@@ -2373,45 +2371,97 @@ fn media_element(mime: &str, source: ImageSource) -> Element<Panel> {
         ))
 }
 
-/// The transcript of subagent `id`, pinned in the workbench.
+/// One row of [`pinned_agent_view`].
+struct AgentEntry {
+    index: usize,
+    key: (i64, u64),
+    row: TranscriptRow,
+}
+
+/// The transcript of subagent `id`, pinned in the workbench. It follows the
+/// end until the user scrolls up, and `tick` moves with the store.
 ///
 /// The same row bodies as the main transcript, without the user action
-/// strip: fork and rewind act on the active session, not on a child. A
-/// child the store holds no items for draws its waiting line.
+/// strip: fork and rewind act on the active session, not on a child.
 #[must_use]
 pub fn pinned_agent_view(
     store: &Rc<StoreCell>,
-    shown: &RwSignal<Vec<TranscriptRow>>,
+    tick: &RwSignal<Vec<TranscriptRow>>,
     id: &str,
 ) -> AnyElement {
-    let shown = shown.clone();
-    let fold = RwSignal::new(detail::FoldState::default());
-    let mut list = column().width(pct(100.0)).padding(px(12.0)).gap(Size {
-        width: 0.0,
-        height: 6.0,
-    });
-    shown.with(|_| ());
-    let data = store.borrow();
-    let Some(session) = data.state().session(id) else {
-        return label("Loading the agent's transcript\u{2026}")
-            .text_color(ColorToken::TEXT_MUTED)
-            .into_any();
+    let entries = {
+        let (store, tick, id) = (Rc::clone(store), tick.clone(), id.to_owned());
+        let held = RefCell::new((RowVersions::default(), Vec::new()));
+        Memo::new(move || {
+            tick.with(|_| ());
+            let data = store.borrow();
+            let (versions, old) = &mut *held.borrow_mut();
+            let session = data.state().session(&id);
+            let landed = versions.follow(session);
+            let rows = session.map_or_else(Vec::new, |session| {
+                super::bridge::rows_of(session, old, landed, data.prefs().smooth_stream)
+            });
+            let list: Vec<AgentEntry> = session.map_or_else(Vec::new, |session| {
+                let times = data.timings(&session.id);
+                let drawn = rows.iter().enumerate();
+                let drawn = drawn.filter(|(index, _)| !draws_nothing(session, *index, times));
+                let entry = |(index, row): (usize, &TranscriptRow)| AgentEntry {
+                    index,
+                    key: (
+                        stable_place(index, session.prepended),
+                        versions.key(session, index, row, times),
+                    ),
+                    row: row.clone(),
+                };
+                drawn.map(entry).collect()
+            });
+            *old = rows;
+            Shared(Rc::<[AgentEntry]>::from(list))
+        })
     };
-    let times = data.timings(&session.id);
-    for (index, item) in session.items.iter().enumerate() {
-        let row = match item {
-            TranscriptItem::Assistant { text } => {
-                let live = session.in_flight() && index + 1 == session.items.len();
-                TranscriptRow::Markdown(Reply::new(text, live))
-            }
-            TranscriptItem::Plan { .. } => TranscriptRow::Plain(String::new()),
-            TranscriptItem::Thinking { text, .. } => TranscriptRow::Plain(text.clone()),
-            TranscriptItem::User { content, .. } => TranscriptRow::Plain(user_bubble_text(content)),
-            _ => TranscriptRow::Plain(String::new()),
-        };
-        list = list.child(row_body(session, &row, times, index, None, &fold, None));
-    }
-    scroll(list).grow(1.0).into_any()
+    let waits = {
+        let (store, tick, id) = (Rc::clone(store), tick.clone(), id.to_owned());
+        move || {
+            tick.with(|_| ());
+            store.borrow().state().session(&id).is_none()
+        }
+    };
+    let fold = RwSignal::new(detail::FoldState::default());
+    let (store, id) = (Rc::clone(store), id.to_owned());
+    let list = virtual_list_keyed_with_scroll(
+        move || entries.with(|entries| Rc::clone(&entries.0)),
+        |entry: &AgentEntry| entry.key,
+        ROW_ESTIMATE,
+        move |entry| {
+            let data = store.borrow();
+            let session = data.state().session(&id);
+            let session = session.filter(|session| entry.index < session.items.len());
+            let body = session.map(|session| {
+                let times = data.timings(&session.id);
+                row_body(session, &entry.row, times, entry.index, None, &fold, None)
+            });
+            column()
+                .width(pct(100.0))
+                .padding_xy(Size::new(12.0, 3.0))
+                .children(body)
+        },
+        None,
+        &ListScroll::new(),
+    );
+    column()
+        .width(pct(100.0))
+        .grow(1.0)
+        .min_height(px(0.0))
+        .child(show(waits, || {
+            label("Loading the agent's transcript\u{2026}").text_color(ColorToken::TEXT_MUTED)
+        }))
+        .child(
+            list.follow_end(RwSignal::new(true))
+                .width(pct(100.0))
+                .grow(1.0)
+                .min_height(px(0.0)),
+        )
+        .into_any()
 }
 
 #[cfg(test)]

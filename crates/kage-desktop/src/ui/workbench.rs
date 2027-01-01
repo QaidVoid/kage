@@ -1,7 +1,7 @@
 //! The five workbench panes and their projections from the active session.
 
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use kage_client::wire::{
@@ -415,7 +415,7 @@ pub fn bytes(n: u64) -> String {
 }
 
 /// The phase a subagent stands in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentPhase {
     /// Waiting for a free slot.
     Queued,
@@ -445,6 +445,11 @@ impl AgentPhase {
         }
     }
 
+    /// Whether the agent still has work to do.
+    fn is_live(self) -> bool {
+        matches!(self, Self::Queued | Self::Running | Self::Paused)
+    }
+
     /// The word the row shows.
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -459,39 +464,41 @@ impl AgentPhase {
     }
 }
 
-/// One row of the agents pane, collected from a subagent announcement.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentRow {
-    /// The child session id the Open button loads.
-    pub id: String,
-    /// The agent's name, or `agent` when unnamed.
-    pub name: String,
-    /// The task the model wrote for it.
-    pub task: String,
-    /// Where it stands.
-    pub phase: AgentPhase,
-    /// The token total the child reported, when it did.
-    pub tokens: Option<u64>,
+/// What one row of the agents pane shows.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct AgentRow {
+    id: String,
+    name: String,
+    /// The agent's kind, or the task it has beside the item it works on.
+    kind: String,
+    phase: AgentPhase,
+    /// The tokens it used, once it reported any.
+    tokens: Option<u64>,
 }
 
-/// The subagents `session` announced, in id order.
-#[must_use]
-pub fn agent_rows(session: &Session) -> Vec<AgentRow> {
-    session
-        .agents
-        .iter()
-        .map(|(id, agent)| AgentRow {
-            id: id.clone(),
-            name: agent.name.clone().unwrap_or_else(|| "agent".to_owned()),
-            task: agent.task.clone().unwrap_or_default(),
+impl AgentRow {
+    fn of(id: &str, agent: &Subagent) -> Self {
+        let kind = agent.name.clone().unwrap_or_else(|| "agent".to_owned());
+        let named = |text: &String| !text.trim().is_empty();
+        let task = agent.task.clone().filter(named);
+        let item = agent.swarm.as_ref().map(|swarm| swarm.item.clone());
+        let (name, kind) = match (item.filter(named), task) {
+            (Some(item), task) => (item, task.unwrap_or(kind)),
+            (None, Some(task)) => (task, kind),
+            (None, None) => (kind, String::new()),
+        };
+        Self {
+            id: id.to_owned(),
+            name,
+            kind,
             phase: AgentPhase::of(agent),
             tokens: agent
                 .usage
                 .as_ref()
                 .map(|usage| usage.input + usage.output)
                 .filter(|total| *total > 0),
-        })
-        .collect()
+        }
+    }
 }
 
 /// One line of the terminal pane: the command and the output text.
@@ -626,6 +633,19 @@ pub fn fetch_paragraphs(text: &str) -> Vec<String> {
         .filter(|part| !part.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// How many files [`session_changes`] lists, without comparing any text.
+pub(super) fn changed_files(store: &Store, session: &Session) -> usize {
+    let children = session.agents.keys();
+    let children = children.filter_map(|id| store.state().session(id));
+    std::iter::once(session)
+        .chain(children)
+        .flat_map(|session| made_edits(&session.items))
+        .filter(|call| !store.was_put_back(&call.tool_call_id))
+        .map(change_path)
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 /// The number of shell runs in this session and its announced children.
@@ -999,7 +1019,7 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
     tree.into_any()
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(super) enum AgentFilter {
     #[default]
     All,
@@ -1010,7 +1030,7 @@ pub(super) enum AgentFilter {
 
 impl AgentFilter {
     fn keeps(self, agent: &Subagent) -> bool {
-        let live = agent_live(agent);
+        let live = AgentPhase::of(agent).is_live();
         match self {
             Self::All => true,
             Self::Running => live,
@@ -1020,13 +1040,6 @@ impl AgentFilter {
     }
 }
 
-fn agent_live(agent: &Subagent) -> bool {
-    matches!(
-        AgentPhase::of(agent),
-        AgentPhase::Queued | AgentPhase::Running | AgentPhase::Paused
-    )
-}
-
 fn stop_agent(state: &WorkbenchHandles, id: String) -> impl IntoElement + use<> {
     let store = Rc::clone(&state.store);
     ghost("Stop")
@@ -1034,178 +1047,242 @@ fn stop_agent(state: &WorkbenchHandles, id: String) -> impl IntoElement + use<> 
         .on_press(move || store.borrow_mut().cancel_session(&id))
 }
 
-fn agents_body(
+/// The agents pane: the agents of the session, or the transcript of the one
+/// the user opened.
+fn agents_pane(state: &WorkbenchHandles, filter: &RwSignal<AgentFilter>) -> AnyElement {
+    let (state, filter) = (state.clone(), filter.clone());
+    let shown = {
+        let state = state.clone();
+        move || {
+            state.transcript_rows.with(|_| ());
+            let pinned = state.agent_pinned.get();
+            let store = state.store.borrow();
+            store.active_session().map(|session| {
+                let known = |id: &String| session.agents.contains_key(id);
+                (session.id.clone(), pinned.filter(known))
+            })
+        }
+    };
+    for_each(
+        move || vec![shown()],
+        Clone::clone,
+        move |shown| match shown {
+            None => empty(EmptyKind::NoSession, "panel-right").into_any(),
+            Some((session, None)) => agent_list(&state, &session, &filter),
+            Some((session, Some(agent))) => agent_page(&state, session, agent),
+        },
+    )
+    .column()
+    .width(pct(100.0))
+    .grow(1.0)
+    .min_height(px(0.0))
+    .into_any()
+}
+
+/// The transcript of agent `id` of `session`, under its name and state.
+fn agent_page(state: &WorkbenchHandles, session: String, id: String) -> AnyElement {
+    let back = state.agent_pinned.clone();
+    let transcript =
+        super::transcript::pinned_agent_view(&state.store, &state.transcript_rows, &id);
+    let task = {
+        let store = state.store.borrow();
+        let agent = store.state().session(&session);
+        let agent = agent.and_then(|session| session.agents.get(&id));
+        agent.and_then(|agent| agent.task.clone())
+    };
+    let head = {
+        let (rows, store) = (state.transcript_rows.clone(), Rc::clone(&state.store));
+        let state = state.clone();
+        for_each(
+            move || {
+                rows.with(|_| ());
+                let store = store.borrow();
+                let agent = store.state().session(&session);
+                let agent = agent.and_then(|session| session.agents.get(&id));
+                let shown = agent.map(|agent| {
+                    let name = agent.name.clone().unwrap_or_else(|| "agent".to_owned());
+                    (id.clone(), name, AgentPhase::of(agent))
+                });
+                shown.into_iter().collect()
+            },
+            Clone::clone,
+            move |(id, name, phase)| {
+                let back = back.clone();
+                let head = row()
+                    .padding_edges(insets(6.0, 8.0))
+                    .align_items(Align::Center)
+                    .gap(Size::new(8.0, 0.0))
+                    .child(
+                        ghost("\u{2190} Agents")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || back.set(None)),
+                    )
+                    .child(
+                        label(name)
+                            .font_weight(600)
+                            .max_lines(Some(1))
+                            .grow(1.0)
+                            .min_width(px(0.0)),
+                    )
+                    .child(phase_pill(phase));
+                head.children(phase.is_live().then(|| stop_agent(&state, id)))
+            },
+        )
+    };
+    column()
+        .width(pct(100.0))
+        .grow(1.0)
+        .min_height(px(0.0))
+        .child(head)
+        .child(
+            label(task.unwrap_or_default())
+                .font_size(12.0)
+                .text_color(KAGE_MUTED)
+                .padding_edges(smudge::core::style::Edges {
+                    top: 0.0,
+                    right: 12.0,
+                    bottom: 10.0,
+                    left: 12.0,
+                }),
+        )
+        .child(separator())
+        .child(transcript)
+        .into_any()
+}
+
+/// The agents of `session` that `filter` keeps. A row draws again only when
+/// what it says changed, and the list keeps its place meanwhile.
+fn agent_list(
     state: &WorkbenchHandles,
-    session: &Session,
+    session: &str,
     filter: &RwSignal<AgentFilter>,
 ) -> AnyElement {
-    if let Some((pinned, agent)) = state
-        .agent_pinned
-        .get()
-        .and_then(|id| session.agents.get(&id).map(|agent| (id, agent)))
-    {
-        let back = state.agent_pinned.clone();
-        let name = agent.name.clone().unwrap_or_else(|| "agent".to_owned());
-        let mut head = row()
-            .padding_edges(insets(6.0, 8.0))
-            .align_items(Align::Center)
-            .gap(Size::new(8.0, 0.0))
-            .child(
-                ghost("\u{2190} Agents")
-                    .cursor(Cursor::Pointer)
-                    .on_press(move || back.set(None)),
-            )
-            .child(
-                label(name)
-                    .font_weight(600)
-                    .max_lines(Some(1))
-                    .grow(1.0)
-                    .min_width(px(0.0)),
-            )
-            .child(phase_pill(AgentPhase::of(agent)));
-        if agent_live(agent) {
-            head = head.child(stop_agent(state, pinned.clone()));
-        }
-        return column()
-            .width(pct(100.0))
-            .grow(1.0)
-            .min_height(px(0.0))
-            .child(head)
-            .child(
-                label(agent.task.clone().unwrap_or_default())
-                    .font_size(12.0)
-                    .text_color(KAGE_MUTED)
-                    .padding_edges(insets(0.0, 12.0))
-                    .padding_edges(smudge::core::style::Edges {
-                        top: 0.0,
-                        right: 12.0,
-                        bottom: 10.0,
-                        left: 12.0,
-                    }),
-            )
-            .child(separator())
-            .child(super::transcript::pinned_agent_view(
-                &state.store,
-                &state.transcript_rows,
-                &pinned,
-            ))
-            .into_any();
-    }
-    let current = filter.get();
     let mut head = section_head()
         .child(heading("AGENTS".to_owned()))
         .child(spacer().grow(1.0));
-    for (index, name) in ["All", "Running", "Done", "Background"]
-        .into_iter()
-        .enumerate()
-    {
-        let next = [
-            AgentFilter::All,
-            AgentFilter::Running,
-            AgentFilter::Done,
-            AgentFilter::Background,
-        ][index];
-        let filter = filter.clone();
-        let on = next == current;
+    for (name, next) in [
+        ("All", AgentFilter::All),
+        ("Running", AgentFilter::Running),
+        ("Done", AgentFilter::Done),
+        ("Background", AgentFilter::Background),
+    ] {
+        let (picks, on) = (filter.clone(), filter.clone());
+        let selected = filter.clone();
         head = head.child(
             ghost(name)
-                .accessible_selected(on)
-                .background(if on {
-                    KAGE_SELECTED.into()
-                } else {
-                    ColorValue::from(Color::TRANSPARENT)
+                .accessible_selected(move || selected.get() == next)
+                .background(move || {
+                    if on.get() == next {
+                        KAGE_SELECTED.into()
+                    } else {
+                        ColorValue::from(Color::TRANSPARENT)
+                    }
                 })
                 .cursor(Cursor::Pointer)
-                .on_press(move || filter.set(next)),
+                .on_press(move || picks.set(next)),
         );
     }
-    let mut list = column().width(pct(100.0)).child(head);
-    if session.agents.is_empty() {
-        return list.child(empty(EmptyKind::NoAgents, "users")).into_any();
-    }
-    for (id, agent) in in_launch_order(session)
-        .into_iter()
-        .filter(|(_, agent)| current.keeps(agent))
-    {
-        let kind = agent.name.clone().unwrap_or_else(|| "agent".to_owned());
-        let named = |text: &String| !text.trim().is_empty();
-        let task = agent.task.clone().filter(named);
-        let item = agent.swarm.as_ref().map(|swarm| swarm.item.clone());
-        let (name, kind) = match (item.filter(named), task) {
-            (Some(item), task) => (item, task.unwrap_or(kind)),
-            (None, Some(task)) => (task, kind),
-            (None, None) => (kind, String::new()),
-        };
-        let phase = AgentPhase::of(agent);
-        let open = id.clone();
-        let store = Rc::clone(&state.store);
-        let pinned = state.agent_pinned.clone();
-        let tokens = agent
-            .usage
-            .as_ref()
-            .map(|usage| usage.input + usage.output)
-            .filter(|total| *total > 0);
-        let mut band = row()
-            .width(pct(100.0))
-            .min_height(px(56.0))
-            .align_items(Align::Center)
-            .padding_edges(insets(10.0, 14.0))
-            .gap(Size::new(10.0, 0.0))
-            .border_edges(smudge::core::style::Edges {
-                top: 0.0,
-                right: 0.0,
-                bottom: 1.0,
-                left: 0.0,
-            })
-            .border_color(KAGE_LINE)
-            .hover(|patch| patch.background(KAGE_HOVER))
-            .role(Role::Button)
-            .activate_on_keys()
-            .accessible_label(name.clone())
-            .cursor(Cursor::Pointer)
-            .on_press(move || {
-                store.borrow_mut().load_child(&open);
-                pinned.set(Some(open.clone()));
-            })
-            .child(phase_lead(phase))
-            .child(
-                column()
-                    .grow(1.0)
-                    .min_width(px(0.0))
-                    .gap(Size::new(0.0, 2.0))
-                    .child(
-                        label(name)
-                            .font_size(13.0)
-                            .font_weight(500)
-                            .text_color(KAGE_INK_STRONG)
-                            .max_lines(Some(1)),
-                    )
-                    .child(
-                        label(kind)
-                            .font_size(12.0)
-                            .text_color(KAGE_MUTED)
-                            .max_lines(Some(1)),
-                    ),
-            )
-            .child(
-                column()
-                    .align_items(Align::End)
-                    .gap(Size::new(0.0, 4.0))
-                    .child(phase_pill(phase))
-                    .children(tokens.map(|total| {
-                        mono(
-                            format!("{} tok", super::agent_card::short_tokens(total)),
-                            11.0,
-                        )
-                        .text_color(KAGE_FAINT)
-                    })),
-            );
-        if agent_live(agent) {
-            band = band.child(stop_agent(state, id.clone()));
-        }
-        list = list.child(band);
-    }
+    let rows = {
+        let (tick, store) = (state.transcript_rows.clone(), Rc::clone(&state.store));
+        let (session, filter) = (session.to_owned(), filter.clone());
+        Memo::new(move || {
+            tick.with(|_| ());
+            let filter = filter.get();
+            let store = store.borrow();
+            let session = store.state().session(&session);
+            let none = session.is_none_or(|session| session.agents.is_empty());
+            let agents = session.map(in_launch_order).unwrap_or_default();
+            let kept = agents.into_iter().filter(|(_, agent)| filter.keeps(agent));
+            let rows = kept.map(|(id, agent)| AgentRow::of(id, agent)).collect();
+            (none, rows)
+        })
+    };
+    let none = rows.clone();
+    let row_state = state.clone();
+    let list = for_each(
+        move || rows.with(|(_, rows): &(bool, Vec<AgentRow>)| rows.clone()),
+        Clone::clone,
+        move |agent| agent_band(&row_state, agent),
+    );
+    let list = column()
+        .width(pct(100.0))
+        .child(head)
+        .child(show(
+            move || none.with(|(none, _)| *none),
+            || empty(EmptyKind::NoAgents, "users"),
+        ))
+        .child(list.column().width(pct(100.0)));
     scroll(list).grow(1.0).min_height(px(0.0)).into_any()
+}
+
+fn agent_band(state: &WorkbenchHandles, agent: AgentRow) -> AnyElement {
+    let AgentRow {
+        id,
+        name,
+        kind,
+        phase,
+        tokens,
+    } = agent;
+    let open = id.clone();
+    let store = Rc::clone(&state.store);
+    let pinned = state.agent_pinned.clone();
+    let band = row()
+        .width(pct(100.0))
+        .min_height(px(56.0))
+        .align_items(Align::Center)
+        .padding_edges(insets(10.0, 14.0))
+        .gap(Size::new(10.0, 0.0))
+        .border_edges(smudge::core::style::Edges {
+            top: 0.0,
+            right: 0.0,
+            bottom: 1.0,
+            left: 0.0,
+        })
+        .border_color(KAGE_LINE)
+        .hover(|patch| patch.background(KAGE_HOVER))
+        .role(Role::Button)
+        .activate_on_keys()
+        .accessible_label(name.clone())
+        .cursor(Cursor::Pointer)
+        .on_press(move || {
+            store.borrow_mut().load_child(&open);
+            pinned.set(Some(open.clone()));
+        })
+        .child(phase_lead(phase))
+        .child(
+            column()
+                .grow(1.0)
+                .min_width(px(0.0))
+                .gap(Size::new(0.0, 2.0))
+                .child(
+                    label(name)
+                        .font_size(13.0)
+                        .font_weight(500)
+                        .text_color(KAGE_INK_STRONG)
+                        .max_lines(Some(1)),
+                )
+                .child(
+                    label(kind)
+                        .font_size(12.0)
+                        .text_color(KAGE_MUTED)
+                        .max_lines(Some(1)),
+                ),
+        )
+        .child(
+            column()
+                .align_items(Align::End)
+                .gap(Size::new(0.0, 4.0))
+                .child(phase_pill(phase))
+                .children(tokens.map(|total| {
+                    mono(
+                        format!("{} tok", super::agent_card::short_tokens(total)),
+                        11.0,
+                    )
+                    .text_color(KAGE_FAINT)
+                })),
+        );
+    band.children(phase.is_live().then(|| stop_agent(state, id)))
+        .into_any()
 }
 
 /// The agents of `session` in the order its calls started them, those of
@@ -1461,36 +1538,59 @@ fn keep_listing_fresh(state: &WorkbenchHandles) {
     });
 }
 
-/// Mounts a pane whose store data follows the same refresh as the transcript.
-/// The scroller stays mounted when the data changes, and the active tab
-/// controls when a pane first makes requests.
+/// A number that changes with the calls of `session` and its agents: when
+/// one comes, goes, moves on or gets output. Text an agent writes leaves it
+/// as it is, so a pane of calls does not draw again for each word.
+fn calls_mark(store: &Store, session: &Session) -> u64 {
+    let mut mark = DefaultHasher::new();
+    let children = session.agents.keys();
+    let children = children.filter_map(|id| store.state().session(id));
+    for session in std::iter::once(session).chain(children) {
+        session.id.hash(&mut mark);
+        for call in tools(&session.items) {
+            let id = &call.tool_call_id;
+            (id, store.was_put_back(id)).hash(&mut mark);
+            std::mem::discriminant(&call.status).hash(&mut mark);
+            if matches!(
+                call.status,
+                ToolCallStatus::Pending | ToolCallStatus::InProgress
+            ) {
+                call.text().hash(&mut mark);
+            }
+        }
+    }
+    mark.finish()
+}
+
+/// Mounts the pane at `index`. It draws again when what it shows changed,
+/// and its scroller stays mounted meanwhile. The active tab controls when a
+/// pane first makes requests.
 pub(super) fn workbench_body(
     state: WorkbenchHandles,
     index: usize,
-    filter: RwSignal<AgentFilter>,
+    filter: &RwSignal<AgentFilter>,
 ) -> AnyElement {
     if index == 1 {
         keep_listing_fresh(&state);
     }
+    if index == 2 {
+        return agents_pane(&state, filter);
+    }
     let read = state.clone();
-    let read_filter = filter.clone();
-    let revision = Cell::new(0usize);
+    let shown = Memo::new(move || {
+        read.transcript_rows.with(|_| ());
+        let picked = (index == 0).then(|| read.selected.get()).flatten();
+        let store = read.store.borrow();
+        let session = store.active_session()?;
+        let mark = match index {
+            1 => store.fs_rev(),
+            _ => calls_mark(&store, session),
+        };
+        Some((session.id.clone(), mark, picked))
+    });
     let content = for_each(
-        move || {
-            read.transcript_rows.with(|_| ());
-            match index {
-                0 => read.selected.with(|_| ()),
-                2 => {
-                    read.agent_pinned.with(|_| ());
-                    read_filter.with(|_| ());
-                }
-                _ => {}
-            }
-            let next = revision.get().wrapping_add(1);
-            revision.set(next);
-            vec![next]
-        },
-        |revision| *revision,
+        move || vec![shown.get()],
+        Clone::clone,
         move |_| {
             let store = state.store.borrow();
             let Some(session) = store.active_session() else {
@@ -1499,7 +1599,6 @@ pub(super) fn workbench_body(
             match index {
                 0 => changes_body(&state, session, &store),
                 1 => files_body(&state, session, &store),
-                2 => agents_body(&state, session, &filter),
                 3 => terminal_body(&state, session, &store),
                 _ => fetched_body(session),
             }
@@ -1507,9 +1606,5 @@ pub(super) fn workbench_body(
     )
     .column()
     .width(pct(100.0));
-    if index == 2 {
-        content.grow(1.0).min_height(px(0.0)).into_any()
-    } else {
-        scroll(content).grow(1.0).min_height(px(0.0)).into_any()
-    }
+    scroll(content).grow(1.0).min_height(px(0.0)).into_any()
 }

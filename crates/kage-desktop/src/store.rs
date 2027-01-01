@@ -418,6 +418,8 @@ pub struct Store {
     /// ran against for the picker that asked. A later answer replaces
     /// it.
     fs_listing: Option<(String, FsListResult)>,
+    /// How many answers changed the listing or the preview.
+    fs_rev: u64,
     /// The `_kage/fs` read in flight: its request id with the session
     /// and path it asked, until it answers or fails. One at a time, so
     /// an answer cannot land under another read's path.
@@ -578,6 +580,7 @@ impl Store {
             unread: std::collections::HashSet::new(),
             prompt_names: HashMap::new(),
             fs_listing: None,
+            fs_rev: 0,
             fs_reading: None,
             fs_preview: None,
             loads: HashMap::new(),
@@ -1668,6 +1671,7 @@ impl Store {
                 } => {
                     if let Some((_, session, path)) = self.fs_reading.take() {
                         self.fs_preview = Some((session, path, read.clone()));
+                        self.fs_rev += 1;
                     }
                 }
                 _ => {}
@@ -3617,6 +3621,13 @@ impl Store {
         (id == session).then_some(listing)
     }
 
+    /// A number that changes with [`Store::fs_listing`] and
+    /// [`Store::fs_preview`].
+    #[must_use]
+    pub fn fs_rev(&self) -> u64 {
+        self.fs_rev
+    }
+
     /// Puts the listing of `folder` in the place of what was known below
     /// it. Of a listing that was cut short, that goes only as far as it
     /// came.
@@ -3641,6 +3652,7 @@ impl Store {
         merged.entries.extend(listing.entries.iter().cloned());
         merged.entries.sort_by_cached_key(order);
         merged.truncated = listing.truncated || !root && merged.truncated;
+        self.fs_rev += 1;
     }
 
     /// Reads `path` under the active session's workdir through

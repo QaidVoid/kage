@@ -370,3 +370,49 @@ fn an_option_the_user_set_can_go_back_to_its_default() {
     assert_eq!(spin_button_value(&app, "Compact at"), "80%");
     assert!(reset(&app).is_none());
 }
+
+#[test]
+fn the_model_of_subagents_is_picked_from_the_models_of_the_engine() {
+    let (mut app, state) = settings_shell();
+    let option = |model: &str| {
+        json!({"options": [
+            {"name": "agent_model", "toml": "agents.model", "doc": "Model agents run.",
+             "kind": "str", "default": "inherit", "value": model}
+        ]})
+    };
+    answer_options(&mut app, &state, option("inherit"));
+    let field = |app: &App| {
+        let mut nodes = app.semantics_nodes().into_iter();
+        nodes
+            .find(|node| node.label.as_deref() == Some("Model"))
+            .expect("the field of the model")
+    };
+    assert_eq!(field(&app).value.as_deref(), Some("Inherit"));
+
+    state.store.borrow_mut().ask_models();
+    let (id, _) = request(
+        state.store.borrow_mut().take_outgoing(),
+        "_kage/models/list",
+    );
+    state.store.borrow_mut().absorb(Frame::Success {
+        id,
+        result: json!({"providers": [
+            {"id": "one", "name": "One", "models": [{"id": "one/alpha", "name": "Alpha"}]},
+            {"id": "two", "name": "Two", "models": [{"id": "two/beta", "name": "Beta"}]}
+        ]}),
+    });
+    state.refresh_all();
+    app.frame();
+
+    let bounds = field(&app).bounds;
+    click_at(&mut app, center(bounds));
+    type_text(&mut app, "beta");
+    key(&mut app, Key::Enter, false);
+    app.frame();
+    let (_, params) = request(
+        state.store.borrow_mut().take_outgoing(),
+        "_kage/options/set",
+    );
+    assert_eq!(params, json!({"name": "agent_model", "value": "two/beta"}));
+    assert_eq!(field(&app).value.as_deref(), Some("Beta \u{b7} Two"));
+}

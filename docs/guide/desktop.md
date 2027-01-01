@@ -158,7 +158,7 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 | Page | What it holds |
 | --- | --- |
 | General | Theme, input, chat and session preferences, below |
-| Agent & Sessions | Thinking default, compaction and the subagent and swarm limits |
+| Agent & Sessions | Thinking default, compaction, the model of subagents and the subagent and swarm limits |
 | Model Providers | The providers that are set up and the ACP agents, and adding one: a known provider given its key, an import from models.dev or an `api.json` directory, a local server, a custom endpoint or an ACP agent |
 | MCP Servers | The configured MCP servers with their live status, and editing them |
 | Permissions | The permission mode and the allow, ask and deny rules |

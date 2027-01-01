@@ -26,7 +26,7 @@ use smudge::core::timer::{TimerHandle, after_cancellable, every};
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::TextAlign;
-use smudge::widgets::{ImageExt, dropdown};
+use smudge::widgets::{ComboboxExt, ImageExt, combobox, dropdown};
 
 use super::StoreCell;
 use super::kage_palette::{
@@ -217,29 +217,7 @@ fn select_control(
     picked: RwSignal<String>,
 ) -> Element<Panel> {
     let choices = Rc::new(choices);
-    let index = {
-        let (choices, picked) = (Rc::clone(&choices), picked.clone());
-        move || {
-            let value = picked.get();
-            let found = choices().iter().position(|(choice, _)| *choice == value);
-            found.unwrap_or(usize::MAX)
-        }
-    };
-    let selected = RwSignal::new(index());
-    let follow = selected.clone();
-    let _effect = RenderEffect::new(move || {
-        let index = index();
-        if follow.read(|shown| *shown != index) {
-            follow.set(index);
-        }
-    });
-    let values = Rc::clone(&choices);
-    commit(selected.clone(), move |index| {
-        let value = values().into_iter().nth(index).map(|(value, _)| value);
-        if let Some(value) = value.filter(|value| picked.read(|picked| picked != value)) {
-            picked.set(value);
-        }
-    });
+    let selected = picked_index(&choices, picked, |index| index.unwrap_or(usize::MAX), Some);
     dropdown(
         move || choices().into_iter().map(|(_, label)| label).collect(),
         selected,
@@ -252,6 +230,65 @@ fn select_control(
     .font_size(12.5)
     .accessible_label(name.to_owned())
     .cursor(Cursor::Pointer)
+}
+
+/// A [`select_control`] for a long list, which typing filters.
+fn search_control(
+    name: &str,
+    choices: impl Fn() -> Vec<(String, String)> + 'static,
+    picked: RwSignal<String>,
+) -> Element<TextInput> {
+    let choices = Rc::new(choices);
+    let selected = picked_index(&choices, picked, |index| index, |index| index);
+    combobox(
+        move || choices().into_iter().map(|(_, label)| label).collect(),
+        selected,
+    )
+    .empty_text("No match")
+    .width(px(SELECT_WIDTH))
+    .height(px(32.0))
+    .shrink(0.0)
+    .border_color(KAGE_LINE)
+    .corner_radius(8.0)
+    .font_size(12.5)
+    .accessible_label(name.to_owned())
+}
+
+/// The place in `choices` of the value `picked` holds, as the signal a list
+/// control selects with. What the control selects goes into `picked`, and a
+/// cleared selection goes back to what was picked. `to` and `from` turn the
+/// place into the control's own type and back.
+fn picked_index<T: Clone + PartialEq + 'static>(
+    choices: &Rc<impl Fn() -> Vec<(String, String)> + 'static>,
+    picked: RwSignal<String>,
+    to: fn(Option<usize>) -> T,
+    from: fn(T) -> Option<usize>,
+) -> RwSignal<T> {
+    let index = {
+        let (choices, picked) = (Rc::clone(choices), picked.clone());
+        move || {
+            let value = picked.get();
+            to(choices().iter().position(|(choice, _)| *choice == value))
+        }
+    };
+    let selected = RwSignal::new(index());
+    let (follow, now) = (selected.clone(), index.clone());
+    let _effect = RenderEffect::new(move || {
+        let index = now();
+        if follow.read(|shown| *shown != index) {
+            follow.set(index);
+        }
+    });
+    let (values, shown) = (Rc::clone(choices), selected.clone());
+    commit(selected.clone(), move |place| {
+        let value = from(place).and_then(|place| values().into_iter().nth(place));
+        match value {
+            Some((value, _)) if picked.read(|picked| *picked != value) => picked.set(value),
+            Some(_) => {}
+            None => shown.set(index()),
+        }
+    });
+    selected
 }
 
 /// The width of a [`select_control`].
@@ -348,6 +385,7 @@ pub const ENGINE_OPTION_GROUPS: [(&str, &[(&str, &str)]); 3] = [
     (
         "Subagents",
         &[
+            (SUBAGENT_MODEL, "Model"),
             ("agent_max_depth", "Max depth"),
             ("agent_max_running", "Max running"),
             ("agent_thinking", "Thinking"),
@@ -364,6 +402,9 @@ pub const ENGINE_OPTION_GROUPS: [(&str, &[(&str, &str)]); 3] = [
         ],
     ),
 ];
+
+/// The engine option that names the model subagents run with.
+const SUBAGENT_MODEL: &str = "agent_model";
 
 /// The option names that only the terminal UI acts on.
 const TERMINAL_OPTIONS: [&str; 11] = [
@@ -402,6 +443,10 @@ pub fn option_hint(name: &str, doc: &str) -> String {
     match name {
         "thinking_level" => {
             "Thinking level for new sessions. Auto is high, or the nearest level the model accepts."
+                .to_owned()
+        }
+        SUBAGENT_MODEL => {
+            "The model subagents run with, unless the call or the definition of the agent names one. Inherit is the model of the session."
                 .to_owned()
         }
         "agent_timeout" => {
@@ -1145,6 +1190,7 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
             store,
             &handles.engine_options,
             &handles.engine_options_error,
+            &handles.engine_tick,
         )
         .into_any(),
         Section::Providers => {
@@ -1882,6 +1928,7 @@ fn agents(
     store: &Rc<StoreCell>,
     options: &RwSignal<Vec<OptionRow>>,
     error: &RwSignal<Option<String>>,
+    tick: &RwSignal<u64>,
 ) -> AnyElement {
     let waiting = options.clone();
     let waiting_error = error.clone();
@@ -1891,7 +1938,7 @@ fn agents(
     let rows_condition = options.clone();
     let build_rows = options.clone();
     let failed_view = error.clone();
-    let rows_store = Rc::clone(store);
+    let (rows_store, tick) = (Rc::clone(store), tick.clone());
     column()
         .child(show(
             move || {
@@ -1943,7 +1990,7 @@ fn agents(
                 let mut has_other = false;
                 for option in list.iter().filter(|option| is_unlisted_option(option)) {
                     has_other = true;
-                    other = other.child(option_row(&rows_store, &build_rows, option));
+                    other = other.child(option_row(&rows_store, &build_rows, option, &tick));
                 }
                 for (title, names) in ENGINE_OPTION_GROUPS {
                     let mut rows = settings_box();
@@ -1951,7 +1998,7 @@ fn agents(
                     for (name, _) in names {
                         if let Some(option) = find(name) {
                             found = true;
-                            rows = rows.child(option_row(&rows_store, &build_rows, option));
+                            rows = rows.child(option_row(&rows_store, &build_rows, option, &tick));
                         }
                     }
                     if found {
@@ -1985,6 +2032,7 @@ fn option_row(
     store: &Rc<StoreCell>,
     options: &RwSignal<Vec<OptionRow>>,
     option: &OptionRow,
+    tick: &RwSignal<u64>,
 ) -> Element<Panel> {
     let reported = {
         let (options, name) = (options.clone(), option.name.clone());
@@ -2000,7 +2048,21 @@ fn option_row(
         move |value| store.borrow_mut().set_engine_option(&name, value)
     };
     let source = reported.clone();
-    let control = if !option.choices.is_empty() {
+    let control = if option.name == SUBAGENT_MODEL {
+        let in_effect = source.clone();
+        let model = synced(
+            option.value.clone(),
+            move || source().map(|option| option.value),
+            move |model| set(serde_json::Value::from(model)),
+        );
+        let (store, tick) = (Rc::clone(store), tick.clone());
+        let models = move || {
+            let _ = tick.get();
+            let current = in_effect().map(|option| option.value);
+            model_choices(&store.borrow(), current.as_deref())
+        };
+        search_control(&option.label, models, model).into_any()
+    } else if !option.choices.is_empty() {
         let choices = option.choices.clone();
         let selected = synced(
             option.value.clone(),
@@ -2075,6 +2137,24 @@ fn option_row(
         &option.doc,
         control,
     )
+}
+
+/// What [`SUBAGENT_MODEL`] offers: the model of the session, then every
+/// model the engine can run, and the `current` one when it is none of them.
+fn model_choices(store: &crate::store::Store, current: Option<&str>) -> Vec<(String, String)> {
+    let mut choices = vec![("inherit".to_owned(), choice_label("inherit"))];
+    for provider in store.models().unwrap_or_default() {
+        choices.extend(provider.models.iter().map(|model| {
+            let label = format!("{} \u{b7} {}", model.name, provider.name);
+            (model.id.clone(), label)
+        }));
+    }
+    if let Some(current) = current
+        && !choices.iter().any(|(model, _)| model == current)
+    {
+        choices.push((current.to_owned(), current.to_owned()));
+    }
+    choices
 }
 
 /// A segmented choice on the soft fill, the chosen segment raised. Pressing

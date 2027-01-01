@@ -336,6 +336,7 @@ fn answer_pending(store: &mut Store) {
                         {"name": "checkpoints", "toml": "sessions.checkpoints", "doc": "Keep the files each turn changes, so /restore can put them back.", "kind": "bool", "default": true, "value": true},
                         {"name": "agent_max_depth", "toml": "agents.max_depth", "doc": "How deep agents may nest. 0 turns the agent tool off.", "kind": "int", "min": 0, "max": 3, "default": 1, "value": 1},
                         {"name": "agent_max_running", "toml": "agents.max_running", "doc": "How many agents run at once.", "kind": "int", "min": 1, "max": 16, "default": 4, "value": 4},
+                        {"name": "agent_model", "toml": "agents.model", "doc": "Model agents run.", "kind": "str", "default": "inherit", "value": "zai/glm-5.3", "configured": true},
                         {"name": "agent_thinking", "toml": "agents.thinking", "doc": "Thinking level agents run with, or inherit for the parent's.", "kind": "choice", "values": ["inherit", "off", "low", "high"], "default": "inherit", "value": "inherit"},
                         {"name": "agent_max_turns", "toml": "agents.max_turns", "doc": "Turns one agent run may take. 0 means no limit.", "kind": "int", "min": 0, "max": 10000, "default": 0, "value": 0},
                         {"name": "agent_timeout", "toml": "agents.timeout", "doc": "Seconds one agent run may take. 0 means no limit.", "kind": "int", "min": 0, "max": 86400, "default": 0, "value": 0},

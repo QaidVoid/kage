@@ -335,6 +335,36 @@ pub struct Message {
     pub ts: DateTime<Utc>,
 }
 
+/// A user message on its way into a conversation. It has the id of the
+/// message it becomes, so whoever sent it can tell whether it arrived.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Prompt {
+    /// The id of the message it becomes.
+    pub id: MessageId,
+    /// Text first, then images.
+    pub content: Vec<Content>,
+}
+
+impl From<Vec<Content>> for Prompt {
+    fn from(content: Vec<Content>) -> Self {
+        Self {
+            id: MessageId::new(),
+            content,
+        }
+    }
+}
+
+impl Prompt {
+    /// The user message it becomes after the message `parent`.
+    #[must_use]
+    pub fn into_message(self, parent: Option<MessageId>) -> Message {
+        Message {
+            id: self.id,
+            ..Message::new(Role::User, self.content, parent)
+        }
+    }
+}
+
 impl Message {
     /// Construct a message with a fresh id and the current timestamp.
     #[must_use]

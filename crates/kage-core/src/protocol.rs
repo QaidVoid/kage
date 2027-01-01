@@ -28,8 +28,8 @@ use ulid::Ulid;
 
 use crate::permissions::{PermissionMode, RuleSet};
 use crate::{
-    Content, CostStatus, LoopError, LoopEvent, Message, MessageId, Modalities, ThinkingLevel,
-    TokenUsage, ToolCallId,
+    Content, CostStatus, LoopError, LoopEvent, Message, MessageId, Modalities, Prompt,
+    ThinkingLevel, TokenUsage, ToolCallId,
 };
 
 /// The most conversation blocks a client keeps in its transcript
@@ -352,6 +352,10 @@ pub enum HostEvent {
     PromptWithdrawn {
         /// Which queue the prompt came from.
         delivery: Delivery,
+        /// The id of the withdrawn prompt, when the engine is the one
+        /// that reports it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<MessageId>,
         /// The withdrawn prompt, or `None` when nothing was pending.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<Vec<Content>>,
@@ -360,8 +364,8 @@ pub enum HostEvent {
     /// one of images alone for a model that takes none. The run goes on.
     /// Never recorded. Live.
     PromptRefused {
-        /// The prompt as it was sent.
-        content: Vec<Content>,
+        /// The id of the prompt.
+        id: MessageId,
         /// Why, as a sentence for the user.
         message: String,
     },
@@ -888,8 +892,8 @@ pub enum CommandKind {
     /// Submit a user prompt. Starts a run when idle; otherwise delivered
     /// according to `delivery`.
     Prompt {
-        /// Prompt content: text first, then images.
-        content: Vec<Content>,
+        /// The prompt.
+        prompt: Prompt,
         /// Delivery while a run is in flight.
         #[serde(default)]
         delivery: Delivery,
@@ -1494,10 +1498,11 @@ mod tests {
             },
             HostEvent::PromptWithdrawn {
                 delivery: Delivery::Queue,
+                id: Some(MessageId::new()),
                 content: Some(rich_message().content),
             },
             HostEvent::PromptRefused {
-                content: rich_message().content,
+                id: MessageId::new(),
                 message: "mock/m does not accept images.".into(),
             },
             HostEvent::Undone {
@@ -1547,7 +1552,7 @@ mod tests {
     fn every_command_roundtrips() {
         let kinds = vec![
             CommandKind::Prompt {
-                content: rich_message().content,
+                prompt: rich_message().content.into(),
                 delivery: Delivery::Steer,
             },
             CommandKind::WithdrawPrompt {
@@ -1671,7 +1676,7 @@ mod tests {
     #[test]
     fn command_is_one_flat_object() {
         let cmd = Command::active(CommandKind::Prompt {
-            content: vec![Content::Text { text: "go".into() }],
+            prompt: vec![Content::Text { text: "go".into() }].into(),
             delivery: Delivery::Queue,
         });
         let value = serde_json::to_value(&cmd).unwrap();

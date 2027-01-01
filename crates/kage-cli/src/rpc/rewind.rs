@@ -215,6 +215,7 @@ impl CliAcpAgent {
                 HostEvent::PromptWithdrawn {
                     delivery: from,
                     content,
+                    ..
                 } if *from == delivery => Some(content.clone().unwrap_or_default()),
                 _ => None,
             },

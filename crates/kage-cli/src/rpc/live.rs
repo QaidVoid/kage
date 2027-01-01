@@ -227,6 +227,14 @@ impl Flight {
     }
 }
 
+/// A prompt a client sent.
+struct SentPrompt {
+    /// The connection it belongs to.
+    connection: u64,
+    /// Whether it is in the conversation already.
+    read: bool,
+}
+
 /// A tool call of the message in flight, with its latest input.
 struct LiveTool {
     id: ToolCallId,
@@ -254,6 +262,9 @@ pub(super) struct Live {
     /// reason they gave.
     paused: HashMap<SessionId, String>,
     owners: HashMap<SessionId, u64>,
+    /// The prompts clients sent to each session since it opened, without
+    /// those that were refused or taken back.
+    sent: HashMap<SessionId, HashMap<MessageId, SentPrompt>>,
     /// One admission lifetime per announcement, expired at its true terminal end.
     steering_lifetimes: HashMap<SessionId, Arc<AtomicBool>>,
     working: HashSet<SessionId>,
@@ -356,6 +367,7 @@ impl Live {
             running: HashSet::new(),
             paused: HashMap::new(),
             owners: HashMap::new(),
+            sent: HashMap::new(),
             steering_lifetimes: HashMap::new(),
             working: HashSet::new(),
             runs: HashSet::new(),
@@ -438,8 +450,12 @@ impl Live {
             {
                 self.flight.remove(&session);
             }
-            LoopEvent::MessageAppended { .. } => {
+            LoopEvent::MessageAppended { message } => {
                 self.flight.remove(&session);
+                let sent = self.sent.get_mut(&session);
+                if let Some(prompt) = sent.and_then(|sent| sent.get_mut(&message.id)) {
+                    prompt.read = true;
+                }
             }
             _ => {}
         }
@@ -540,6 +556,8 @@ impl Live {
                     self.maybe_close(session);
                 }
             }
+            HostEvent::PromptRefused { id, .. }
+            | HostEvent::PromptWithdrawn { id: Some(id), .. } => self.forget_prompt(session, *id),
             HostEvent::AgentPaused { reason } => {
                 self.paused.insert(session, reason.clone());
             }
@@ -871,6 +889,7 @@ impl Live {
             self.usage.remove(&id);
             self.unsaved.remove(&id);
             self.owners.remove(&id);
+            self.sent.remove(&id);
             self.working.remove(&id);
             self.runs.remove(&id);
             self.shells.remove(&id);
@@ -970,6 +989,44 @@ impl Live {
         }
         self.owners.insert(id, connection);
         true
+    }
+
+    /// Notes that `connection` sent the prompt `id` to `session`.
+    pub(super) fn prompt_sent(&mut self, session: SessionId, id: MessageId, connection: u64) {
+        let prompt = SentPrompt {
+            connection,
+            read: false,
+        };
+        self.sent.entry(session).or_default().insert(id, prompt);
+    }
+
+    /// Forgets the prompt `id`, which `session` did not take or gave back.
+    pub(super) fn forget_prompt(&mut self, session: SessionId, id: MessageId) {
+        if let Some(sent) = self.sent.get_mut(&session) {
+            sent.remove(&id);
+        }
+    }
+
+    /// The connection the prompt `id` of `session` belongs to, or `None`
+    /// for a message no client sent.
+    pub(super) fn sender_of(&self, session: SessionId, id: MessageId) -> Option<u64> {
+        Some(self.sent.get(&session)?.get(&id)?.connection)
+    }
+
+    /// Whether the prompt `id` of `session` was read, or `None` for one
+    /// that is not here. One that still waits belongs to `connection` from
+    /// now on.
+    pub(super) fn adopt_prompt(
+        &mut self,
+        session: SessionId,
+        id: MessageId,
+        connection: u64,
+    ) -> Option<bool> {
+        let prompt = self.sent.get_mut(&session)?.get_mut(&id)?;
+        if !prompt.read {
+            prompt.connection = connection;
+        }
+        Some(prompt.read)
     }
 
     /// Forgets every prompt `connection` owns, after it disconnected.

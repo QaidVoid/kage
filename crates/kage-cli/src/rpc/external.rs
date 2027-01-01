@@ -56,7 +56,7 @@ pub(super) const MAX_SESSIONS: usize = 8;
 #[cfg(target_os = "linux")]
 mod unix {
 
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::io::{self, BufReader, Read};
     use std::process::{Command, Stdio};
 
@@ -258,6 +258,8 @@ mod unix {
         // Unique to this process, so item ids differ from a restored record's.
         run: String,
         turn: u64,
+        // The ids clients sent their prompts under, of those that began.
+        taken: HashSet<String>,
         // A recorded prompt whose end is not recorded yet.
         turn_open: bool,
         // An upstream load is replaying history that clients never see.
@@ -371,6 +373,7 @@ mod unix {
             history_cut: false,
             run: kage_session::entry::EntryId::new().to_string(),
             turn: 0,
+            taken: HashSet::new(),
             turn_open: false,
             discard_replay: false,
             inbound_seq: 0,
@@ -983,6 +986,11 @@ mod unix {
             lock(&self.state).closed
         }
 
+        /// Whether the prompt a client sent under `id` went to the agent.
+        pub(crate) fn took(&self, id: &str) -> bool {
+            lock(&self.state).taken.contains(id)
+        }
+
         pub(crate) fn register_prompt(&self, owner: u64) -> Result<PromptTicket, RpcError> {
             let state = lock(&self.state);
             if state.closed {
@@ -1054,6 +1062,7 @@ mod unix {
                     });
                 }
                 req.session_id = state.upstream.clone().expect("initialized upstream");
+                state.taken.extend(req.message_id.take());
                 begin_turn(&mut state, &req);
                 state.active = Some(Active {
                     owner,
@@ -2822,6 +2831,7 @@ for line in sys.stdin:
                             session_id: "local".into(),
                             prompt: vec![ContentBlock::text("hi")],
                             delivery: None,
+                            message_id: None,
                         },
                     );
                     done_tx.send(result).unwrap();
@@ -2914,6 +2924,7 @@ for line in sys.stdin:
                             session_id: "local".into(),
                             prompt: vec![ContentBlock::text("hi")],
                             delivery: None,
+                            message_id: None,
                         },
                     )
                     .unwrap();
@@ -3880,6 +3891,7 @@ for line in sys.stdin:
                             session_id: "local".into(),
                             prompt: vec![ContentBlock::text("hi")],
                             delivery: None,
+                            message_id: None,
                         },
                     )
                 })
@@ -4026,6 +4038,7 @@ for line in sys.stdin:
                 session_id: "local".into(),
                 prompt: vec![ContentBlock::text(text)],
                 delivery: None,
+                message_id: None,
             }
         }
 
@@ -6229,6 +6242,7 @@ for line in sys.stdin:
                 history_cut: false,
                 run: kage_session::entry::EntryId::new().to_string(),
                 turn: 0,
+                taken: HashSet::new(),
                 turn_open: false,
                 discard_replay: false,
                 inbound_seq: 0,
@@ -6338,6 +6352,7 @@ for line in sys.stdin:
                 history_cut: false,
                 run: kage_session::entry::EntryId::new().to_string(),
                 turn: 0,
+                taken: HashSet::new(),
                 turn_open: false,
                 discard_replay: false,
                 inbound_seq: 0,
@@ -6428,6 +6443,7 @@ for line in sys.stdin:
                 history_cut: false,
                 run: kage_session::entry::EntryId::new().to_string(),
                 turn: 0,
+                taken: HashSet::new(),
                 turn_open: false,
                 discard_replay: false,
                 inbound_seq: 0,
@@ -6477,6 +6493,7 @@ for line in sys.stdin:
                 history_cut: false,
                 run: kage_session::entry::EntryId::new().to_string(),
                 turn: 0,
+                taken: HashSet::new(),
                 turn_open: false,
                 discard_replay: false,
                 inbound_seq: 0,
@@ -6744,6 +6761,7 @@ for line in sys.stdin:
                         session_id: "local".into(),
                         prompt: vec![ContentBlock::text("hi")],
                         delivery: None,
+                        message_id: None,
                     },
                 )
             });
@@ -6807,6 +6825,7 @@ for line in sys.stdin:
                 session_id: "local".into(),
                 prompt: vec![ContentBlock::text("hi")],
                 delivery: None,
+                message_id: None,
             };
             let active = Arc::clone(&session);
             let first = thread::spawn(move || active.prompt_owned(1, prompt()).unwrap());
@@ -6906,6 +6925,9 @@ mod unsupported {
         }
         pub(crate) fn detach(&self, _: u64) -> bool {
             true
+        }
+        pub(crate) fn took(&self, _: &str) -> bool {
+            false
         }
         pub(crate) fn register_prompt(&self, _: u64) -> Result<PromptTicket, RpcError> {
             Err(RpcError::internal("external ACP requires Linux"))

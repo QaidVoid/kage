@@ -222,7 +222,7 @@ fn prompt(engine: &Engine, session: SessionId, text: &str, delivery: Delivery) {
     engine.send(Command::to(
         session,
         CommandKind::Prompt {
-            content: vec![Content::Text { text: text.into() }],
+            prompt: vec![Content::Text { text: text.into() }].into(),
             delivery,
         },
     ));
@@ -231,7 +231,10 @@ fn prompt(engine: &Engine, session: SessionId, text: &str, delivery: Delivery) {
 fn prompt_content(engine: &Engine, session: SessionId, content: Vec<Content>, delivery: Delivery) {
     engine.send(Command::to(
         session,
-        CommandKind::Prompt { content, delivery },
+        CommandKind::Prompt {
+            prompt: content.into(),
+            delivery,
+        },
     ));
 }
 
@@ -757,6 +760,7 @@ fn cancel_hands_pending_steers_back_instead_of_running_them() {
             Event::Host(HostEvent::PromptWithdrawn {
                 delivery: Delivery::Steer,
                 content,
+                ..
             }) => Some(content.clone()),
             _ => None,
         })
@@ -3465,7 +3469,9 @@ fn live_child_steering_rejects_completion_that_wins_dispatch() {
     }));
     h.release.send(()).unwrap();
     entering.recv_timeout(WAIT).unwrap();
-    let accepted = h.engine.steer_child(child, vec![text("too late")], expired);
+    let accepted = h
+        .engine
+        .steer_child(child, vec![text("too late")].into(), expired);
     let pending = accepted.recv_timeout(Duration::from_millis(50)).is_err();
     release.send(()).unwrap();
     assert!(pending, "the dispatcher is still publishing completion");
@@ -3526,7 +3532,7 @@ fn unconsumed_live_child_steering_is_withdrawn_before_terminal() {
         .engine
         .steer_child(
             child,
-            vec![text("missed boundary")],
+            vec![text("missed boundary")].into(),
             Arc::new(AtomicBool::new(false)),
         )
         .recv_timeout(WAIT);
@@ -3537,7 +3543,7 @@ fn unconsumed_live_child_steering_is_withdrawn_before_terminal() {
     let withdrawn = events.iter().position(|event| {
         event.session == child
             && matches!(&event.event, Event::Host(HostEvent::PromptWithdrawn {
-            delivery: Delivery::Steer, content: Some(content),
+            delivery: Delivery::Steer, content: Some(content), ..
         }) if content == &[text("missed boundary")])
     });
     let terminal = events.iter().position(|event| {
@@ -3575,7 +3581,7 @@ fn live_child_steering_waits_for_its_paused_swarm_retry() {
         h.engine
             .steer_child(
                 child,
-                vec![text("retry with names")],
+                vec![text("retry with names")].into(),
                 Arc::new(AtomicBool::new(false)),
             )
             .recv_timeout(WAIT)
@@ -3643,7 +3649,7 @@ fn assert_pre_run_child_steering_withdrawn(paused: bool, budget: bool) {
         h.engine
             .steer_child(
                 child,
-                vec![text("return this draft")],
+                vec![text("return this draft")].into(),
                 Arc::new(AtomicBool::new(false)),
             )
             .recv_timeout(WAIT)
@@ -3667,7 +3673,7 @@ fn assert_pre_run_child_steering_withdrawn(paused: bool, budget: bool) {
             (event.session == child
                 && matches!(&event.event,
             Event::Host(HostEvent::PromptWithdrawn {
-                delivery: Delivery::Steer, content: Some(content),
+                delivery: Delivery::Steer, content: Some(content), ..
             }) if content == &[text("return this draft")]))
             .then_some(index)
         })
@@ -5691,7 +5697,7 @@ fn thinking_fits_the_model_and_images_skip_text_only_models() {
     h.engine.send(Command::to(
         id,
         CommandKind::Prompt {
-            content: vec![
+            prompt: vec![
                 Content::Text {
                     text: "look".into(),
                 },
@@ -5701,7 +5707,8 @@ fn thinking_fits_the_model_and_images_skip_text_only_models() {
                     },
                     mime: "image/png".into(),
                 },
-            ],
+            ]
+            .into(),
             delivery: Delivery::Steer,
         },
     ));
@@ -6879,12 +6886,13 @@ fn an_image_only_prompt_to_a_text_only_model_ends_the_run_at_once() {
     h.engine.send(Command::to(
         id,
         CommandKind::Prompt {
-            content: vec![Content::Image {
+            prompt: vec![Content::Image {
                 source: kage_core::MediaSource::Base64 {
                     data: "AA==".into(),
                 },
                 mime: "image/png".into(),
-            }],
+            }]
+            .into(),
             delivery: Delivery::Steer,
         },
     ));

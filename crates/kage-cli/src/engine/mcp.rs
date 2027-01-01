@@ -7,7 +7,7 @@ use kage_core::config::McpConfig;
 
 use kage_core::protocol::{HostEvent, McpServerInfo, NoticeLevel};
 use kage_core::sync::lock;
-use kage_core::{Content, Message, Role, SessionId};
+use kage_core::{Prompt, SessionId};
 use kage_mcp::{McpError, McpManager};
 use kage_tools::{Tool, ToolRegistry};
 
@@ -192,15 +192,15 @@ impl super::Dispatcher {
         session.idle = Some(idle);
         record_late_title(&self.bus, id, session);
         settle_working(&self.bus, id, session);
-        let steered: Vec<Vec<Content>> = lock(&session.steering).drain(..).collect();
-        for content in steered.into_iter().rev() {
-            session.queued.push_front(content);
+        let steered: Vec<Prompt> = lock(&session.steering).drain(..).collect();
+        for prompt in steered.into_iter().rev() {
+            session.queued.push_front(prompt);
         }
         if self.shutting_down {
             return;
         }
-        if let Some(content) = session.queued.pop_front() {
-            self.start_run(id, Work::Prompt(Message::new(Role::User, content, None)));
+        if let Some(prompt) = session.queued.pop_front() {
+            self.start_run(id, Work::Prompt(prompt.into_message(None)));
         } else if !session.mcp_restarts.is_empty() || session.mcp_specs.is_some() {
             self.restart_now(id);
         }

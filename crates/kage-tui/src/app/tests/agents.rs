@@ -2639,6 +2639,7 @@ fn a_rejected_child_prompt_without_a_pending_row_returns_above_the_draft() {
         vec![
             kage_core::protocol::HostEvent::PromptWithdrawn {
                 delivery: kage_core::protocol::Delivery::Steer,
+                id: None,
                 content: Some(vec![kage_core::Content::Text {
                     text: "rejected steer".into(),
                 }]),
@@ -2655,6 +2656,7 @@ fn a_rejected_child_prompt_without_a_pending_row_returns_above_the_draft() {
         vec![
             kage_core::protocol::HostEvent::PromptWithdrawn {
                 delivery: kage_core::protocol::Delivery::Steer,
+                id: None,
                 content: None,
             }
             .into(),
@@ -2684,6 +2686,7 @@ fn rejected_steering_returns_to_its_child_draft_after_focus_changes() {
         vec![
             kage_core::protocol::HostEvent::PromptWithdrawn {
                 delivery: kage_core::protocol::Delivery::Steer,
+                id: None,
                 content: Some(vec![
                     kage_core::Content::Text {
                         text: "rejected steer".into(),

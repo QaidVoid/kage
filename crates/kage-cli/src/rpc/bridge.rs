@@ -344,7 +344,7 @@ pub(super) fn spawn_ask(
             commander.send(Command::to(
                 session,
                 CommandKind::Prompt {
-                    content: vec![Content::Text { text }],
+                    prompt: vec![Content::Text { text }].into(),
                     delivery: Delivery::Queue,
                 },
             ));
@@ -516,8 +516,8 @@ impl Bridge {
             {
                 self.mcp_servers(session, &client_id, servers);
             }
-            Event::Host(HostEvent::PromptRefused { content, message }) => {
-                self.refuse_prompt(session, content, message);
+            Event::Host(HostEvent::PromptRefused { id, message }) => {
+                self.refuse_prompt(session, *id, message);
             }
             Event::Host(HostEvent::RunStarted) => {
                 let update = SessionUpdate::Run(RunUpdate {
@@ -953,12 +953,8 @@ impl Bridge {
     /// not sent here. A withdrawn queued prompt is answered as cancelled
     /// and forgotten, so a later run does not answer it in its place.
     fn shell_or_withdrawn(&self, session: SessionId, client_id: &str, event: &HostEvent) {
-        if let HostEvent::PromptWithdrawn {
-            delivery,
-            content: Some(content),
-        } = event
-        {
-            self.withdraw_deferred(session, *delivery, content);
+        if let HostEvent::PromptWithdrawn { id: Some(id), .. } = event {
+            self.withdraw_deferred(session, *id);
         }
         let update = match event {
             HostEvent::ShellOutput { command, tail } => SessionUpdate::Shell(ShellUpdate {
@@ -982,6 +978,7 @@ impl Bridge {
             HostEvent::PromptWithdrawn {
                 delivery,
                 content: Some(content),
+                ..
             } if crate::engine::answering().is_none() => {
                 SessionUpdate::PromptWithdrawn(PromptWithdrawn {
                     delivery: match delivery {
@@ -999,16 +996,16 @@ impl Bridge {
 
     /// Answers the request of a prompt the engine refused with the reason,
     /// and leaves every other prompt waiting.
-    fn refuse_prompt(&self, session: SessionId, content: &[Content], message: &str) {
-        let named = |prompt: &PendingPrompt| prompt.content == content;
+    fn refuse_prompt(&self, session: SessionId, id: MessageId, message: &str) {
+        let named = |prompt: &PendingPrompt| prompt.id == id;
         let steered = lock(&self.waiters).get_mut(&session).and_then(|waiting| {
-            let index = waiting.iter().rposition(named)?;
+            let index = waiting.iter().position(named)?;
             Some(waiting.remove(index))
         });
         let refused = steered.or_else(|| {
             let mut deferred = lock(&self.deferred);
             let queue = deferred.get_mut(&session)?;
-            let index = queue.iter().rposition(named)?;
+            let index = queue.iter().position(named)?;
             queue.remove(index)
         });
         let more = lock(&self.waiters)
@@ -1034,25 +1031,14 @@ impl Bridge {
         }
     }
 
-    /// Forgets the queued prompt a withdraw took back and answers its
+    /// Forgets the queued prompt `id` a withdraw took back and answers its
     /// request as cancelled, so the next run answers only its own prompt.
-    /// A queue withdraw takes the newest prompt and an interrupt the
-    /// oldest, matching the engine's queue.
-    fn withdraw_deferred(&self, session: SessionId, delivery: Delivery, content: &[Content]) {
+    fn withdraw_deferred(&self, session: SessionId, id: MessageId) {
         let mut deferred = lock(&self.deferred);
         let Some(queue) = deferred.get_mut(&session) else {
             return;
         };
-        let found = match delivery {
-            Delivery::Queue => queue
-                .iter()
-                .rposition(|prompt| same_prompt(&prompt.content, content)),
-            Delivery::Interrupt => queue
-                .iter()
-                .position(|prompt| same_prompt(&prompt.content, content)),
-            Delivery::Steer => None,
-        };
-        let Some(index) = found else {
+        let Some(index) = queue.iter().position(|prompt| prompt.id == id) else {
             return;
         };
         let prompt = queue.remove(index).expect("index into the queue");
@@ -1477,21 +1463,23 @@ impl Bridge {
         }
     }
 
-    /// Shows the user message a run opened with to the attached clients
-    /// that did not send it, so their reply does not arrive without its
-    /// question. The client that owns the run sees only the agent
-    /// reports and messages the engine added, which it never sent. An
-    /// agent's run its parent started has no owner, so every client
-    /// sees the task it was given.
+    /// Shows a user message to the attached clients that did not send it,
+    /// so the reply does not arrive without its question. The client that
+    /// sent it sees only the agent reports and messages the engine added.
+    /// A message no client sent counts as sent by the client that owns
+    /// the run. An agent's run its parent started has no owner, so every
+    /// client sees the task it was given.
     fn echo(&self, session: SessionId, client_id: &str, message: &Message) {
         if message.role != Role::User {
             return;
         }
-        let owner = lock(&self.live).owner_of(session);
-        let ours = if self.tree.get(session).is_some() {
-            owner == Some(self.connection)
-        } else {
-            owner.is_none_or(|owner| owner == self.connection)
+        let (sender, owner) = {
+            let live = lock(&self.live);
+            (live.sender_of(session, message.id), live.owner_of(session))
+        };
+        let ours = match sender.or(owner) {
+            Some(connection) => connection == self.connection,
+            None => self.tree.get(session).is_none(),
         };
         for block in &message.content {
             let block = match block {
@@ -1649,17 +1637,6 @@ pub(super) fn approval_meta(tool: &str, grant: &PermissionGrant) -> ToolCallMeta
             ..KageMeta::default()
         },
     }
-}
-
-/// Whether two prompt contents are the same prompt. Images are ignored
-/// because the engine drops them for a model that cannot take them.
-fn same_prompt(queued: &[Content], withdrawn: &[Content]) -> bool {
-    fn visible(content: &[Content]) -> impl Iterator<Item = &Content> {
-        content
-            .iter()
-            .filter(|block| !matches!(block, Content::Image { .. }))
-    }
-    visible(queued).eq(visible(withdrawn))
 }
 
 /// The agent that a client session's own `agent` call started, at the top

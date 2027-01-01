@@ -24,24 +24,28 @@ use kage_acp_wire::{
     PermissionOptionKind, PermissionOutcome, PlanReview, PromptDelivery, PromptRef, PromptRequest,
     PromptResponse, PromptWithdrawn, QuestionMeta, RequestMeta, RequestPermissionRequest,
     RequestPermissionResult, RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest,
-    RewindWhat, SelectedOption, SessionExportResponse, SessionForkRequest, SessionForkResponse,
-    SessionHistoryRequest, SessionHistoryResponse, SessionNotification, SessionPromptsResponse,
-    SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
-    SessionUsageResponse, SessionsChanged, SetSessionConfigOptionRequest, ShellRequest,
-    SubagentState, SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiCompleteRequest,
-    UiCompletions, UiDialogRequest, UiNotice, UiSnapshot, UiUpdate,
+    RewindWhat, SESSION_BUSY, SelectedOption, SessionExportResponse, SessionForkRequest,
+    SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse, SessionNotification,
+    SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
+    SessionUndoResponse, SessionUpdate, SessionUsageResponse, SessionsChanged,
+    SetSessionConfigOptionRequest, ShellRequest, SubagentState, SubagentUpdate, SwarmResumeRequest,
+    UiCommandRequest, UiCompleteRequest, UiCompletions, UiDialogRequest, UiNotice, UiSnapshot,
+    UiUpdate,
 };
 
 use crate::change::Change;
 use crate::display::discard_details;
 use crate::frame::{Frame, RequestId, RpcError};
 use crate::state::{
-    DialogAsk, Draft, PendingSteer, PermissionAsk, PluginUi, QueuedPrompt, Session, State,
+    DialogAsk, Draft, PermissionAsk, PluginUi, QueuedPrompt, SentPrompt, Session, State,
     ToolCallItem, TranscriptItem, Usage,
 };
 
 /// The method an agent calls to ask for a tool call's verdict.
 const ASK_METHOD: &str = "session/request_permission";
+
+/// JSON-RPC's code for a request whose parameters are not valid.
+const INVALID_PARAMS: i64 = -32_602;
 
 /// The method an agent calls to show a plugin dialog on this client.
 const DIALOG_METHOD: &str = "_kage/ui/dialog";
@@ -156,7 +160,7 @@ enum Pending {
         /// only steered the run another request owns.
         owns_run: bool,
         /// What was sent, kept to give it back when it never arrived.
-        prompt: Vec<ContentBlock>,
+        sent: SentPrompt,
     },
     SetConfigOption {
         session_id: String,
@@ -557,51 +561,46 @@ impl Client {
     /// Notes, for each session, the prompts and steers that wait for an
     /// answer this connection no longer brings.
     fn leave_unconfirmed(&mut self) {
-        let mut waiting: BTreeMap<String, BTreeMap<u64, Vec<ContentBlock>>> = BTreeMap::new();
-        for (id, pending) in &self.pending {
-            if let (
-                RequestId::Number(id),
-                Pending::Prompt {
-                    session_id, prompt, ..
-                },
-            ) = (id, pending)
+        let pending = std::mem::take(&mut self.pending);
+        for pending in pending.into_values() {
+            if let Pending::Prompt {
+                session_id, sent, ..
+            } = pending
+                && let Some(session) = self.state.sessions.get_mut(&session_id)
             {
-                let session = waiting.entry(session_id.clone()).or_default();
-                session.insert(*id, prompt.clone());
+                session.unconfirmed.push(sent);
             }
         }
-        for (id, session) in &mut self.state.sessions {
-            let mut sent = waiting.remove(id).unwrap_or_default();
-            sent.extend(session.steers.drain(..).map(|s| (s.request, s.prompt)));
-            if !sent.is_empty() {
-                session.leave_unconfirmed(sent.into_values().collect());
-            }
+        for session in self.state.sessions.values_mut() {
+            session.unconfirmed.append(&mut session.steers);
+            session.unconfirmed.sort_by_key(|sent| sent.request);
+            session.unconfirmed.dedup_by_key(|sent| sent.request);
         }
     }
 
-    /// Gives back the prompts the transcript of `session_id` shows were
-    /// never read, once the session is open again or cannot be.
+    /// Gives back the prompts of `session_id` that are still unconfirmed
+    /// once the session is open again or cannot be.
     fn return_lost(&mut self, session_id: &str) -> Vec<Change> {
-        let lost = self.session_mut(session_id).take_lost();
+        let lost = std::mem::take(&mut self.session_mut(session_id).unconfirmed);
         lost.into_iter()
             .rev()
-            .map(|content| Change::PromptReturned {
+            .map(|sent| Change::PromptReturned {
                 session_id: session_id.to_owned(),
-                content,
+                content: sent.prompt,
             })
             .collect()
     }
 
     /// Runs one prompt on `session_id`. A prompt that arrives while a
-    /// run is in flight is held in the session's queue and sent plain
-    /// when the run ends; joining a run in flight on purpose goes
-    /// through [`Client::steer`].
+    /// run is in flight, whichever client started it, is held in the
+    /// session's queue and sent plain when the run ends. Joining a run in
+    /// flight on purpose goes through [`Client::steer`].
     pub fn prompt(&mut self, session_id: &str, prompt: Vec<ContentBlock>) -> PromptOutcome {
         let running = self
             .state
             .sessions
             .get(session_id)
-            .is_some_and(|session| session.running);
+            .is_some_and(|session| session.running || session.in_run);
         if running {
             self.session_mut(session_id)
                 .queue
@@ -620,7 +619,7 @@ impl Client {
             .state
             .sessions
             .get(session_id)
-            .is_some_and(|session| session.running);
+            .is_some_and(|session| session.running || session.in_run);
         if running {
             self.session_mut(session_id)
                 .queue
@@ -1753,8 +1752,14 @@ impl Client {
         session_id: &str,
         cwd: &str,
         mcp_servers: &[McpServer],
-        meta: Option<NewSessionMeta>,
+        mut meta: Option<NewSessionMeta>,
     ) -> (u64, Vec<Change>) {
+        let unconfirmed = &self.session_mut(session_id).unconfirmed;
+        if !unconfirmed.is_empty() {
+            let asked = unconfirmed.iter().map(|sent| sent.message_id.clone());
+            let kage = meta.get_or_insert_default().kage.get_or_insert_default();
+            kage.sent_prompts = asked.collect();
+        }
         let request = if method == "session/load" {
             params(&LoadSessionRequest {
                 session_id: session_id.to_owned(),
@@ -1819,12 +1824,17 @@ impl Client {
         owns_run: bool,
     ) -> u64 {
         let id = self.take_id();
+        let sent = SentPrompt {
+            request: id,
+            message_id: kage_core::MessageId::new().to_string(),
+            prompt,
+        };
         self.pending.insert(
             RequestId::Number(id),
             Pending::Prompt {
                 session_id: session_id.to_owned(),
                 owns_run,
-                prompt: prompt.clone(),
+                sent: sent.clone(),
             },
         );
         let session = self.session_mut(session_id);
@@ -1834,13 +1844,10 @@ impl Client {
         // The agent echoes a prompt only to the other clients, so the
         // transcript gets its own copy here.
         if delivery == Some(PromptDelivery::Steer) {
-            session.steers.push(PendingSteer {
-                request: id,
-                prompt: prompt.clone(),
-            });
+            session.steers.push(sent.clone());
         } else {
             session.items.push(TranscriptItem::User {
-                content: crate::paste::shown(&prompt),
+                content: crate::paste::shown(&sent.prompt),
                 steered: false,
             });
         }
@@ -1849,7 +1856,8 @@ impl Client {
             method: "session/prompt".into(),
             params: params(&PromptRequest {
                 session_id: session_id.to_owned(),
-                prompt,
+                prompt: sent.prompt,
+                message_id: Some(sent.message_id),
                 delivery,
             }),
         });
@@ -1881,7 +1889,8 @@ impl Client {
         let mut changes = vec![Change::Session {
             id: session_id.to_owned(),
         }];
-        if self.flush_queue(session_id) {
+        let free = !self.session_mut(session_id).in_run;
+        if free && self.flush_queue(session_id) {
             changes.push(Change::Transcript {
                 id: session_id.to_owned(),
             });
@@ -2522,15 +2531,20 @@ impl Client {
             Pending::Prompt {
                 session_id,
                 owns_run: true,
-                ..
-            } if !self.owns_a_run(&session_id) => {
-                changes = self.end_run(&session_id);
+                sent,
+            } => {
+                if was_refused(&error) {
+                    changes = self.return_refused(&session_id, sent.prompt);
+                }
+                if !self.owns_a_run(&session_id) {
+                    changes.extend(self.end_run(&session_id));
+                }
             }
             Pending::Prompt {
                 session_id,
                 owns_run: false,
-                prompt,
-            } => changes.extend(self.return_steer(&session_id, &prompt)),
+                sent,
+            } => changes.extend(self.return_steer(&session_id, &sent.prompt)),
             Pending::SetConfigOption {
                 session_id,
                 config_id,
@@ -2648,6 +2662,23 @@ impl Client {
         }]
     }
 
+    /// Reports that a run of `session_id` began or ended. The end of one
+    /// another client started sends the oldest queued prompt; this client's
+    /// own ends with the answer to its prompt.
+    fn run_marked(&mut self, session_id: &str) -> Vec<Change> {
+        let session = self.session_mut(session_id);
+        let free = !session.running && !session.in_run;
+        let mut changes = vec![Change::Session {
+            id: session_id.into(),
+        }];
+        if free && self.flush_queue(session_id) {
+            changes.push(Change::Transcript {
+                id: session_id.into(),
+            });
+        }
+        changes
+    }
+
     /// Applies a prompt the host took out of a queue of `session_id`.
     /// Prompts for the end of a run wait here and not with the host, so
     /// only a steer can be one of this client's.
@@ -2671,6 +2702,28 @@ impl Client {
             Change::PromptReturned {
                 session_id: session_id.to_owned(),
                 content,
+            },
+        ]
+    }
+
+    /// Gives back `prompt`, which the host refused before a run took it,
+    /// and takes the copy it left in the transcript of `session_id` out.
+    fn return_refused(&mut self, session_id: &str, prompt: Vec<ContentBlock>) -> Vec<Change> {
+        let shown = crate::paste::shown(&prompt);
+        let items = &mut self.session_mut(session_id).items;
+        let copy = items.iter().rposition(
+            |item| matches!(item, TranscriptItem::User { content, .. } if *content == shown),
+        );
+        if let Some(at) = copy {
+            items.remove(at);
+        }
+        vec![
+            Change::Transcript {
+                id: session_id.to_owned(),
+            },
+            Change::PromptReturned {
+                session_id: session_id.to_owned(),
+                content: prompt,
             },
         ]
     }
@@ -2764,15 +2817,8 @@ impl Client {
                 }]
             }
             SessionUpdate::CurrentModeUpdate(update) => {
-                let session = self.session_mut(session_id);
-                if let Some(option) = session
-                    .config_options
-                    .iter_mut()
-                    .find(|option| option.id == "mode")
-                {
-                    option.current_value.clone_from(&update.current_mode_id);
-                }
-                session.mode = Some(update.current_mode_id);
+                self.session_mut(session_id)
+                    .set_mode(update.current_mode_id);
                 vec![Change::Session {
                     id: session_id.into(),
                 }]
@@ -2830,11 +2876,15 @@ impl Client {
             SessionUpdate::SessionReplaced(replaced) => self.replace_session(session_id, replaced),
             SessionUpdate::Run(run) => {
                 self.session_mut(session_id).mark_run(run);
+                self.run_marked(session_id)
+            }
+            SessionUpdate::PromptWithdrawn(taken) => self.prompt_withdrawn(session_id, &taken),
+            SessionUpdate::SentPrompts(sent) => {
+                self.session_mut(session_id).account_for(&sent);
                 vec![Change::Session {
                     id: session_id.into(),
                 }]
             }
-            SessionUpdate::PromptWithdrawn(taken) => self.prompt_withdrawn(session_id, &taken),
             SessionUpdate::Shell(shell) => self.shell_moved(session_id, shell),
             // Not shown: the desktop reads MCP status per server.
             SessionUpdate::McpServers(_) => Vec::new(),
@@ -3202,6 +3252,12 @@ impl Client {
 
 /// A history cursor past every item, which asks for the latest page.
 const TAIL: u64 = u64::MAX;
+
+/// Whether `error` answers a prompt that no run took: one for a session
+/// that is busy, or one that is not valid.
+fn was_refused(error: &RpcError) -> bool {
+    matches!(error.code, SESSION_BUSY | INVALID_PARAMS)
+}
 
 /// Whether no run, turn or compaction of `session` is under way, so its
 /// recorded file holds everything it shows.

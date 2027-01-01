@@ -564,6 +564,7 @@ fn recall_pulls_the_newest_pending_prompt_back_into_the_editor() {
         vec![
             kage_core::protocol::HostEvent::PromptWithdrawn {
                 delivery: kage_core::protocol::Delivery::Queue,
+                id: None,
                 content: Some(vec![
                     kage_core::Content::Text {
                         text: "queued one".into(),
@@ -600,6 +601,7 @@ fn recall_pulls_the_newest_pending_prompt_back_into_the_editor() {
         vec![
             kage_core::protocol::HostEvent::PromptWithdrawn {
                 delivery: kage_core::protocol::Delivery::Steer,
+                id: None,
                 content: Some(vec![kage_core::Content::Text {
                     text: "first steer".into(),
                 }]),
@@ -625,6 +627,7 @@ fn recall_when_the_engine_queue_was_empty_keeps_the_row() {
         vec![
             kage_core::protocol::HostEvent::PromptWithdrawn {
                 delivery: kage_core::protocol::Delivery::Queue,
+                id: None,
                 content: None,
             }
             .into(),
@@ -819,6 +822,7 @@ fn a_recalled_followup_can_be_edited_and_force_steered() {
         vec![
             kage_core::protocol::HostEvent::PromptWithdrawn {
                 delivery: kage_core::protocol::Delivery::Steer,
+                id: None,
                 content: Some(vec![kage_core::Content::Text {
                     text: "followup".into(),
                 }]),
@@ -866,6 +870,7 @@ fn a_very_large_paste_goes_as_a_file_and_comes_back_when_recalled() {
         vec![
             kage_core::protocol::HostEvent::PromptWithdrawn {
                 delivery: kage_core::protocol::Delivery::Queue,
+                id: None,
                 content: Some(vec![
                     kage_core::Content::Text { text },
                     kage_core::Content::Text {

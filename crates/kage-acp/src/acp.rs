@@ -52,20 +52,21 @@ pub use kage_acp_wire::schema::{
     RegistryInstallResult, RegistryPackage, RegistrySearchRequest, RegistrySearchResult,
     RequestMeta, RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult,
     ResourceLink, RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest,
-    ResumeSessionResponse, RewindWhat, RunPhase, RunUpdate, SelectedOption, SessionBackground,
-    SessionCapabilities, SessionConfigCategory, SessionConfigKind, SessionConfigOption,
-    SessionConfigSelectOption, SessionExportResponse, SessionForkRequest, SessionForkResponse,
-    SessionHistoryRequest, SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta,
-    SessionInfoUpdate, SessionMode, SessionModes, SessionNotification, SessionOpt,
-    SessionPromptsResponse, SessionRenameRequest, SessionReplacedUpdate, SessionRequest,
-    SessionRewindRequest, SessionUndoResponse, SessionUsageResponse, SessionsChanged,
-    SetModeRequest, SetModeResponse, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    ShellRequest, ShellUpdate, StopReason, SubagentSessionCapabilities, SubagentState,
-    SubagentSwarm, SubagentUpdate, SubagentUsage, Supported, SwarmMeta, SwarmResumeRequest,
-    SwarmResumeResponse, TerminalRef, TextContent, ThemesRequest, ThemesResult, ToolCall,
-    ToolCallContent, ToolCallMeta, ToolCallStatus, ToolCallUpdate, ToolCalls, ToolKind,
-    TurnFieldUpdate, TurnPhase, TurnReason, TurnUpdate, UsageMeta, UsageTokens, UsageUpdate,
-    UserTheme, WithdrawRequest, parse_session_config_options,
+    ResumeSessionResponse, RewindWhat, RunPhase, RunUpdate, SESSION_BUSY, SelectedOption,
+    SentPromptsUpdate, SessionBackground, SessionCapabilities, SessionConfigCategory,
+    SessionConfigKind, SessionConfigOption, SessionConfigSelectOption, SessionExportResponse,
+    SessionForkRequest, SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse,
+    SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate, SessionMode, SessionModes,
+    SessionNotification, SessionOpt, SessionPromptsResponse, SessionRenameRequest,
+    SessionReplacedUpdate, SessionRequest, SessionRewindRequest, SessionUndoResponse,
+    SessionUsageResponse, SessionsChanged, SetModeRequest, SetModeResponse,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest, ShellUpdate,
+    StopReason, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate,
+    SubagentUsage, Supported, SwarmMeta, SwarmResumeRequest, SwarmResumeResponse, TerminalRef,
+    TextContent, ThemesRequest, ThemesResult, ToolCall, ToolCallContent, ToolCallMeta,
+    ToolCallStatus, ToolCallUpdate, ToolCalls, ToolKind, TurnFieldUpdate, TurnPhase, TurnReason,
+    TurnUpdate, UsageMeta, UsageTokens, UsageUpdate, UserTheme, WithdrawRequest,
+    parse_session_config_options,
 };
 
 /// `_kage/config/get` result: the read-only sections a settings page
@@ -264,6 +265,8 @@ pub enum SessionUpdate {
     Shell(ShellUpdate),
     /// A pending prompt was taken back.
     PromptWithdrawn(PromptWithdrawn),
+    /// What became of the prompts a client asked about.
+    SentPrompts(SentPromptsUpdate),
     /// The session's MCP catalog.
     McpServers(McpServersUpdate),
     /// Any update kind kage does not know. Never sent.
@@ -296,6 +299,7 @@ impl From<SessionUpdate> for wire::SessionUpdate {
             SessionUpdate::SessionReplaced(update) => Self::SessionReplaced(update),
             SessionUpdate::Shell(update) => Self::Shell(update),
             SessionUpdate::PromptWithdrawn(update) => Self::PromptWithdrawn(update),
+            SessionUpdate::SentPrompts(update) => Self::SentPrompts(update),
             SessionUpdate::McpServers(update) => Self::McpServers(update),
             SessionUpdate::Unknown => Self::Unknown,
         }

@@ -117,7 +117,9 @@ use kage_core::protocol::{
     AgentTree, Command, CommandKind, Delivery, RunOutcome, TurnEnd, TurnField,
 };
 use kage_core::sync::lock;
-use kage_core::{Content, LoopError, SessionId, StopReason as CoreStopReason, ThinkingLevel};
+use kage_core::{
+    Content, LoopError, MessageId, Prompt, SessionId, StopReason as CoreStopReason, ThinkingLevel,
+};
 use kage_jsonrpc::RpcError;
 use kage_plugin::PluginRuntime;
 
@@ -617,13 +619,17 @@ struct PreparedExternalPrompt {
 /// Per session, the prompts the run in flight answers.
 type Waiters = Arc<Mutex<HashMap<SessionId, Vec<PendingPrompt>>>>;
 
-/// A prompt whose request waits for an ending, kept with the content a
-/// withdrawal or a refusal names it by.
+/// A prompt whose request waits for an ending.
 pub(super) struct PendingPrompt {
-    /// The content the prompt was sent with.
-    pub(super) content: Vec<Content>,
+    /// The id a withdrawal or a refusal names it by.
+    pub(super) id: MessageId,
     /// Where the prompt request waits for its own run's ending.
     pub(super) done: crossbeam_channel::Sender<PromptEnd>,
+}
+
+/// The id a client named a message by, when it is one kage can keep.
+fn message_id(named: &str) -> Option<MessageId> {
+    named.parse().ok().map(MessageId)
 }
 
 /// Per session, the prompts later runs answer, in the order the engine
@@ -883,8 +889,6 @@ impl CliAcpAgent {
             .ok_or_else(|| RpcError::new(-32602, format!("unknown session {client_id}")))
     }
 
-    /// Resolves a prompt without granting subagents root-session operations.
-    /// Called under the bus lock so child settlement cannot pass admission.
     /// `prompt` with its large pastes saved as files next to the
     /// recorded sessions.
     fn save_pastes(
@@ -898,6 +902,8 @@ impl CliAcpAgent {
             .collect()
     }
 
+    /// Resolves a prompt without granting subagents root-session operations.
+    /// Called under the bus lock so child settlement cannot pass admission.
     fn prompt_id(
         &self,
         req: &PromptRequest,
@@ -1286,6 +1292,7 @@ impl Agent for CliAcpAgent {
             true,
             req.meta.as_ref(),
         )?;
+        self.account_for(&req.session_id, req.meta.as_ref(), ctx)?;
         Ok(LoadSessionResponse {
             config_options,
             modes: None,
@@ -1311,6 +1318,7 @@ impl Agent for CliAcpAgent {
             false,
             req.meta.as_ref(),
         )?;
+        self.account_for(&req.session_id, req.meta.as_ref(), ctx)?;
         Ok(ResumeSessionResponse {
             config_options,
             modes: None,
@@ -1349,6 +1357,7 @@ impl Agent for CliAcpAgent {
             None => self.restore_external(id, servers, fence.as_deref(), true)?,
         };
         if let Some(receipt) = receipt {
+            self.account_for(id, req.meta.as_ref(), ctx)?;
             return Ok((
                 LoadSessionResponse {
                     config_options: self.external_options(id),
@@ -1373,6 +1382,7 @@ impl Agent for CliAcpAgent {
             None => self.restore_external(id, servers, fence.as_deref(), false)?,
         };
         if let Some(receipt) = receipt {
+            self.account_for(id, req.meta.as_ref(), ctx)?;
             return Ok((
                 ResumeSessionResponse {
                     config_options: self.external_options(id),
@@ -1937,6 +1947,12 @@ impl Agent for CliAcpAgent {
                 self.save_pastes(req.prompt)
             };
             let content: Vec<Content> = blocks.into_iter().map(prompt_content).collect();
+            let named = req.message_id.as_deref().and_then(message_id);
+            let unused = |named: &MessageId| lock(&self.host.live).sender_of(id, *named).is_none();
+            let prompt = Prompt {
+                id: named.filter(unused).unwrap_or_default(),
+                content,
+            };
             let delivery = match req.delivery {
                 Some(PromptDelivery::Steer) => Delivery::Steer,
                 Some(PromptDelivery::Interrupt) => Delivery::Interrupt,
@@ -1945,7 +1961,7 @@ impl Agent for CliAcpAgent {
             Ok::<_, RpcError>(ctx.start(|| {
                 if !self.host.claim_prompt(id, self.connection) {
                     return Err(RpcError::new(
-                        -32603,
+                        kage_acp::acp::SESSION_BUSY,
                         "session is busy; wait for the running prompt to finish",
                     ));
                 }
@@ -1953,8 +1969,8 @@ impl Agent for CliAcpAgent {
                 let mut waiters = lock(&self.waiters);
                 let busy = waiters.get(&id).is_some_and(|pending| !pending.is_empty())
                     || lock(&self.host.live).run_in_flight(id);
-                let prompt = PendingPrompt {
-                    content: content.clone(),
+                let pending = PendingPrompt {
+                    id: prompt.id,
                     done: done.clone(),
                 };
                 if busy && delivery != Delivery::Steer {
@@ -1962,24 +1978,26 @@ impl Agent for CliAcpAgent {
                     let mut deferred = lock(&self.deferred);
                     let queue = deferred.entry(id).or_default();
                     if delivery == Delivery::Interrupt {
-                        queue.push_front(prompt);
+                        queue.push_front(pending);
                     } else {
-                        queue.push_back(prompt);
+                        queue.push_back(pending);
                     }
                 } else {
-                    waiters.entry(id).or_default().push(prompt);
+                    waiters.entry(id).or_default().push(pending);
                     drop(waiters);
                 }
+                lock(&self.host.live).prompt_sent(id, prompt.id, self.connection);
                 let admission = if let Some(expired) = expired {
+                    let sent = prompt.id;
                     let accepted = self
                         .host
                         .engine
-                        .steer_child(id, content, Arc::clone(&expired));
-                    Some((id, expired, done, accepted))
+                        .steer_child(id, prompt, Arc::clone(&expired));
+                    Some((id, sent, expired, done, accepted))
                 } else {
                     self.host
                         .engine
-                        .send(Command::to(id, CommandKind::Prompt { content, delivery }));
+                        .send(Command::to(id, CommandKind::Prompt { prompt, delivery }));
                     None
                 };
                 Ok((end, admission))
@@ -1994,7 +2012,7 @@ impl Agent for CliAcpAgent {
             }
         };
         let (end, admission) = end;
-        if let Some((id, expired, done, accepted)) = admission {
+        if let Some((id, sent, expired, done, accepted)) = admission {
             let accepted = accepted.recv();
             if accepted != Ok(true) {
                 self.host.engine.hold_events(|| {
@@ -2005,8 +2023,10 @@ impl Agent for CliAcpAgent {
                             waiters.remove(&id);
                         }
                     }
+                    let mut live = lock(&self.host.live);
+                    live.forget_prompt(id, sent);
                     if !waiters.contains_key(&id) {
-                        lock(&self.host.live).release_child_prompt(id, self.connection, &expired);
+                        live.release_child_prompt(id, self.connection, &expired);
                     }
                 });
                 return Err(if accepted.is_err() {

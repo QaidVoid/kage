@@ -148,6 +148,7 @@ fn flood_sessions(config: &kage_core::config::AcpAgent, clients: u64, flood: boo
                         session_id: format!("local-{n}"),
                         prompt: vec![ContentBlock::text("flood")],
                         delivery: None,
+                        message_id: None,
                     },
                 );
             })

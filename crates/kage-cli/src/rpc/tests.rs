@@ -1085,7 +1085,7 @@ fn live_child_steering_is_owned_explicit_and_scoped_to_prompts() {
         .recv_timeout(WAIT)
         .unwrap()
         .unwrap_err();
-    assert_eq!(refused.code, -32603);
+    assert_eq!(refused.code, kage_acp::acp::SESSION_BUSY);
     assert!(refused.message.contains("busy"));
 
     let stranger = h.connect();
@@ -1349,7 +1349,7 @@ fn child_waiters_survive_a_rate_limit_and_settle_without_a_tree_node() {
     lock(&waiters).insert(
         child,
         vec![PendingPrompt {
-            content: Vec::new(),
+            id: kage_core::MessageId::new(),
             done,
         }],
     );
@@ -1420,7 +1420,7 @@ fn refused_child_admission_removes_only_its_own_waiter_and_owner() {
                         lock(&agent.waiters).insert(
                             child,
                             vec![PendingPrompt {
-                                content: Vec::new(),
+                                id: kage_core::MessageId::new(),
                                 done,
                             }],
                         );
@@ -4171,6 +4171,93 @@ fn a_steer_marked_prompt_lands_at_the_running_runs_next_turn_boundary() {
 }
 
 #[test]
+fn a_client_that_comes_back_hears_what_became_of_its_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve_paused(
+        vec![Ok(ProviderEvent::MessageStart)],
+        vec![
+            Ok(ProviderEvent::TextDelta { delta: "ok".into() }),
+            Ok(ProviderEvent::MessageEnd {
+                stop_reason: CoreStopReason::EndTurn,
+                usage: TokenUsage::default(),
+            }),
+        ],
+        vec![text_turn("done"), text_turn("Titles")],
+        dir.path(),
+        dir.path(),
+    );
+    let [read, waiting, lost] = [(); 3].map(|()| MessageId::new().to_string());
+    let send = |id: &str, text: &str, delivery: &str| {
+        let params = serde_json::json!({
+            "sessionId": h.session,
+            "messageId": id,
+            "prompt": [{"type": "text", "text": text}],
+            "delivery": delivery,
+        });
+        let (done, end) = mpsc::channel();
+        let client = h.client.clone();
+        std::thread::spawn(move || done.send(client.request("session/prompt", params)));
+        end
+    };
+    let run = send(&read, "go", "queue");
+    until(|| h.paused.is_parked());
+    let steer = send(&waiting, "hurry", "steer");
+    let steered = message_id(&waiting).unwrap();
+    until(|| lock(&h.host.live).sender_of(h.id, steered).is_some());
+
+    let back = connect(&h.host);
+    let mut params = h.resume.clone();
+    params["_meta"]["kage"]["sentPrompts"] = serde_json::json!([read, waiting, lost]);
+    back.client.request("session/load", params).unwrap();
+    let updates = updates_until(&back.inbox, &h.session, "_kage/sent_prompts");
+    let state = &updates.last().unwrap()["update"];
+    assert_eq!(state["waiting"], serde_json::json!([waiting]));
+    assert_eq!(state["lost"], serde_json::json!([lost]));
+
+    h.release.send(()).unwrap();
+    run.recv_timeout(WAIT).unwrap().unwrap();
+    steer.recv_timeout(WAIT).unwrap().unwrap();
+    let echoed = |inbox: &mpsc::Receiver<Inbound>| {
+        let mut echoed = false;
+        loop {
+            let updates = updates_until(inbox, &h.session, "agent_message_chunk");
+            let text = |p: &serde_json::Value| p["update"]["content"]["text"].clone();
+            echoed |= updates.iter().any(|p| text(p) == "hurry");
+            if text(updates.last().unwrap()) == "done" {
+                return echoed;
+            }
+        }
+    };
+    assert!(echoed(&h.inbox), "the steer left this connection");
+    assert!(!echoed(&back.inbox), "the client that came back holds it");
+}
+
+#[test]
+fn a_prompt_read_before_the_host_started_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let prompt = Message::new(Role::User, vec![text("go")], None);
+    let id = prompt.id.to_string();
+    let entry = SessionEntry::Message(MessageEntry {
+        id: EntryId::new(),
+        ts: chrono::Utc::now(),
+        message: Arc::new(prompt),
+        usage: None,
+    });
+    let session = record(dir.path(), &cwd, "mock/m", 0, &[entry]);
+    let h = serve(Vec::new(), dir.path(), dir.path());
+    let params = serde_json::json!({
+        "sessionId": session,
+        "cwd": cwd,
+        "mcpServers": [],
+        "_meta": {"kage": {"sentPrompts": [id]}},
+    });
+    h.client.request("session/load", params).unwrap();
+    let updates = updates_until(&h.inbox, &session, "_kage/sent_prompts");
+    assert!(updates.last().unwrap()["update"]["lost"].is_null());
+}
+
+#[test]
 fn an_unmarked_prompt_during_a_run_queues_instead_of_steering() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().display().to_string();
@@ -6375,7 +6462,7 @@ fn a_prompt_from_another_client_is_refused_while_a_run_is_out() {
         "prompt": [{"type": "text", "text": "me too"}],
     });
     let refused = c2.client.request("session/prompt", params).unwrap_err();
-    assert_eq!(refused.code, -32603);
+    assert_eq!(refused.code, kage_acp::acp::SESSION_BUSY);
     assert!(refused.message.contains("busy"), "{}", refused.message);
 
     allow(&h.client, &ask_1);
@@ -10598,6 +10685,7 @@ fn session_meta_settings_reach_the_spec() {
             max_output_tokens: Some(1_024),
             external_agent: None,
             model: None,
+            sent_prompts: Vec::new(),
         }),
     };
     let settings = SessionSettings::of(Some(&meta), false).unwrap();

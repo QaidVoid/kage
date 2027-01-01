@@ -111,6 +111,7 @@ that method handles both images and audio.
 | `_kage/mcp_status` | `name`, `status` (`connected`, `starting`, `needs_auth`, or `{ failed: { error } }`) | One MCP server's reachability changed. |
 | `_kage/shell` | `command`, `finished`, `tail?`, `output?`, `exitCode?` | A user shell command's progress: `tail` holds the last lines while it runs, and the finished update carries the whole `output` and `exitCode` (absent when a signal ended it). |
 | `_kage/prompt_withdrawn` | `delivery`, `content` | A cancel handed back a steer that was still waiting, for a client to put back into its editor. A prompt `_kage/prompt/withdraw` takes back is in that request's answer only. |
+| `_kage/sent_prompts` | `waiting?`, `lost?` | What became of the prompts a client named while it opened the session, each list holding message ids. A `waiting` prompt is still in its queue and belongs to this client from now on. A `lost` one never arrived or was taken back. The model read any other. |
 | `_kage/mcp_servers` | `servers` | Every MCP server of the session, each `{ name, status, error?, tools, resources, templates, prompts }`, sent whole when the session opens, after a restart and whenever a server's catalog changes. |
 | `_kage/session_replaced` | `title?` | An undo or rewind replaced the conversation in place. Every kage client showing the session gets it (a client that sent `_meta.kage` at `initialize`): drop what is shown, then the conversation as it now stands and its finished agents follow as ordinary updates, as after `session/load`. Other clients keep what they show. |
 
@@ -162,6 +163,14 @@ starts a run to read it, and `hold` keeps it for the next prompt. A kage
 client (one that sent `_meta.kage` at `initialize`) defaults to `wake`,
 and any other client to `hold`. A client that asks for `wake` follows
 the runs nobody prompted through `_kage/run`.
+
+`session/prompt` accepts `messageId`, a ULID the client picks, and the
+prompt joins the conversation under it. A client that lost its connection
+before its prompts were answered names them in `_meta.kage.sentPrompts` of
+`session/load` or `session/resume`, and `_kage/sent_prompts` answers before
+the session opens. A prompt sent while another client's run is in flight is
+refused with the error code `-32010`, and can be sent again once that run
+ends.
 
 `session/new` accepts `_meta.kage.externalAgent`, the name of an agent
 configured under `acp.agents`, to open the session on that agent

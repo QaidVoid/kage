@@ -76,7 +76,7 @@ use kage_core::protocol::{
 };
 use kage_core::sync::lock;
 use kage_core::{
-    CancelFlag, Content, LoopError, Message, Role, SessionId, ThinkingLevel, TokenUsage,
+    CancelFlag, Content, LoopError, Message, Prompt, Role, SessionId, ThinkingLevel, TokenUsage,
     ToolCallId, ToolOutput,
 };
 use kage_loop::{AgentContext, LoopConfig};
@@ -314,7 +314,7 @@ enum Input {
     /// A steer scoped to one announced child lifetime, never a new idle run.
     SteerChild {
         id: SessionId,
-        content: Vec<Content>,
+        prompt: Prompt,
         expired: Arc<AtomicBool>,
         reply: mpsc::Sender<bool>,
     },
@@ -561,13 +561,13 @@ impl Engine {
     pub(crate) fn steer_child(
         &self,
         id: SessionId,
-        content: Vec<Content>,
+        prompt: Prompt,
         expired: Arc<AtomicBool>,
     ) -> mpsc::Receiver<bool> {
         let (reply, accepted) = mpsc::channel();
         let _ = self.commander.0.send(Input::SteerChild {
             id,
-            content,
+            prompt,
             expired,
             reply,
         });
@@ -665,7 +665,7 @@ struct Session {
     /// Reports and messages from agents, read at the next turn
     /// boundary after the user's steering.
     inbox: Inbox,
-    queued: VecDeque<Vec<Content>>,
+    queued: VecDeque<Prompt>,
     checkpoints: Option<PathBuf>,
     tools: ToolRegistry,
     plugins: Option<Arc<dyn SessionPlugins>>,
@@ -845,11 +845,11 @@ impl Dispatcher {
                 Input::Command(command) => self.command(command),
                 Input::SteerChild {
                     id,
-                    content,
+                    prompt,
                     expired,
                     reply,
                 } => {
-                    let _ = reply.send(self.steer_child(id, content, &expired));
+                    let _ = reply.send(self.steer_child(id, prompt, &expired));
                 }
                 Input::Open { spec, instance } => {
                     self.open(*spec, CancelFlag::new(), None, instance);
@@ -1212,13 +1212,13 @@ impl Dispatcher {
             return;
         }
         match command.kind {
-            CommandKind::Prompt { content, delivery } => {
+            CommandKind::Prompt { prompt, delivery } => {
                 let session = self.sessions.get_mut(&id).expect("session checked");
                 session.goal_turns = 0;
                 if session.link.is_none() {
                     session.spend.reset();
                 }
-                self.prompt(id, content, delivery);
+                self.prompt(id, prompt, delivery);
             }
             CommandKind::WithdrawPrompt { delivery } => self.withdraw_prompt(id, delivery),
             CommandKind::Cancel => self.cancel(id),
@@ -1370,7 +1370,7 @@ impl Dispatcher {
             "{}{goal}. Keep working toward it until it is met, then stop.",
             crate::goal::GOAL_INTRO_PREFIX
         );
-        self.prompt(id, vec![Content::Text { text }], Delivery::Queue);
+        self.prompt(id, vec![Content::Text { text }].into(), Delivery::Queue);
     }
 
     /// Act on the judge's verdict for `goal` on session `id`. A verdict
@@ -1585,7 +1585,7 @@ impl Dispatcher {
     }
 
     /// Accepts a steer without reopening a child that has already reported.
-    fn steer_child(&mut self, id: SessionId, content: Vec<Content>, expired: &AtomicBool) -> bool {
+    fn steer_child(&mut self, id: SessionId, prompt: Prompt, expired: &AtomicBool) -> bool {
         if expired.load(Ordering::SeqCst) || self.shutting_down {
             return false;
         }
@@ -1603,11 +1603,12 @@ impl Dispatcher {
             return false;
         }
         session.goal_turns = 0;
-        lock(&session.steering).push_back(content);
+        lock(&session.steering).push_back(prompt);
         true
     }
 
-    fn prompt(&mut self, id: SessionId, mut content: Vec<Content>, delivery: Delivery) {
+    fn prompt(&mut self, id: SessionId, mut prompt: Prompt, delivery: Delivery) {
+        let content = &mut prompt.content;
         let session = self.sessions.get_mut(&id).expect("session checked");
         let idle = session.idle.is_some() && !self.waiting.contains(&id);
         let is_image = |c: &Content| matches!(c, Content::Image { .. });
@@ -1616,8 +1617,11 @@ impl Dispatcher {
             if !idle && content.iter().all(is_image) {
                 let message =
                     format!("{model} does not accept images, so there was nothing to send.");
-                self.bus
-                    .publish(id, HostEvent::PromptRefused { content, message });
+                let refused = HostEvent::PromptRefused {
+                    id: prompt.id,
+                    message,
+                };
+                self.bus.publish(id, refused);
                 return;
             }
             content.retain(|c| !is_image(c));
@@ -1641,17 +1645,16 @@ impl Dispatcher {
             }
         }
         if idle {
-            let prompt = Message::new(Role::User, content, None);
-            self.start_run(id, Work::Prompt(prompt));
+            self.start_run(id, Work::Prompt(prompt.into_message(None)));
             return;
         }
         match delivery {
-            Delivery::Steer => lock(&session.steering).push_back(content),
-            Delivery::Queue => session.queued.push_back(content),
+            Delivery::Steer => lock(&session.steering).push_back(prompt),
+            Delivery::Queue => session.queued.push_back(prompt),
             // First in the queue, then the stop: the run's end starts it
             // before anything else could.
             Delivery::Interrupt => {
-                session.queued.push_front(content);
+                session.queued.push_front(prompt);
                 self.cancel(id);
             }
         }
@@ -1676,13 +1679,12 @@ impl Dispatcher {
     /// `content` is `None` when that queue held nothing.
     fn withdraw_prompt(&mut self, id: SessionId, delivery: Delivery) {
         let session = self.sessions.get_mut(&id).expect("session checked");
-        let content = match delivery {
+        let prompt = match delivery {
             Delivery::Steer => lock(&session.steering).pop_back(),
             Delivery::Queue => session.queued.pop_back(),
             Delivery::Interrupt => session.queued.pop_front(),
         };
-        self.bus
-            .publish(id, HostEvent::PromptWithdrawn { delivery, content });
+        self.bus.publish(id, withdrawn(delivery, prompt));
     }
 
     /// Fire title generation at run start for an interactive session
@@ -1865,7 +1867,7 @@ impl Dispatcher {
             let Some(next) = next else {
                 break;
             };
-            work = Work::Prompt(Message::new(Role::User, next, None));
+            work = Work::Prompt(next.into_message(None));
         }
         self.wake(id);
         self.end_orphans(id);
@@ -2014,9 +2016,7 @@ impl Dispatcher {
             self.send_report(taken);
         }
         match next {
-            Some(content) => {
-                self.start_run(id, Work::Prompt(Message::new(Role::User, content, None)));
-            }
+            Some(prompt) => self.start_run(id, Work::Prompt(prompt.into_message(None))),
             None => {
                 self.wake(id);
             }
@@ -2341,13 +2341,13 @@ impl Dispatcher {
             return;
         };
         let idle = session.idle.is_some() && session.queued.is_empty();
-        let content = vec![Content::Text {
+        let prompt = Prompt::from(vec![Content::Text {
             text: CONTINUE_PROMPT.to_owned(),
-        }];
+        }]);
         if idle {
-            self.start_run(id, Work::Prompt(Message::new(Role::User, content, None)));
+            self.start_run(id, Work::Prompt(prompt.into_message(None)));
         } else {
-            session.queued.push_back(content);
+            session.queued.push_back(prompt);
         }
     }
 
@@ -2853,24 +2853,32 @@ fn title_entry(title: String) -> kage_session::SessionEntry {
 /// cancel would undo the cancel, and over RPC its prompt has already
 /// been answered, so nobody would be waiting on that run. A live-only
 /// child's leftovers also return instead of starting another run.
-fn settle_steering(session: &mut Session, withdrawn: bool) -> Vec<Vec<Content>> {
-    let leftover: Vec<Vec<Content>> = lock(&session.steering).drain(..).collect();
+fn settle_steering(session: &mut Session, withdrawn: bool) -> Vec<Prompt> {
+    let leftover: Vec<Prompt> = lock(&session.steering).drain(..).collect();
     if withdrawn {
         return leftover;
     }
-    for content in leftover.into_iter().rev() {
-        session.queued.push_front(content);
+    for prompt in leftover.into_iter().rev() {
+        session.queued.push_front(prompt);
     }
     Vec::new()
 }
 
 /// Report each of `steers` as withdrawn, newest first, so a client can
 /// put them back where they were typed.
-fn hand_back_steers(bus: &Bus, id: SessionId, steers: Vec<Vec<Content>>) {
-    for content in steers.into_iter().rev() {
-        let content = Some(content);
-        let delivery = Delivery::Steer;
-        bus.publish(id, HostEvent::PromptWithdrawn { delivery, content });
+fn hand_back_steers(bus: &Bus, id: SessionId, steers: Vec<Prompt>) {
+    for prompt in steers.into_iter().rev() {
+        bus.publish(id, withdrawn(Delivery::Steer, Some(prompt)));
+    }
+}
+
+/// The report that `prompt` left the queue of `delivery`.
+fn withdrawn(delivery: Delivery, prompt: Option<Prompt>) -> HostEvent {
+    let (id, content) = prompt.map(|prompt| (prompt.id, prompt.content)).unzip();
+    HostEvent::PromptWithdrawn {
+        delivery,
+        id,
+        content,
     }
 }
 

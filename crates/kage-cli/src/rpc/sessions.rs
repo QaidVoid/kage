@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use kage_acp::acp::{
     CompactionPhase, CompactionUpdate, ConfigOptionUpdate, ContentBlock, ListSessionsRequest,
-    ListSessionsResponse, McpServer, NoticeTone, NoticeUpdate, PromptRef, SessionConfigOption,
-    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
-    SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate,
-    SessionUpdate, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate,
-    ToolCallStatus, ToolCallUpdate, TurnFieldUpdate, TurnPhase, TurnReason, TurnUpdate,
+    ListSessionsResponse, McpServer, NoticeTone, NoticeUpdate, PromptRef, SentPromptsUpdate,
+    SessionConfigOption, SessionExportResponse, SessionForkRequest, SessionForkResponse,
+    SessionHistoryRequest, SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta,
+    SessionInfoUpdate, SessionUpdate, SubagentSessionCapabilities, SubagentState, SubagentSwarm,
+    SubagentUpdate, ToolCallStatus, ToolCallUpdate, TurnFieldUpdate, TurnPhase, TurnReason,
+    TurnUpdate,
 };
 use kage_acp::agent::AgentPeer;
 use kage_acp::agent::{PromptContext, send_update};
@@ -376,6 +377,52 @@ impl super::CliAcpAgent {
             Some(timeline) if timeline.is_current(path) => Ok(timeline),
             _ => Ok(self.keep_timeline(outline_native(path)?.timeline)),
         }
+    }
+
+    /// Tells the client what became of the prompts an earlier connection of
+    /// its own sent to the session `client_id` it just opened, when `meta`
+    /// asks for some. Those that still wait are its own from then on, so
+    /// this runs inside `hold_events`: none is read in between.
+    pub(super) fn account_for(
+        &self,
+        client_id: &str,
+        meta: Option<&NewSessionMeta>,
+        ctx: &PromptContext,
+    ) -> Result<(), RpcError> {
+        let asked = meta
+            .and_then(|meta| meta.kage.as_ref())
+            .map_or(&[][..], |kage| &kage.sent_prompts);
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let mut update = SentPromptsUpdate::default();
+        if let Some(external) = self.external_session(client_id) {
+            let lost = asked.iter().filter(|id| !external.took(id));
+            update.lost = lost.cloned().collect();
+            let _ = ctx.update(SessionUpdate::SentPrompts(update));
+            return Ok(());
+        }
+        let path = self.recorded_path(client_id)?;
+        let session = crate::engine::session_id_of(&path)
+            .ok_or_else(|| RpcError::internal("bad session file name"))?;
+        self.host.engine.hold_events(|| {
+            let recorded = self.paged_timeline(&path)?;
+            let mut live = lock(&self.host.live);
+            for id in asked {
+                let read = super::message_id(id).and_then(|id| {
+                    let live = live.adopt_prompt(session, id, self.connection);
+                    live.or_else(|| recorded.holds(id).then_some(true))
+                });
+                match read {
+                    Some(true) => {}
+                    Some(false) => update.waiting.push(id.clone()),
+                    None => update.lost.push(id.clone()),
+                }
+            }
+            drop(live);
+            let _ = ctx.update(SessionUpdate::SentPrompts(update));
+            Ok(())
+        })
     }
 
     /// Announces the finished agents the recorded session `root`

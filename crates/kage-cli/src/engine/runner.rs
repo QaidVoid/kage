@@ -13,7 +13,7 @@ use kage_core::permissions::PermissionAction;
 use kage_core::protocol::{HostEvent, McpServerInfo, NoticeLevel, RunOutcome, Usage};
 use kage_core::sync::lock;
 use kage_core::{
-    CancelFlag, Content, CostStatus, LoopError, LoopEvent, Message, MessageId, ModelCost,
+    CancelFlag, Content, CostStatus, LoopError, LoopEvent, Message, MessageId, ModelCost, Prompt,
     SessionId, ThinkingLevel, TokenCost, TokenUsage, ToolOutput,
 };
 use kage_loop::{AgentContext, Hooks, LoopConfig};
@@ -36,7 +36,7 @@ use crate::plugins::{PluginEventHooks, ReplyFacts, forward_event};
 
 /// Prompts submitted while a run is in flight, delivered at the next
 /// turn boundary. Full prompt content, images included.
-pub(super) type Steering = Arc<Mutex<VecDeque<Vec<Content>>>>;
+pub(super) type Steering = Arc<Mutex<VecDeque<Prompt>>>;
 
 /// Agent reports waiting for the next steering poll, joined into one
 /// text message.
@@ -663,15 +663,13 @@ impl Hooks for RunHooks {
         refused
     }
 
-    fn get_steering(&mut self) -> Option<Vec<Content>> {
+    fn get_steering(&mut self) -> Option<Prompt> {
+        let text = |text: String| Prompt::from(vec![Content::Text { text }]);
         if let Some(warning) = self.turns.as_mut().and_then(|t| t.warning.take()) {
-            return Some(vec![Content::Text {
-                text: warning.to_owned(),
-            }]);
+            return Some(text(warning.to_owned()));
         }
-        lock(&self.steering)
-            .pop_front()
-            .or_else(|| self.drain_inbox().map(|text| vec![Content::Text { text }]))
+        let steered = lock(&self.steering).pop_front();
+        steered.or_else(|| self.drain_inbox().map(text))
     }
 
     fn should_stop_after_turn(&mut self, summary: &kage_loop::TurnSummary) -> bool {

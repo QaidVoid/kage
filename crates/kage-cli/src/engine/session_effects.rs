@@ -433,9 +433,10 @@ impl Dispatcher {
         let idle = self.sessions.get(&id).is_some_and(|s| s.idle.is_some());
         if idle && trigger_turn {
             let prompt = CommandKind::Prompt {
-                content: vec![Content::Text {
+                prompt: vec![Content::Text {
                     text: text.to_owned(),
-                }],
+                }]
+                .into(),
                 delivery: Delivery::Queue,
             };
             self.command(Command::to(id, prompt));

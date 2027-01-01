@@ -7,7 +7,7 @@ use std::time::Duration;
 use kage_core::message::ShellRun;
 use kage_core::protocol::HostEvent;
 use kage_core::sync::lock;
-use kage_core::{Content, Message, Role, SessionId, ToolUpdate};
+use kage_core::{Content, Message, Prompt, Role, SessionId, ToolUpdate};
 use kage_tools::{ProgressSink, ToolContext, ToolError};
 
 use super::bus::Bus;
@@ -165,12 +165,12 @@ impl super::Dispatcher {
         if !held || self.shutting_down {
             return;
         }
-        let steered: Vec<Vec<Content>> = lock(&session.steering).drain(..).collect();
-        for content in steered.into_iter().rev() {
-            session.queued.push_front(content);
+        let steered: Vec<Prompt> = lock(&session.steering).drain(..).collect();
+        for prompt in steered.into_iter().rev() {
+            session.queued.push_front(prompt);
         }
-        if let Some(content) = session.queued.pop_front() {
-            self.start_run(id, Work::Prompt(Message::new(Role::User, content, None)));
+        if let Some(prompt) = session.queued.pop_front() {
+            self.start_run(id, Work::Prompt(prompt.into_message(None)));
         }
     }
 }

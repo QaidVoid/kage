@@ -130,7 +130,7 @@ pub(crate) fn execute_print_run(
         shell: layered.shell.program.clone(),
     });
     engine.send(Command::active(CommandKind::Prompt {
-        content: vec![Content::Text { text: prompt }],
+        prompt: vec![Content::Text { text: prompt }].into(),
         delivery: Delivery::Queue,
     }));
 

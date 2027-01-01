@@ -18,7 +18,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kage_core::{CancelFlag, Content, LoopError, LoopEvent, Message, MessageId, Role, ToolCallId};
+use kage_core::{
+    CancelFlag, Content, LoopError, LoopEvent, Message, MessageId, Prompt, Role, ToolCallId,
+};
 use kage_provider::{Provider, ProviderError, StreamRequest};
 use kage_tools::ToolRegistry;
 
@@ -31,15 +33,13 @@ use crate::stream::{TurnFailure, TurnResult, collect_turn};
 use crate::{AgentContext, Hooks, LoopConfig, SteeringMode};
 
 /// Maximum messages drained from a steering or follow-up hook per call.
-/// A hook that never runs dry would otherwise hang the loop on an
-/// ever-growing join; correct hosts are unaffected because their queues
+/// A hook that never runs dry would otherwise hang the loop; correct hosts are unaffected because their queues
 /// are far smaller.
 const MAX_DRAINED_MESSAGES: usize = 64;
 
-/// Appended to a drained message when the [`MAX_DRAINED_MESSAGES`] cap
+/// Follows the drained messages when the [`MAX_DRAINED_MESSAGES`] cap
 /// truncated the queue. There is no dedicated notice event, so the note
-/// travels inside the joined text, where history and the provider
-/// request both see it.
+/// is text in the history, where the provider request carries it too.
 const DRAIN_TRUNCATED_NOTE: &str =
     "[kage: stopped draining after 64 queued messages; the rest were dropped]";
 
@@ -107,10 +107,10 @@ where
                 return finish_cancelled(&mut emit);
             }
 
-            match drain_content(config.steering_mode, cancel, || hooks.get_steering()) {
-                Ok(items) => {
-                    for content in items {
-                        push_user_content(cx, &mut emit, content);
+            match drain_steering(config.steering_mode, cancel, || hooks.get_steering()) {
+                Ok(prompts) => {
+                    for prompt in prompts {
+                        push_prompt(cx, &mut emit, prompt);
                     }
                 }
                 Err(LoopError::Cancelled) => return finish_cancelled(&mut emit),
@@ -402,69 +402,39 @@ where
     }
 }
 
-/// Drain queued steering content from a hook poll according to `mode`.
-/// In `OneAtATime`, polls once and returns at most the one entry. In
+/// Drain queued steering prompts from a hook poll according to `mode`.
+/// In `OneAtATime`, polls once and returns at most the one prompt. In
 /// `All`, polls repeatedly until the hook returns `None`, then returns
-/// every entry. A queue of plain text entries still lands as one user
-/// message joined with blank lines (plus [`DRAIN_TRUNCATED_NOTE`] when
-/// the [`MAX_DRAINED_MESSAGES`] cap drops overflow, so the truncation
-/// is visible in history); mixed entries are injected one user message
-/// each, with the note appended as its own message on cap.
+/// every prompt. Each becomes a user message of its own, so its sender
+/// finds it in the history. At most [`MAX_DRAINED_MESSAGES`] are taken;
+/// [`DRAIN_TRUNCATED_NOTE`] follows them when that dropped one.
 ///
 /// Cancel is polled between polls; tripping it aborts the drain with
 /// [`LoopError::Cancelled`].
-fn drain_content<F: FnMut() -> Option<Vec<Content>>>(
+fn drain_steering<F: FnMut() -> Option<Prompt>>(
     mode: SteeringMode,
     cancel: &CancelFlag,
     mut poll: F,
-) -> Result<Vec<Vec<Content>>, LoopError> {
+) -> Result<Vec<Prompt>, LoopError> {
     if cancel.is_cancelled() {
         return Err(LoopError::Cancelled);
     }
-    let Some(first) = poll() else {
-        return Ok(Vec::new());
-    };
-    if mode == SteeringMode::OneAtATime {
-        return Ok(vec![first]);
+    let mut prompts: Vec<Prompt> = poll().into_iter().collect();
+    if mode == SteeringMode::OneAtATime || prompts.is_empty() {
+        return Ok(prompts);
     }
-    let mut items = vec![first];
-    let mut capped = false;
     while let Some(next) = poll() {
         if cancel.is_cancelled() {
             return Err(LoopError::Cancelled);
         }
-        if items.len() >= MAX_DRAINED_MESSAGES {
-            capped = true;
+        if prompts.len() >= MAX_DRAINED_MESSAGES {
+            let text = DRAIN_TRUNCATED_NOTE.to_owned();
+            prompts.push(vec![Content::Text { text }].into());
             break;
         }
-        items.push(next);
+        prompts.push(next);
     }
-    let all_text = items
-        .iter()
-        .all(|c| matches!(c.as_slice(), [Content::Text { .. }]));
-    if all_text {
-        let mut joined = String::new();
-        for content in &items {
-            if !joined.is_empty() {
-                joined.push_str("\n\n");
-            }
-            let Some(Content::Text { text }) = content.first() else {
-                continue;
-            };
-            joined.push_str(text);
-        }
-        if capped {
-            joined.push_str("\n\n");
-            joined.push_str(DRAIN_TRUNCATED_NOTE);
-        }
-        return Ok(vec![vec![Content::Text { text: joined }]]);
-    }
-    if capped {
-        items.push(vec![Content::Text {
-            text: DRAIN_TRUNCATED_NOTE.to_owned(),
-        }]);
-    }
-    Ok(items)
+    Ok(prompts)
 }
 
 /// Drain queued messages from a hook poll according to `mode`. In
@@ -528,25 +498,16 @@ fn append_all<F: FnMut(LoopEvent)>(cx: &mut AgentContext, emit: &mut F, messages
     }
 }
 
-/// Append a user message the loop injected (steering, follow-up, or a
-/// doom-loop nudge).
-fn push_user_content<F: FnMut(LoopEvent)>(
-    cx: &mut AgentContext,
-    emit: &mut F,
-    content: Vec<Content>,
-) {
-    let message = Message::new(
-        kage_core::Role::User,
-        content,
-        cx.history.last().map(|m| m.id),
-    );
+/// Append a prompt that arrived during the run as a user message.
+fn push_prompt<F: FnMut(LoopEvent)>(cx: &mut AgentContext, emit: &mut F, prompt: Prompt) {
+    let message = prompt.into_message(cx.history.last().map(|m| m.id));
     append(cx, emit, message);
 }
 
 /// Append a user text message that the loop injected (follow-up
 /// hooks and doom-loop nudges).
 fn push_user_text<F: FnMut(LoopEvent)>(cx: &mut AgentContext, emit: &mut F, text: String) {
-    push_user_content(cx, emit, vec![Content::Text { text }]);
+    push_prompt(cx, emit, vec![Content::Text { text }].into());
 }
 
 /// Drop persisted `Content::Thinking` blocks before a request is built,

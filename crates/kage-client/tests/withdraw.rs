@@ -1,7 +1,7 @@
 //! Withdrawal requests preserve host queue outcomes and original attachments.
 
-use kage_client::wire::{ClientCapabilities, ContentBlock, PromptDelivery};
-use kage_client::{Change, Client, Frame, RequestId, TranscriptItem};
+use kage_client::wire::{ClientCapabilities, ContentBlock, PromptDelivery, SESSION_BUSY};
+use kage_client::{Change, Client, Frame, RequestId, RpcError, TranscriptItem};
 use serde_json::{Value, json};
 
 #[test]
@@ -104,31 +104,88 @@ fn a_steer_the_stopped_run_never_read_comes_back() {
     assert!(again.is_empty(), "a steer of another client stays there");
 }
 
-#[test]
-fn a_prompt_lost_with_the_connection_comes_back_when_the_session_opens_again() {
-    for arrived in [false, true] {
-        let mut client = Client::new();
-        connect(&mut client);
-        let first = client.prompt("s1", say("go on"));
-        let kage_client::PromptOutcome::Sent { request_id } = first else {
-            panic!("the first prompt went out");
-        };
-        answer(&mut client, request_id, json!({"stopReason": "end_turn"}));
-        let _ = client.prompt("s1", say("go on"));
-
-        connect(&mut client);
-        let (open, _) = client.load_session("s1", "/w", &[], None);
-        for _ in 0..=usize::from(arrived) {
-            let chunk = json!({
-                "sessionUpdate": "user_message_chunk",
-                "content": {"type": "text", "text": "go on"},
-            });
-            update(&mut client, &chunk);
+/// The ids the prompts and steers sent since the last call went out under.
+fn sent_ids(client: &mut Client) -> Vec<String> {
+    let frames = client.take_outgoing().into_iter();
+    let ids = frames.filter_map(|frame| match frame {
+        Frame::Request { method, params, .. } if method == "session/prompt" => {
+            Some(params["messageId"].as_str().expect("an id").to_owned())
         }
-        let changes = answer(&mut client, open, json!({}));
-        let expected: &[&str] = if arrived { &[] } else { &["go on"] };
-        assert_eq!(returned(&changes), expected, "arrived: {arrived}");
-        let items = &client.state().session("s1").unwrap().items;
-        assert!(matches!(items.last(), Some(TranscriptItem::User { .. })));
+        _ => None,
+    });
+    ids.collect()
+}
+
+#[test]
+fn a_new_connection_asks_what_became_of_the_unanswered_prompts() {
+    let mut client = Client::new();
+    connect(&mut client);
+    let _ = client.prompt("s1", say("go"));
+    for steer in ["read", "waiting", "lost"] {
+        client.steer("s1", say(steer)).unwrap();
     }
+    let ids = sent_ids(&mut client);
+
+    connect(&mut client);
+    client.take_outgoing();
+    let (open, _) = client.load_session("s1", "/w", &[], None);
+    let Some(Frame::Request { params, .. }) = client.take_outgoing().pop() else {
+        panic!("the load went out");
+    };
+    assert_eq!(params["_meta"]["kage"]["sentPrompts"], json!(ids));
+    let state = json!({
+        "sessionUpdate": "_kage/sent_prompts", "waiting": [ids[2]], "lost": [ids[3]],
+    });
+    update(&mut client, &state);
+    let changes = answer(&mut client, open, json!({}));
+
+    assert_eq!(returned(&changes), ["lost"]);
+    let session = client.state().session("s1").unwrap();
+    let waiting: Vec<_> = session.steers.iter().map(|s| s.prompt.clone()).collect();
+    assert_eq!(waiting, [say("waiting")]);
+
+    update(
+        &mut client,
+        &json!({"sessionUpdate": "_kage/turn", "phase": "start"}),
+    );
+    let items = &client.state().session("s1").unwrap().items;
+    assert!(matches!(
+        items.last(),
+        Some(TranscriptItem::User { steered: true, .. })
+    ));
+}
+
+#[test]
+fn a_prompt_waits_for_the_run_another_client_started() {
+    let mut client = Client::new();
+    connect(&mut client);
+    let run = |phase| json!({"sessionUpdate": "_kage/run", "phase": phase});
+    update(&mut client, &run("start"));
+    client.take_outgoing();
+    let _ = client.prompt("s1", say("next"));
+    assert!(sent_ids(&mut client).is_empty());
+
+    update(&mut client, &run("end"));
+    assert_eq!(sent_ids(&mut client).len(), 1);
+    assert!(client.state().session("s1").unwrap().queue.is_empty());
+}
+
+#[test]
+fn a_prompt_the_host_refused_comes_back_and_leaves_the_transcript() {
+    let mut client = Client::new();
+    connect(&mut client);
+    let sent = client.prompt("s1", say("go"));
+    let kage_client::PromptOutcome::Sent { request_id } = sent else {
+        panic!("an idle session takes the prompt");
+    };
+    let changes = client.handle(Frame::Failure {
+        id: RequestId::Number(request_id),
+        error: RpcError {
+            code: SESSION_BUSY,
+            message: "session is busy".into(),
+            data: None,
+        },
+    });
+    assert_eq!(returned(&changes), ["go"]);
+    assert!(client.state().session("s1").unwrap().items.is_empty());
 }

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kage_core::permissions::PermissionAction;
-use kage_core::{Content, Message, TokenUsage, ToolOutput};
+use kage_core::{Message, Prompt, TokenUsage, ToolOutput};
 use kage_provider::StreamRequest;
 
 /// Outcome of a pre-action hook that can veto, patch, or pass through.
@@ -252,11 +252,11 @@ pub trait Hooks {
 
     /// Polled before each model turn.
     ///
-    /// The returned content is appended to history as a user message
-    /// before the next call to the provider. Use this to inject reminders,
+    /// The returned prompt is appended to history as a user message, under
+    /// its id, before the next call to the provider. Use this to inject reminders,
     /// enforce policies, deliver mid-run user prompts (text or images), or
     /// prompt for clarification mid-conversation.
-    fn get_steering(&mut self) -> Option<Vec<Content>> {
+    fn get_steering(&mut self) -> Option<Prompt> {
         None
     }
 
@@ -279,6 +279,7 @@ impl Hooks for NoopHooks {}
 
 #[cfg(test)]
 mod tests {
+    use kage_core::Content;
 
     use super::*;
 
@@ -286,7 +287,7 @@ mod tests {
     struct Recording {
         tool_calls_before: Vec<String>,
         tool_calls_after: Vec<String>,
-        steering: Option<Vec<Content>>,
+        steering: Option<Prompt>,
         followup: Option<String>,
     }
 
@@ -306,7 +307,7 @@ mod tests {
             output
         }
 
-        fn get_steering(&mut self) -> Option<Vec<Content>> {
+        fn get_steering(&mut self) -> Option<Prompt> {
             self.steering.take()
         }
 
@@ -404,19 +405,15 @@ mod tests {
 
     #[test]
     fn steering_and_followup_can_be_queued() {
+        let steer = Prompt::from(vec![Content::Text {
+            text: "hold on".into(),
+        }]);
         let mut h = Recording {
-            steering: Some(vec![Content::Text {
-                text: "hold on".into(),
-            }]),
+            steering: Some(steer.clone()),
             followup: Some("anything else?".into()),
             ..Recording::default()
         };
-        assert_eq!(
-            h.get_steering(),
-            Some(vec![Content::Text {
-                text: "hold on".into()
-            }])
-        );
+        assert_eq!(h.get_steering(), Some(steer));
         assert!(h.get_steering().is_none());
         assert_eq!(h.get_followup().as_deref(), Some("anything else?"));
     }

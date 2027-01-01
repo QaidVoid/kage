@@ -355,6 +355,11 @@ pub struct NewSessionKage {
     /// one the host cannot run, keeps the host's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The ids of prompts an earlier connection sent and lost before they
+    /// were answered. A kage host that opens the session says what became
+    /// of them in a [`SentPromptsUpdate`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent_prompts: Vec<String>,
 }
 
 /// How a session treats a background agent's result that arrives
@@ -1005,6 +1010,21 @@ pub struct PromptWithdrawn {
     /// The prompt taken back, empty when nothing was pending.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub content: Vec<ContentBlock>,
+}
+
+/// The `_kage/sent_prompts` update, sent while a session opens whose
+/// request named prompts in [`NewSessionKage::sent_prompts`]. A prompt in
+/// neither list was read by the model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentPromptsUpdate {
+    /// The prompts that still wait for their turn, which from now on
+    /// belong to the connection that asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
+    /// The prompts that never arrived, or were taken back since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<String>,
 }
 
 /// `_kage/mcp/restart` request params.
@@ -2301,11 +2321,20 @@ pub struct PromptRequest {
     pub session_id: String,
     /// The user's turn as content blocks.
     pub prompt: Vec<ContentBlock>,
+    /// An id the client made for the prompt. A kage host keeps a ULID it
+    /// has not seen yet as the id of the message, so the client can ask
+    /// for the prompt by it after it lost the connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     /// How the prompt joins a run already in flight. Absent queues it
     /// until that run ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<PromptDelivery>,
 }
+
+/// Error code of a prompt the host refused because another client's run is
+/// in flight on the session.
+pub const SESSION_BUSY: i64 = -32_010;
 
 /// How a prompt joins a run already in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2502,6 +2531,10 @@ pub enum SessionUpdate {
     /// A pending prompt was taken back; see [`PromptWithdrawn`].
     #[serde(rename = "_kage/prompt_withdrawn")]
     PromptWithdrawn(PromptWithdrawn),
+    /// What became of the prompts a client asked about; see
+    /// [`SentPromptsUpdate`].
+    #[serde(rename = "_kage/sent_prompts")]
+    SentPrompts(SentPromptsUpdate),
     /// The session's MCP catalog; see [`McpServersUpdate`].
     #[serde(rename = "_kage/mcp_servers")]
     McpServers(McpServersUpdate),
@@ -3568,6 +3601,7 @@ mod tests {
                 max_output_tokens: Some(8_192),
                 external_agent: None,
                 model: None,
+                sent_prompts: vec!["01ARZ3NDEKTSV4RRFFQ69G5FAV".into()],
             }),
             serde_json::json!({
                 "cwd": "/proj",
@@ -3583,6 +3617,7 @@ mod tests {
                         "thinkingLevel": "high",
                     },
                     "maxOutputTokens": 8192,
+                    "sentPrompts": ["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
                 }},
             }),
         );
@@ -4191,6 +4226,7 @@ mod tests {
                 session_id: "s1".into(),
                 prompt: vec![ContentBlock::text("hello")],
                 delivery: None,
+                message_id: None,
             },
             serde_json::json!({
                 "sessionId": "s1",
@@ -4202,6 +4238,7 @@ mod tests {
                 session_id: "s1".into(),
                 prompt: vec![ContentBlock::text("look")],
                 delivery: Some(PromptDelivery::Steer),
+                message_id: None,
             },
             serde_json::json!({
                 "sessionId": "s1",

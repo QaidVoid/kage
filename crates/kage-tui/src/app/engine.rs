@@ -56,7 +56,10 @@ impl App {
     }
 
     pub(crate) fn apply_envelope(&mut self, envelope: Envelope) {
-        if let Event::Host(HostEvent::PromptWithdrawn { delivery, content }) = &envelope.event {
+        if let Event::Host(HostEvent::PromptWithdrawn {
+            delivery, content, ..
+        }) = &envelope.event
+        {
             self.pending_withdrawn(envelope.session, *delivery, content.clone());
             return;
         }

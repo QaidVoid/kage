@@ -121,6 +121,14 @@ impl RecordedTimeline {
         &self.items
     }
 
+    /// Whether the message `id` is among the items.
+    #[must_use]
+    pub fn holds(&self, id: MessageId) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item, TimelineItem::Message(message) if message.id == id))
+    }
+
     /// Whether this is the timeline of the session at `path` as the file is
     /// now. Session files only grow, so the length tells.
     #[must_use]

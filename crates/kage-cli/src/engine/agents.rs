@@ -402,7 +402,7 @@ impl super::Dispatcher {
             self.start_run(id, Work::Prompt(Message::new(Role::User, content, None)));
         } else {
             let session = self.sessions.get_mut(&id).expect("session opened");
-            session.queued.push_back(content);
+            session.queued.push_back(content.into());
             self.waiting.push_back(id);
         }
     }
@@ -1000,8 +1000,8 @@ impl super::Dispatcher {
                 .sessions
                 .get_mut(&id)
                 .and_then(|s| s.queued.pop_front());
-            if let Some(content) = next {
-                self.start_run(id, Work::Prompt(Message::new(Role::User, content, None)));
+            if let Some(prompt) = next {
+                self.start_run(id, Work::Prompt(prompt.into_message(None)));
             }
         }
     }

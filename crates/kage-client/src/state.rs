@@ -13,10 +13,10 @@ use serde_json::Value;
 
 use kage_acp_wire::{
     AgentCapabilities, BlobContent, ContentBlock, Cost, Implementation, McpServerStatus,
-    PermissionOption, PermissionOptionKind, PromptRef, RunPhase, RunUpdate, SessionConfigOption,
-    SessionInfo, StopReason, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SwarmMeta,
-    ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolKind, TurnFieldUpdate,
-    TurnReason, UsageTokens,
+    PermissionOption, PermissionOptionKind, PromptRef, RunPhase, RunUpdate, SentPromptsUpdate,
+    SessionConfigOption, SessionInfo, StopReason, SubagentSessionCapabilities, SubagentState,
+    SubagentSwarm, SwarmMeta, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
+    ToolKind, TurnFieldUpdate, TurnReason, UsageTokens,
 };
 use kage_core::display::Display;
 use kage_core::protocol::TurnField;
@@ -249,9 +249,9 @@ pub struct Session {
     pub queue: Vec<QueuedPrompt>,
     /// Steers sent to the run in flight that it did not read yet, oldest
     /// first. They join the transcript with its next turn.
-    pub steers: Vec<PendingSteer>,
-    /// Prompts a lost connection left without an answer.
-    pub unconfirmed: Vec<Unconfirmed>,
+    pub steers: Vec<SentPrompt>,
+    /// Prompts a lost connection left without an answer, oldest first.
+    pub unconfirmed: Vec<SentPrompt>,
     /// Whether a prompt the client sent is still unanswered.
     pub running: bool,
     /// Whether a `_kage/turn` started and has not ended yet.
@@ -417,7 +417,7 @@ impl Session {
     /// a turn started while it was under way, leaves it.
     pub(crate) fn withdraw_steer(&mut self, prompt: &[ContentBlock]) -> Option<Vec<ContentBlock>> {
         let text = first_text(prompt);
-        let waiting = |steer: &PendingSteer| first_text(&steer.prompt) == text;
+        let waiting = |steer: &SentPrompt| first_text(&steer.prompt) == text;
         if let Some(at) = self.steers.iter().rposition(waiting) {
             return Some(self.steers.remove(at).prompt);
         }
@@ -429,54 +429,18 @@ impl Session {
         Some(prompt.to_vec())
     }
 
-    /// Notes that the answers to `prompts` are lost with the connection,
-    /// oldest first.
-    pub(crate) fn leave_unconfirmed(&mut self, prompts: Vec<Vec<ContentBlock>>) {
-        let same: Vec<String> = prompts.iter().map(|prompt| shown_text(prompt)).collect();
-        let counted = self.trailing(&same);
-        let unconfirmed = prompts.into_iter().zip(&same).map(|(prompt, text)| {
-            let sent = same.iter().filter(|other| *other == text).count();
-            let all = counted.iter().filter(|other| *other == text).count();
-            Unconfirmed {
-                before: all.saturating_sub(sent),
-                prompt,
-            }
-        });
-        self.unconfirmed = unconfirmed.collect();
-    }
-
-    /// Takes the unconfirmed prompts that the transcript, which the agent
-    /// sent again, does not hold: they never reached it.
-    pub(crate) fn take_lost(&mut self) -> Vec<Vec<ContentBlock>> {
-        let unconfirmed = std::mem::take(&mut self.unconfirmed);
-        let same: Vec<String> = unconfirmed
-            .iter()
-            .map(|sent| shown_text(&sent.prompt))
-            .collect();
-        let mut held = self.trailing(&same);
-        let mut lost = Vec::new();
-        for (sent, text) in unconfirmed.into_iter().zip(&same) {
-            let all = held.iter().filter(|other| *other == text).count();
-            match held.iter().position(|other| other == text) {
-                Some(at) if all > sent.before => {
-                    held.remove(at);
-                }
-                _ => lost.push(sent.prompt),
+    /// Applies what the host says about the prompts that an earlier
+    /// connection left without an answer: one that still waits is a steer
+    /// again, one that was read needs nothing more, and only the lost ones
+    /// stay unconfirmed.
+    pub(crate) fn account_for(&mut self, sent: &SentPromptsUpdate) {
+        for prompt in std::mem::take(&mut self.unconfirmed) {
+            if sent.waiting.contains(&prompt.message_id) {
+                self.steers.push(prompt);
+            } else if sent.lost.contains(&prompt.message_id) {
+                self.unconfirmed.push(prompt);
             }
         }
-        lost
-    }
-
-    /// The texts of the prompts at the end of the transcript, back to the
-    /// last one that is not among `texts`.
-    fn trailing(&self, texts: &[String]) -> Vec<String> {
-        let prompts = self.items.iter().rev().filter_map(|item| match item {
-            TranscriptItem::User { content, .. } => {
-                Some(first_text(content).unwrap_or_default().to_owned())
-            }
-            _ => None,
-        });
-        prompts.take_while(|text| texts.contains(text)).collect()
     }
 
     /// An empty session record for `id`.
@@ -500,6 +464,16 @@ impl Session {
             Some(existing) => *existing = entries,
             None => self.items.push(TranscriptItem::Plan { entries }),
         }
+    }
+
+    /// Records the active mode, which a mode option among the config
+    /// options shows too.
+    pub(crate) fn set_mode(&mut self, mode: String) {
+        let options = self.config_options.iter_mut();
+        for option in options.filter(|option| option.id == "mode") {
+            option.current_value.clone_from(&mode);
+        }
+        self.mode = Some(mode);
     }
 
     /// Replaces the session's config options. A mode option among them
@@ -918,23 +892,15 @@ pub struct QueuedPrompt {
     pub prompt: Vec<ContentBlock>,
 }
 
-/// A steer the run in flight did not read yet.
+/// A prompt on its way to the model.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PendingSteer {
+pub struct SentPrompt {
     /// The request that sent it.
     pub request: u64,
+    /// The id it was sent under, which its message keeps.
+    pub message_id: String,
     /// The prompt content.
     pub prompt: Vec<ContentBlock>,
-}
-
-/// A prompt whose answer was lost with the connection, so only the
-/// transcript the agent sends again tells whether it arrived.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Unconfirmed {
-    /// The prompt content.
-    pub prompt: Vec<ContentBlock>,
-    /// How many prompts with the same text stood right before it.
-    pub before: usize,
 }
 
 /// One subagent of a session. The first `subagent_update` for an id
@@ -1222,13 +1188,6 @@ fn prompt_text(item: &TranscriptItem) -> Option<&str> {
 /// The first text block of a prompt.
 fn first_text(prompt: &[ContentBlock]) -> Option<&str> {
     prompt.iter().find_map(ContentBlock::as_text)
-}
-
-/// The first text of a prompt as the transcript shows it.
-fn shown_text(prompt: &[ContentBlock]) -> String {
-    first_text(&crate::paste::shown(prompt))
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[cfg(test)]

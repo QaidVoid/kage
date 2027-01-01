@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use kage_core::config::KeybindingsConfig;
 use kage_core::permissions::PermissionAction;
-use kage_core::{Content, LoopEvent, Message, ToolOutput, sync::lock};
+use kage_core::{Content, LoopEvent, Message, Prompt, ToolOutput, sync::lock};
 use kage_loop::{CompactionPrep, Hooks, StreamRequest, TurnSummary};
 use kage_plugin::numbers::ModelReply;
 use kage_plugin::{
@@ -382,7 +382,7 @@ impl<H: Hooks> Hooks for PluginEventHooks<H> {
         }
     }
 
-    fn get_steering(&mut self) -> Option<Vec<Content>> {
+    fn get_steering(&mut self) -> Option<Prompt> {
         // Inner host hooks win when they have a steering message: a
         // CLI-issued slash command or the user's typed prompt should
         // not be overridden by a plugin's `send_message` chatter. We
@@ -394,7 +394,7 @@ impl<H: Hooks> Hooks for PluginEventHooks<H> {
         self.drain_plugin_messages();
         self.pending_steering
             .pop_front()
-            .map(|text| vec![Content::Text { text }])
+            .map(|text| vec![Content::Text { text }].into())
     }
 
     fn get_followup(&mut self) -> Option<String> {
@@ -449,24 +449,26 @@ mod tests {
         send(&rt, "first");
         send(&rt, "second");
         let mut hooks = PluginEventHooks::new(NoopHooks, rt);
-        assert_eq!(hooks.get_steering(), Some(text("first")));
-        assert_eq!(hooks.get_steering(), Some(text("second")));
-        assert_eq!(hooks.get_steering(), None);
+        let mut next = || hooks.get_steering().map(|prompt| prompt.content);
+        assert_eq!(next(), Some(text("first")));
+        assert_eq!(next(), Some(text("second")));
+        assert_eq!(next(), None);
     }
 
     #[test]
     fn inner_steering_takes_precedence_over_plugin_queue() {
-        struct InnerOnce(Option<Vec<Content>>);
+        struct InnerOnce(Option<Prompt>);
         impl Hooks for InnerOnce {
-            fn get_steering(&mut self) -> Option<Vec<Content>> {
+            fn get_steering(&mut self) -> Option<Prompt> {
                 self.0.take()
             }
         }
         let rt = Arc::new(PluginRuntime::default());
         send(&rt, "plugin says hi");
-        let mut hooks = PluginEventHooks::new(InnerOnce(Some(text("user typed this"))), rt);
-        assert_eq!(hooks.get_steering(), Some(text("user typed this")));
-        assert_eq!(hooks.get_steering(), Some(text("plugin says hi")));
+        let mut hooks = PluginEventHooks::new(InnerOnce(Some(text("user typed this").into())), rt);
+        let mut next = || hooks.get_steering().map(|prompt| prompt.content);
+        assert_eq!(next(), Some(text("user typed this")));
+        assert_eq!(next(), Some(text("plugin says hi")));
     }
 
     #[test]

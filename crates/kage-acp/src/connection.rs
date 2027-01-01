@@ -747,6 +747,7 @@ mod tests {
                 session_id: "s".into(),
                 prompt: vec![ContentBlock::text("hello")],
                 delivery: None,
+                message_id: None,
             });
             assert_eq!(result.unwrap_err().code, -32001);
             done.send("response").unwrap();
@@ -851,6 +852,7 @@ mod tests {
                     session_id: session.session_id.clone(),
                     prompt: vec![ContentBlock::text("hello")],
                     delivery: None,
+                    message_id: None,
                 })
                 .unwrap();
             assert_eq!(result.stop_reason, StopReason::EndTurn);
@@ -924,6 +926,7 @@ mod tests {
                         session_id: session.into(),
                         prompt: vec![ContentBlock::text("hello")],
                         delivery: None,
+                        message_id: None,
                     })
                 })
             })
@@ -935,6 +938,7 @@ mod tests {
                 session_id: "s1".into(),
                 prompt: vec![ContentBlock::text("duplicate")],
                 delivery: None,
+                message_id: None,
             })
             .unwrap_err();
         assert!(error.message.contains("already active"));
@@ -972,6 +976,7 @@ mod tests {
                         session_id: session.into(),
                         prompt: vec![ContentBlock::text("hello")],
                         delivery: None,
+                        message_id: None,
                     })
                 })
             })
@@ -1015,6 +1020,7 @@ mod tests {
                 session_id: "s1".into(),
                 prompt: vec![ContentBlock::text("hello")],
                 delivery: None,
+                message_id: None,
             })
             .unwrap()
         });
@@ -1652,6 +1658,7 @@ mod unix_tests {
             session_id: session.into(),
             prompt: vec![ContentBlock::text(text)],
             delivery: None,
+            message_id: None,
         }
     }
 

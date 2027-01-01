@@ -21,8 +21,8 @@ fn temp_workdir(name: &str) -> std::path::PathBuf {
 }
 
 /// A single text block, the shape a steering hook returns.
-fn text_steering(text: impl Into<String>) -> Vec<Content> {
-    vec![Content::Text { text: text.into() }]
+fn text_steering(text: impl Into<String>) -> Prompt {
+    vec![Content::Text { text: text.into() }].into()
 }
 
 #[test]
@@ -291,7 +291,7 @@ impl Hooks for OneShotFollowup {
 
 struct Steering(bool);
 impl Hooks for Steering {
-    fn get_steering(&mut self) -> Option<Vec<Content>> {
+    fn get_steering(&mut self) -> Option<Prompt> {
         if self.0 {
             self.0 = false;
             Some(text_steering("be terse"))
@@ -306,7 +306,7 @@ struct CountingSteering {
     polls: u32,
 }
 impl Hooks for CountingSteering {
-    fn get_steering(&mut self) -> Option<Vec<Content>> {
+    fn get_steering(&mut self) -> Option<Prompt> {
         self.polls = self.polls.saturating_add(1);
         None
     }
@@ -642,7 +642,7 @@ fn should_stop_after_turn_short_circuits_pending_tool_calls() {
 
 struct QueuedSteering(std::collections::VecDeque<String>);
 impl Hooks for QueuedSteering {
-    fn get_steering(&mut self) -> Option<Vec<Content>> {
+    fn get_steering(&mut self) -> Option<Prompt> {
         self.0.pop_front().map(text_steering)
     }
 }
@@ -652,7 +652,7 @@ struct CombinedSteering {
     followup: OneFollowup,
 }
 impl Hooks for CombinedSteering {
-    fn get_steering(&mut self) -> Option<Vec<Content>> {
+    fn get_steering(&mut self) -> Option<Prompt> {
         self.queued.get_steering()
     }
     fn get_followup(&mut self) -> Option<String> {
@@ -689,31 +689,44 @@ fn steering_one_at_a_time_drains_one_per_turn() {
 }
 
 #[test]
-fn steering_all_mode_concatenates_in_one_turn() {
+fn steering_all_mode_delivers_every_prompt_under_its_own_id() {
+    struct Queue(std::collections::VecDeque<Prompt>);
+    impl Hooks for Queue {
+        fn get_steering(&mut self) -> Option<Prompt> {
+            self.0.pop_front()
+        }
+    }
     let mock = MockProvider::replaying(good_turn());
-
     let mut cx = AgentContext::new("mock:m", "");
     cx.history.push(Arc::new(user_msg("hi")));
     let cfg = LoopConfig {
         steering_mode: SteeringMode::All,
         ..LoopConfig::default()
     };
-    let mut hooks = QueuedSteering(["one".into(), "two".into(), "three".into()].into());
+    let prompts = ["one", "two", "three"].map(text_steering);
+    let mut hooks = Queue(prompts.clone().into());
     let cancel = CancelFlag::new();
-    let registry = ToolRegistry::new();
 
-    run(&mock, &registry, &mut cx, cfg, &mut hooks, &cancel, |_| {}).unwrap();
-    let req = mock.last_request().unwrap();
-    let merged = req
-        .messages
+    run(
+        &mock,
+        &ToolRegistry::new(),
+        &mut cx,
+        cfg,
+        &mut hooks,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+
+    let sent = mock.last_request().unwrap().messages;
+    let steered: Vec<Prompt> = sent[1..]
         .iter()
-        .filter_map(|m| match m.content.first() {
-            Some(Content::Text { text }) => Some(text.as_str()),
-            _ => None,
+        .map(|message| Prompt {
+            id: message.id,
+            content: message.content.clone(),
         })
-        .find(|t| t.contains("one") && t.contains("two") && t.contains("three"))
-        .expect("one merged user message with all three texts");
-    assert_eq!(merged, "one\n\ntwo\n\nthree");
+        .collect();
+    assert_eq!(steered, prompts);
 }
 
 struct RequestSpy {
@@ -2130,7 +2143,7 @@ fn steering_message_is_announced_then_lands_in_history() {
         queued: Vec<String>,
     }
     impl Hooks for Steerer {
-        fn get_steering(&mut self) -> Option<Vec<Content>> {
+        fn get_steering(&mut self) -> Option<Prompt> {
             if self.queued.is_empty() {
                 None
             } else {
@@ -2615,7 +2628,7 @@ fn drain_messages_polls_cancel_between_messages() {
 fn steering_all_mode_caps_the_drain_per_turn() {
     struct BigQueue(std::collections::VecDeque<String>);
     impl Hooks for BigQueue {
-        fn get_steering(&mut self) -> Option<Vec<Content>> {
+        fn get_steering(&mut self) -> Option<Prompt> {
             self.0.pop_front().map(text_steering)
         }
     }
@@ -2626,7 +2639,7 @@ fn steering_all_mode_caps_the_drain_per_turn() {
         followup: &'a mut OneShotFollowup,
     }
     impl Hooks for SplitHooks<'_> {
-        fn get_steering(&mut self) -> Option<Vec<Content>> {
+        fn get_steering(&mut self) -> Option<Prompt> {
             self.steering.get_steering()
         }
         fn get_followup(&mut self) -> Option<String> {
@@ -2663,25 +2676,20 @@ fn steering_all_mode_caps_the_drain_per_turn() {
 
     let requests = mock.requests().into_iter().collect::<Vec<_>>();
     assert_eq!(requests.len(), 2);
-    // The last note-prefixed message: earlier drains stay in the
-    // history, so every request after the first also carries them.
-    let steering_text = |req: &kage_provider::StreamRequest| {
+    let texts = |req: &kage_provider::StreamRequest| -> Vec<String> {
         req.messages
             .iter()
             .filter_map(|m| match m.content.first() {
-                Some(Content::Text { text }) if text.starts_with("note ") => Some(text.clone()),
+                Some(Content::Text { text }) => Some(text.clone()),
                 _ => None,
             })
-            .next_back()
-            .expect("a drained steering message")
+            .collect()
     };
-    let first = steering_text(&requests[0]);
-    assert!(first.contains("note 0"));
-    assert!(first.contains("note 63"));
-    assert!(first.contains("stopped draining after 64"));
-    let second = steering_text(&requests[1]);
-    assert!(second.contains("note 99"));
-    assert!(!second.contains("stopped draining"), "{second}");
+    let first = texts(&requests[0]);
+    assert!(first.contains(&"note 63".to_owned()));
+    assert!(!first.contains(&"note 65".to_owned()));
+    assert!(first.last().unwrap().contains("stopped draining after 64"));
+    assert_eq!(texts(&requests[1]).last().unwrap(), "note 99");
 }
 
 /// Pins the retry contract: the retried turn opens a new message id and

@@ -949,6 +949,7 @@ fn session_meta(
             max_output_tokens: crate::runtime_env::max_output_tokens_for(registry, model),
             external_agent: None,
             model: (!model.is_empty() && external_agent(model).is_none()).then(|| model.to_owned()),
+            sent_prompts: Vec::new(),
         }),
     }
 }
@@ -1540,6 +1541,7 @@ impl Pump {
             }
             self.publish(HostEvent::PromptWithdrawn {
                 delivery: Delivery::Steer,
+                id: None,
                 content: Some(content),
             });
             self.notice(
@@ -1557,6 +1559,7 @@ impl Pump {
         self.publish_on(
             app,
             HostEvent::PromptWithdrawn {
+                id: None,
                 delivery: match prompt.delivery {
                     PromptDelivery::Steer => Delivery::Steer,
                     PromptDelivery::Queue => Delivery::Queue,
@@ -3949,6 +3952,7 @@ impl Pump {
         self.publish_on(
             app,
             HostEvent::PromptWithdrawn {
+                id: None,
                 delivery: if queue {
                     Delivery::Queue
                 } else {
@@ -3992,6 +3996,7 @@ impl Pump {
             self.prompts.remove(&id);
         }
         self.publish(HostEvent::PromptWithdrawn {
+            id: None,
             delivery: match delivery {
                 PromptDelivery::Steer => Delivery::Steer,
                 PromptDelivery::Queue => Delivery::Queue,
@@ -4015,6 +4020,7 @@ impl Pump {
             self.store.client().withdraw_queued(&self.wire, index);
             self.publish(HostEvent::PromptWithdrawn {
                 delivery,
+                id: None,
                 content: Some(content_of(&blocks)),
             });
         } else if delivery == Delivery::Steer && self.external().is_none() {
@@ -4028,6 +4034,7 @@ impl Pump {
         } else {
             self.publish(HostEvent::PromptWithdrawn {
                 delivery,
+                id: None,
                 content: None,
             });
         }

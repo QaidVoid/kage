@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use kage_desktop::store::Store;
 use kage_desktop::ui::brand::MARK_BYTES;
+use kage_desktop::ui::kage_palette::{KAGE_ACCENT_SOFT, KAGE_INK_STRONG};
 use kage_desktop::ui::overlays::{
     SUGGESTIONS, WELCOME_MARK_PX, WELCOME_WORDMARK, WELCOME_WORDMARK_PX, suggestion_tag,
     welcome_pane,
@@ -127,9 +128,10 @@ fn the_welcome_art_fills_and_clips_to_the_pane_and_follows_live_theme_changes() 
     let mut composer = None;
     let mut glow_samples = Vec::new();
     for name in ["kage-shadow", "kage-dawn"] {
-        theme::theme_for_name(name).install(&mut app);
-        let ink_color = theme::role(name, "ink_strong");
-        let shade_color = theme::role(name, "accent_soft");
+        let palette = theme::theme_for_name(name);
+        palette.install(&mut app);
+        let ink_color = palette.color(KAGE_INK_STRONG).expect("an ink");
+        let shade_color = palette.color(KAGE_ACCENT_SOFT).expect("a shade");
         let deadline = Instant::now() + Duration::from_secs(3);
         let (glow, mark, shade, ink) = loop {
             let frame = app.frame();

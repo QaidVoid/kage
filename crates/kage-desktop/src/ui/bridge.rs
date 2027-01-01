@@ -18,7 +18,7 @@ use smudge::prelude::*;
 use smudge::widgets::Toasts;
 
 use kage_client::TranscriptItem;
-use kage_client::wire::NoticeTone;
+use kage_client::wire::{NoticeTone, UserTheme};
 
 use crate::gate::Report;
 use crate::package_dialog::PackageDialog;
@@ -223,12 +223,12 @@ pub struct AppState {
     pub rename_open: RwSignal<bool>,
     /// The title the inline rename field edits.
     pub rename_text: RwSignal<String>,
-    /// The theme System draws on a dark desktop, as an index into
-    /// [`super::settings::SYSTEM_THEME_CHOICES`].
-    pub system_dark_theme: RwSignal<usize>,
-    /// The theme System draws on a light desktop, as an index into
-    /// [`super::settings::SYSTEM_THEME_CHOICES`].
-    pub system_light_theme: RwSignal<usize>,
+    /// The name of the theme System draws on a dark desktop.
+    pub system_dark_theme: RwSignal<String>,
+    /// The name of the theme System draws on a light desktop.
+    pub system_light_theme: RwSignal<String>,
+    /// The themes the user wrote, on the machine the engine runs on.
+    pub user_themes: RwSignal<Vec<UserTheme>>,
     /// Whether the desktop's appearance is dark, as the portal reports
     /// it. The theme binding reads it for a System choice.
     pub system_dark: RwSignal<bool>,
@@ -452,8 +452,9 @@ impl AppState {
             session_menu_open: RwSignal::new(false),
             rename_open: RwSignal::new(false),
             rename_text: RwSignal::new(String::new()),
-            system_dark_theme: RwSignal::new(0),
-            system_light_theme: RwSignal::new(1),
+            system_dark_theme: RwSignal::new(crate::themes::default_for(true).to_owned()),
+            system_light_theme: RwSignal::new(crate::themes::default_for(false).to_owned()),
+            user_themes: RwSignal::new(Vec::new()),
             system_dark: RwSignal::new(true),
             sidebar_open: RwSignal::new(true),
             workbench_open,
@@ -629,10 +630,13 @@ impl AppState {
             (true, &self.system_dark_theme),
             (false, &self.system_light_theme),
         ] {
-            let index = super::settings::system_theme_index(dark, store.system_theme(dark));
-            if pick.get() != index {
-                pick.set(index);
+            let name = crate::themes::system(dark, store.system_theme(dark), store.themes());
+            if pick.read(|picked| *picked != name) {
+                pick.set(name);
             }
+        }
+        if self.user_themes.read(|themes| themes != store.themes()) {
+            self.user_themes.set(store.themes().to_vec());
         }
         let config = store.config();
         self.config_ready.set(config.is_some());
@@ -1244,10 +1248,12 @@ pub struct SettingsState {
     pub engine_tick: RwSignal<u64>,
     /// Whether the config snapshot has arrived.
     pub config_ready: RwSignal<bool>,
-    /// The theme System draws on a dark desktop.
-    pub system_dark_theme: RwSignal<usize>,
-    /// The theme System draws on a light desktop.
-    pub system_light_theme: RwSignal<usize>,
+    /// The name of the theme System draws on a dark desktop.
+    pub system_dark_theme: RwSignal<String>,
+    /// The name of the theme System draws on a light desktop.
+    pub system_light_theme: RwSignal<String>,
+    /// The themes the user wrote, on the machine the engine runs on.
+    pub user_themes: RwSignal<Vec<UserTheme>>,
     /// The keys of the shell.
     pub keys: RwSignal<Shortcuts>,
     /// The command whose new key the Keyboard page waits for.
@@ -1341,8 +1347,9 @@ pub struct ShortcutState {
 /// pages the way a nav press fills them.
 fn open_settings_dialog(store: &Rc<StoreCell>, open: &RwSignal<bool>, section: &RwSignal<usize>) {
     open.set(true);
+    let mut store = store.borrow_mut();
+    store.ask_themes();
     if crate::ui::settings::Section::at(section.get()).reads_config() {
-        let mut store = store.borrow_mut();
         store.ask_config();
         store.ask_models();
         store.ask_engine_options();
@@ -1370,6 +1377,7 @@ impl AppState {
             config_ready: self.config_ready.clone(),
             system_dark_theme: self.system_dark_theme.clone(),
             system_light_theme: self.system_light_theme.clone(),
+            user_themes: self.user_themes.clone(),
         }
     }
 

@@ -790,17 +790,15 @@ pub(crate) fn bind_theme(
     let appearance_dark = state.system_dark.clone();
     let dark_pick = state.system_dark_theme.clone();
     let light_pick = state.system_light_theme.clone();
+    let themes = state.user_themes.clone();
     let palette = move || {
         let dark = appearance_dark.get();
         let name = match choice.get() {
             ThemeChoice::Named(name) => name,
-            ThemeChoice::System => {
-                let pick = if dark { &dark_pick } else { &light_pick };
-                settings::SYSTEM_THEME_NAMES[pick.get().min(settings::SYSTEM_THEME_NAMES.len() - 1)]
-                    .to_owned()
-            }
+            ThemeChoice::System if dark => dark_pick.get(),
+            ThemeChoice::System => light_pick.get(),
         };
-        theme::theme_with(&name, theme::mode_of(&name).unwrap_or(dark))
+        themes.with(|user| theme::theme_named(&name, dark, user))
     };
     let scheme = palette.clone();
     app.bind_color_scheme(move || Some(scheme().scheme()));

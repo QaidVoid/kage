@@ -2317,8 +2317,8 @@ impl Store {
             .as_deref()
     }
 
-    /// Asks for the configuration snapshot and the models once per
-    /// connection, after the handshake, so settings kept in
+    /// Asks for the configuration snapshot, the models and the themes once
+    /// per connection, after the handshake, so settings kept in
     /// kage.config.stav such as the System theme picks apply from the
     /// start and the model picker knows every model. A recording is never
     /// asked.
@@ -2329,6 +2329,7 @@ impl Store {
         self.boot_asked = true;
         self.ask_config();
         self.ask_models();
+        self.ask_themes();
     }
 
     /// Asks the engine for its configuration snapshot, read for the
@@ -2579,7 +2580,7 @@ impl Store {
         &self.themes
     }
 
-    /// Asks the engine for its user themes again, as the appearance
+    /// Asks the engine for its user themes, on connecting and each time the
     /// settings open.
     pub fn ask_themes(&mut self) {
         self.client.themes();

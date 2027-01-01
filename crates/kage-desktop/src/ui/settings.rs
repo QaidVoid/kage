@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use kage_client::wire::UserTheme;
 use smudge::core::element::Value;
 use smudge::core::input::{Drag, Handled, Key, PointerButton};
 use smudge::core::path::Dash;
@@ -32,7 +33,7 @@ use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DANGER, KAGE_DANGER_BD, KAGE_DANGER_SOFT,
     KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_LINE_STRONG,
     KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SIDEBAR, KAGE_SUBTLE,
-    KAGE_SUNKEN, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
+    KAGE_SUNKEN, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
 };
 use crate::prefs::Prefs;
 use crate::theme::ThemeChoice;
@@ -151,122 +152,49 @@ impl Section {
     }
 }
 
-/// One theme card on the General page.
-///
-/// The colors are the preview's, not the live palette: a card shows the
-/// theme it offers even while another theme is drawing the dialog.
+/// The colors a theme card and a theme chip preview a theme with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ThemeSwatch {
-    /// The stored theme name, or "system".
-    pub name: &'static str,
-    /// The label under the card.
-    pub label: &'static str,
-    /// Whether the preview is a dark surface.
-    pub dark: bool,
-    /// Whether the preview combines a dark rail and a light canvas, as System
-    /// does.
-    pub split: bool,
-    /// The preview's main surface.
-    pub bg: Color,
-    /// The preview's sidebar strip.
-    pub sidebar: Color,
-    /// The preview's accent bar: orange for kage, blue for Kimi.
-    pub accent: Color,
+struct ThemeSwatch {
+    /// The main surface.
+    bg: Color,
+    /// The sidebar strip.
+    sidebar: Color,
+    /// The accent bar.
+    accent: Color,
 }
 
-/// The five theme cards, in the order the General page draws them.
-pub const THEME_SWATCHES: [ThemeSwatch; 5] = [
+/// The swatch of the theme `name`. The one of System has a dark strip
+/// beside a light surface.
+fn theme_swatch(name: &str, user: &[UserTheme]) -> ThemeSwatch {
+    let of = |name: &str| {
+        let palette = super::theme::theme_named(name, true, user);
+        move |token| palette.color(token).unwrap_or(Color::BLACK)
+    };
+    let (surface, rail) = match name {
+        "system" => (of("kage-dawn"), of("kage-shadow")),
+        _ => (of(name), of(name)),
+    };
     ThemeSwatch {
-        name: "system",
-        label: "System",
-        dark: true,
-        split: true,
-        bg: Color::rgb(247, 245, 249),
-        sidebar: Color::rgb(15, 14, 19),
-        accent: Color::rgb(242, 166, 90),
-    },
-    ThemeSwatch {
-        name: "kage-shadow",
-        label: "kage shadow",
-        dark: true,
-        split: false,
-        bg: Color::rgb(23, 21, 29),
-        sidebar: Color::rgb(15, 14, 19),
-        accent: Color::rgb(242, 166, 90),
-    },
-    ThemeSwatch {
-        name: "kage-dawn",
-        label: "kage dawn",
-        dark: false,
-        split: false,
-        bg: Color::rgb(239, 236, 243),
-        sidebar: Color::rgb(247, 245, 249),
-        accent: Color::rgb(168, 88, 15),
-    },
-    ThemeSwatch {
-        name: "kimi-dark",
-        label: "Kimi dark",
-        dark: true,
-        split: false,
-        bg: Color::rgb(31, 31, 31),
-        sidebar: Color::rgb(18, 18, 18),
-        accent: Color::rgb(26, 136, 255),
-    },
-    ThemeSwatch {
-        name: "kimi-light",
-        label: "Kimi light",
-        dark: false,
-        split: false,
-        bg: Color::rgb(245, 245, 245),
-        sidebar: Color::rgb(255, 255, 255),
-        accent: Color::rgb(23, 131, 255),
-    },
-];
-
-/// The choices the System picks offer, in menu order.
-pub const SYSTEM_THEME_CHOICES: [&str; 4] = ["kage shadow", "kage dawn", "Kimi dark", "Kimi light"];
-
-/// The stored names of [`SYSTEM_THEME_CHOICES`], in the same order.
-pub const SYSTEM_THEME_NAMES: [&str; 4] = ["kage-shadow", "kage-dawn", "kimi-dark", "kimi-light"];
-
-/// The swatch behind the choice at `index`, for the select's trigger.
-#[must_use]
-pub fn system_theme_swatch(index: usize) -> ThemeSwatch {
-    THEME_SWATCHES[(index + 1).min(THEME_SWATCHES.len() - 1)]
-}
-
-/// The name a pick of `index` stores for the mode `dark`: the empty
-/// string when it is the mode's own kage theme, which clears the pick,
-/// else the theme's stored name.
-#[must_use]
-pub fn system_theme_pick(dark: bool, index: usize) -> String {
-    let name = SYSTEM_THEME_NAMES[index.min(SYSTEM_THEME_NAMES.len() - 1)];
-    if name == if dark { "kage-shadow" } else { "kage-dawn" } {
-        String::new()
-    } else {
-        name.to_owned()
-    }
-}
-
-/// The index the stored `ui.theme_dark` or `ui.theme_light` value starts
-/// the pick on: the mode's own kage theme for the empty string or for
-/// nothing stored, else the named theme.
-#[must_use]
-pub fn system_theme_index(dark: bool, stored: Option<&str>) -> usize {
-    let fallback = usize::from(!dark);
-    match stored {
-        Some("") | None => fallback,
-        Some(name) => SYSTEM_THEME_NAMES
-            .iter()
-            .position(|known| *known == name)
-            .unwrap_or(fallback),
+        bg: surface(KAGE_SURFACE),
+        sidebar: rail(KAGE_BG),
+        accent: rail(KAGE_ACCENT),
     }
 }
 
 /// The field of one System theme pick, led by the swatch of the theme.
-fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> Element<Panel> {
-    let labels = SYSTEM_THEME_CHOICES.map(str::to_owned).to_vec();
-    let picked = selected.clone();
+fn theme_select_control(
+    name: &str,
+    picked: RwSignal<String>,
+    themes: RwSignal<Vec<UserTheme>>,
+) -> Element<Panel> {
+    let (shown, known) = (picked.clone(), themes.clone());
+    let choices = move || {
+        let names = themes.with(|user| crate::themes::names(user));
+        names
+            .into_iter()
+            .map(|name| (name.clone(), crate::themes::label(&name)))
+            .collect()
+    };
     row()
         .shrink(0.0)
         .align_items(Align::Center)
@@ -274,22 +202,55 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> Elemen
             width: 8.0,
             height: 0.0,
         })
-        .child(theme_chip(move || system_theme_swatch(picked.get())))
-        .child(select_control(name, labels, selected))
+        .child(theme_chip(move || {
+            known.with(|user| theme_swatch(&shown.get(), user))
+        }))
+        .child(select_control(name, choices, picked))
 }
 
-/// A field named `name` that shows the label `selected` picks and opens the
-/// list of `labels` to pick another.
-fn select_control(name: &str, labels: Vec<String>, selected: RwSignal<usize>) -> Element<Panel> {
-    dropdown(move || labels.clone(), selected)
-        .width(px(SELECT_WIDTH))
-        .height(px(32.0))
-        .shrink(0.0)
-        .border_color(KAGE_LINE)
-        .corner_radius(8.0)
-        .font_size(12.5)
-        .accessible_label(name.to_owned())
-        .cursor(Cursor::Pointer)
+/// A field named `name` that shows which of `choices`, each a value and its
+/// label, `picked` holds, and opens the list of them to pick another.
+fn select_control(
+    name: &str,
+    choices: impl Fn() -> Vec<(String, String)> + 'static,
+    picked: RwSignal<String>,
+) -> Element<Panel> {
+    let choices = Rc::new(choices);
+    let index = {
+        let (choices, picked) = (Rc::clone(&choices), picked.clone());
+        move || {
+            let value = picked.get();
+            let found = choices().iter().position(|(choice, _)| *choice == value);
+            found.unwrap_or(usize::MAX)
+        }
+    };
+    let selected = RwSignal::new(index());
+    let follow = selected.clone();
+    let _effect = RenderEffect::new(move || {
+        let index = index();
+        if follow.read(|shown| *shown != index) {
+            follow.set(index);
+        }
+    });
+    let values = Rc::clone(&choices);
+    commit(selected.clone(), move |index| {
+        let value = values().into_iter().nth(index).map(|(value, _)| value);
+        if let Some(value) = value.filter(|value| picked.read(|picked| picked != value)) {
+            picked.set(value);
+        }
+    });
+    dropdown(
+        move || choices().into_iter().map(|(_, label)| label).collect(),
+        selected,
+    )
+    .width(px(SELECT_WIDTH))
+    .height(px(32.0))
+    .shrink(0.0)
+    .border_color(KAGE_LINE)
+    .corner_radius(8.0)
+    .font_size(12.5)
+    .accessible_label(name.to_owned())
+    .cursor(Cursor::Pointer)
 }
 
 /// The width of a [`select_control`].
@@ -344,47 +305,6 @@ fn theme_chip(swatch: impl Fn() -> ThemeSwatch + Clone + 'static) -> Element<Pan
                         ),
                 ),
         )
-}
-
-/// The theme choices the General page offers, in card order.
-#[must_use]
-pub fn theme_choices() -> [String; 5] {
-    THEME_SWATCHES.map(|swatch| swatch.label.to_owned())
-}
-
-/// The stored names of the theme choices, in the same order.
-#[must_use]
-pub fn theme_names() -> [String; 5] {
-    THEME_SWATCHES.map(|swatch| swatch.name.to_owned())
-}
-
-/// The stored theme choice for a card or stored name.
-#[must_use]
-pub fn theme_choice_for_name(name: &str) -> ThemeChoice {
-    if name == "system" {
-        ThemeChoice::System
-    } else {
-        ThemeChoice::Named(name.to_owned())
-    }
-}
-
-/// The selected theme's index, so a stored name maps onto the cards.
-#[must_use]
-pub fn theme_index(choice: &ThemeChoice) -> usize {
-    match choice {
-        ThemeChoice::System => 0,
-        ThemeChoice::Named(name) => THEME_SWATCHES
-            .iter()
-            .position(|swatch| swatch.name == name)
-            .unwrap_or(1),
-    }
-}
-
-/// The stored theme choice for a card index.
-#[must_use]
-pub fn theme_choice(index: usize) -> ThemeChoice {
-    let swatch = THEME_SWATCHES[index.min(THEME_SWATCHES.len() - 1)];
-    theme_choice_for_name(swatch.name)
 }
 
 /// The width of one permission mode card, as the reference draws it.
@@ -1171,12 +1091,7 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
     let section = Section::at(index);
     let store = &handles.store;
     let content = match section {
-        Section::General => general(
-            store,
-            &handles.system_dark_theme,
-            &handles.system_light_theme,
-        )
-        .into_any(),
+        Section::General => general(handles),
         Section::Agents => agents(
             store,
             &handles.engine_options,
@@ -1561,10 +1476,14 @@ fn swatch_preview(swatch: ThemeSwatch) -> impl IntoElement {
 }
 
 /// One theme card: a preview over its label, outlined in the accent while
-/// it is the stored choice.
-fn theme_card(swatch: ThemeSwatch, index: usize, theme: RwSignal<usize>) -> impl IntoElement {
-    let picked = theme.clone();
-    let selected = theme.clone();
+/// it is the stored choice. Pressing it writes its name into `theme`.
+fn theme_card(name: &str, swatch: ThemeSwatch, theme: RwSignal<String>) -> Element<Panel> {
+    let chosen = {
+        let (theme, name) = (theme.clone(), name.to_owned());
+        move || theme.with(|theme| *theme == name)
+    };
+    let text = ThemeChoice::from(name.to_owned()).label();
+    let (selected, name) = (chosen.clone(), name.to_owned());
     panel()
         .column()
         .width(px(150.0))
@@ -1577,7 +1496,7 @@ fn theme_card(swatch: ThemeSwatch, index: usize, theme: RwSignal<usize>) -> impl
         .background(ColorToken::SURFACE)
         .border(1.0)
         .border_color(move || {
-            ColorValue::from(if selected.get() == index {
+            ColorValue::from(if selected() {
                 ColorToken::ACCENT
             } else {
                 ColorToken::BORDER
@@ -1585,18 +1504,14 @@ fn theme_card(swatch: ThemeSwatch, index: usize, theme: RwSignal<usize>) -> impl
         })
         .corner_radius(12.0)
         .role(Role::RadioButton)
-        .cursor(Some(Cursor::Pointer))
-        .accessible_checked({
-            let theme = theme.clone();
-            move || Checked::from(theme.get() == index)
-        })
+        .accessible_checked(move || Checked::from(chosen()))
         .activate_on_keys()
-        .accessible_label(swatch.label)
+        .accessible_label(text.clone())
         .cursor(Cursor::Pointer)
-        .on_press(move || picked.set(index))
+        .on_press(move || theme.set(name.clone()))
         .child(swatch_preview(swatch))
         .child(
-            label(swatch.label)
+            label(text)
                 .min_height(px(18.0))
                 .font_size(12.0)
                 .text_color(ColorToken::TEXT),
@@ -1762,58 +1677,71 @@ fn preference_toggle(store: &Rc<StoreCell>, spec: GeneralToggle, prefs: &Prefs) 
         .on_press(move || value.update(|on| *on = !*on))
 }
 
-/// General: theme cards and the two System picks, then grouped app preferences.
-fn general(
-    store: &Rc<StoreCell>,
-    system_dark: &RwSignal<usize>,
-    system_light: &RwSignal<usize>,
-) -> AnyElement {
-    let prefs = store.borrow().prefs().clone();
-    let theme = RwSignal::new(theme_index(&prefs.theme));
-    let store_theme = Rc::clone(store);
-    commit(theme.clone(), move |index| {
-        let mut store = store_theme.borrow_mut();
-        store.update_prefs(|prefs| prefs.theme = theme_choice(index));
+/// The card of System and one for every theme, the chosen one outlined.
+/// They follow the themes of the engine's machine.
+fn theme_cards(store: &Rc<StoreCell>, themes: RwSignal<Vec<UserTheme>>) -> AnyElement {
+    let theme = RwSignal::new(String::from(store.borrow().prefs().theme.clone()));
+    let store = Rc::clone(store);
+    commit(theme.clone(), move |name| {
+        let mut store = store.borrow_mut();
+        store.update_prefs(|prefs| prefs.theme = ThemeChoice::from(name));
     });
+    let key = themes.clone();
+    rebuild_on(
+        move || format!("{:?}", key.get()),
+        move || {
+            let user = themes.get();
+            let mut cards = row().wrap(true).gap(Size {
+                width: 10.0,
+                height: 10.0,
+            });
+            for name in std::iter::once("system".to_owned()).chain(crate::themes::names(&user)) {
+                let swatch = theme_swatch(&name, &user);
+                cards = cards.child(theme_card(&name, swatch, theme.clone()));
+            }
+            cards.into_any()
+        },
+    )
+    .into_any()
+}
 
-    let mut cards = row().wrap(true).gap(Size {
-        width: 10.0,
-        height: 10.0,
-    });
-    for (index, swatch) in THEME_SWATCHES.iter().copied().enumerate() {
-        cards = cards.child(theme_card(swatch, index, theme.clone()));
-    }
-    for (dark, pick) in [(true, system_dark), (false, system_light)] {
+/// General: theme cards and the two System picks, then grouped app preferences.
+fn general(handles: &super::bridge::SettingsState) -> AnyElement {
+    let store = &handles.store;
+    let prefs = store.borrow().prefs().clone();
+    let mut picks = settings_box();
+    for (dark, name, hint, picked) in [
+        (
+            true,
+            "System on a dark desktop",
+            "The theme System draws when the desktop is dark",
+            &handles.system_dark_theme,
+        ),
+        (
+            false,
+            "System on a light desktop",
+            "The theme System draws when the desktop is light",
+            &handles.system_light_theme,
+        ),
+    ] {
         let store = Rc::clone(store);
-        commit(pick.clone(), move |index| {
-            let name = system_theme_pick(dark, index);
-            let name = (!name.is_empty()).then_some(name);
+        let themes = handles.user_themes.clone();
+        commit(picked.clone(), move |name| {
             let mut store = store.borrow_mut();
-            let stored = store.system_theme(dark).filter(|stored| !stored.is_empty());
-            if stored != name.as_deref() {
-                store.set_system_theme(dark, name.as_deref());
+            let shown = crate::themes::system(dark, store.system_theme(dark), store.themes());
+            if shown != name {
+                let own = name != crate::themes::default_for(dark);
+                store.set_system_theme(dark, own.then_some(name.as_str()));
             }
         });
+        let control = theme_select_control(name, picked.clone(), themes);
+        picks = picks.child(preference_row(name, hint, control));
     }
-    let theme_select = |name: &'static str, hint, selected: RwSignal<usize>| {
-        preference_row(name, hint, theme_select_control(name, selected))
-    };
+    let cards = theme_cards(store, handles.user_themes.clone());
     let mut content = column()
         .child(settings_group("Appearance", cards))
         .child(panel().height(px(10.0)))
-        .child(
-            settings_box()
-                .child(theme_select(
-                    "System on a dark desktop",
-                    "The theme System draws when the desktop is dark",
-                    system_dark.clone(),
-                ))
-                .child(theme_select(
-                    "System on a light desktop",
-                    "The theme System draws when the desktop is light",
-                    system_light.clone(),
-                )),
-        );
+        .child(picks);
     for (title, specs) in [
         ("Input", &GENERAL_TOGGLES[..2]),
         ("Chat", &GENERAL_TOGGLES[2..6]),
@@ -1942,25 +1870,22 @@ fn option_row(store: &Rc<StoreCell>, option: OptionRow) -> Element<Panel> {
     let name = option.name.clone();
     let control = if !option.choices.is_empty() {
         let choices = option.choices.clone();
-        let selected = RwSignal::new(
-            choices
-                .iter()
-                .position(|choice| choice == &option.value)
-                .unwrap_or(0),
-        );
-        let choices_write = choices.clone();
+        let selected = RwSignal::new(option.value.clone());
         let store = Rc::clone(store);
         let name_write = name.clone();
-        commit(selected.clone(), move |index| {
-            if let Some(choice) = choices_write.get(index) {
-                store
-                    .borrow_mut()
-                    .set_engine_option(&name_write, serde_json::Value::from(choice.clone()));
-            }
+        commit(selected.clone(), move |choice| {
+            store
+                .borrow_mut()
+                .set_engine_option(&name_write, serde_json::Value::from(choice));
         });
         if choices.len() > MAX_SEGMENTS {
-            let labels = choices.iter().map(|choice| choice_label(choice)).collect();
-            select_control(&option.label, labels, selected).into_any()
+            let labelled = move || {
+                let choices = choices.iter();
+                choices
+                    .map(|choice| (choice.clone(), choice_label(choice)))
+                    .collect()
+            };
+            select_control(&option.label, labelled, selected).into_any()
         } else {
             choice_segments(&choices, selected).into_any()
         }
@@ -2010,8 +1935,8 @@ fn option_row(store: &Rc<StoreCell>, option: OptionRow) -> Element<Panel> {
 }
 
 /// A segmented choice on the soft fill, the chosen segment raised. Pressing
-/// a segment writes its index into `selected`.
-fn choice_segments(choices: &[String], selected: RwSignal<usize>) -> Element<Panel> {
+/// a segment writes its choice into `selected`.
+fn choice_segments(choices: &[String], selected: RwSignal<String>) -> Element<Panel> {
     let mut segments = row()
         .height(px(OPTION_CONTROL_HEIGHT))
         .shrink(0.0)
@@ -2022,13 +1947,14 @@ fn choice_segments(choices: &[String], selected: RwSignal<usize>) -> Element<Pan
         })
         .background(KAGE_FILL)
         .corner_radius(8.0);
-    for (index, choice) in choices.iter().enumerate() {
+    for choice in choices {
         let name = choice_label(choice);
         let picked = selected.clone();
         let is_on = {
-            let picked = picked.clone();
-            move || picked.get() == index
+            let (picked, choice) = (picked.clone(), choice.clone());
+            move || picked.with(|picked| *picked == choice)
         };
+        let choice = choice.clone();
         let checked = is_on.clone();
         let ink = {
             let is_on = is_on.clone();
@@ -2056,7 +1982,7 @@ fn choice_segments(choices: &[String], selected: RwSignal<usize>) -> Element<Pan
                 .accessible_selected(checked)
                 .activate_on_keys()
                 .cursor(Cursor::Pointer)
-                .on_press(move || picked.set(index))
+                .on_press(move || picked.set(choice.clone()))
                 .child(
                     label(name)
                         .font_size(12.0)

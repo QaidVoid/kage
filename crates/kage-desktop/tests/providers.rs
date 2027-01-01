@@ -148,6 +148,9 @@ fn answer(store: &mut Store) -> Vec<Value> {
                     });
                     continue;
                 }
+                "_kage/themes" => json!({"themes": [
+                    {"name": "mine", "base": "kimi-dark", "gui": {"accent": "#fe8019"}}
+                ]}),
                 "_kage/registry/search" => json!({"registry": "https://kura", "packages": [
                     {"name": "faraway", "version": "1.0.0", "capabilities": []},
                     {"name": "web", "version": "2.0.0", "capabilities": []}
@@ -939,4 +942,25 @@ fn a_choice_of_the_settings_is_picked_with_the_keyboard() {
         writes,
         [json!({"path": ["ui", "theme_dark"], "value": "kage-dawn"})]
     );
+}
+
+#[test]
+fn a_theme_of_the_user_has_a_card_and_is_offered_for_system() {
+    let (mut app, state) = mount_at(0);
+    click(&mut app, &state, "System on a light desktop");
+    let option = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::ListBoxOption && node.label.as_deref() == Some("mine"))
+        .expect("the theme in the list");
+    click_at(&mut app, &state, option.bounds);
+    let writes = sync(&mut app, &state);
+    assert_eq!(
+        writes,
+        [json!({"path": ["ui", "theme_light"], "value": "mine"})]
+    );
+
+    click(&mut app, &state, "mine");
+    let theme = state.store.borrow().prefs().theme.clone();
+    assert_eq!(String::from(theme), "mine");
 }

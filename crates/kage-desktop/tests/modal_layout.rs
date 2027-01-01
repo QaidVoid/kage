@@ -10,7 +10,7 @@ use kage_desktop::ui::bridge::AppState;
 use kage_desktop::ui::detail::approval_card;
 use kage_desktop::ui::dialogs::{rewind_dialog, swarm_dialog};
 use kage_desktop::ui::overlays::{folder_browser, help_overlay, setup_screen};
-use kage_desktop::ui::settings::{Section, THEME_SWATCHES, settings_modal};
+use kage_desktop::ui::settings::{Section, settings_modal};
 use kage_desktop::ui::theme::theme_for;
 use serde_json::json;
 use smudge::core::app::{App, AppConfig, RepaintMode};
@@ -198,10 +198,14 @@ fn theme_previews_wrap_without_overlapping_on_a_narrow_settings_page() {
         settings_modal(state).into_any()
     });
     let card = bounds(&app, "Settings");
-    let swatches: Vec<_> = THEME_SWATCHES
-        .iter()
-        .map(|swatch| bounds(&app, swatch.label))
-        .collect();
+    let swatches = [
+        "System",
+        "kage shadow",
+        "kage dawn",
+        "Kimi dark",
+        "Kimi light",
+    ]
+    .map(|name| bounds(&app, name));
     for swatch in &swatches {
         assert!(
             swatch.x0 >= card.x0 && swatch.x1 <= card.x1,

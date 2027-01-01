@@ -285,6 +285,14 @@ fn answer_pending(store: &mut Store) {
                 continue;
             };
             match method.as_str() {
+                "_kage/themes" => store.absorb(Frame::Success {
+                    id,
+                    result: json!({"themes": [
+                        {"name": "gruvbox", "base": "kimi-dark", "gui": {
+                            "accent": "#fe8019", "bg": "#1d2021", "surface": "#282828"
+                        }}
+                    ]}),
+                }),
                 "_kage/config/get" => store.absorb(Frame::Success {
                     id,
                     result: json!({

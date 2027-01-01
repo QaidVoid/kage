@@ -4,8 +4,9 @@
 //! the tests do not depend on the fonts on the machine running them.
 
 use kage_desktop::ui::fonts::{KageFonts, register_kage_fonts};
-use kage_desktop::ui::theme::{CODE_TOKENS, code_theme, theme_for};
-use smudge::prelude::{Owner, TextLayout, TextStyle, TextSystem};
+use kage_desktop::ui::kage_palette::{KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_INK};
+use kage_desktop::ui::theme::{CODE_TOKENS, code_theme, theme_for, theme_for_name, theme_named};
+use smudge::prelude::{Color, ColorToken, Owner, TextLayout, TextStyle, TextSystem};
 use smudge::text::{FontFamily, FontWeight, GenericFamily};
 
 /// Installs a bundled-only system and makes a fresh owner current, as a
@@ -53,6 +54,39 @@ fn dark_and_light_code_tokens_differ() {
             dark.color(token),
             "{token:?} follows the desktop scheme"
         );
+    }
+}
+
+#[test]
+fn a_user_theme_draws_its_colors_over_its_base() {
+    let themes: Vec<kage_client::wire::UserTheme> = serde_json::from_value(serde_json::json!([
+        {"name": "mine", "base": "kimi-light", "gui": {
+            "accent": "#fe8019",
+            "accent_soft": "#fe80191f",
+            "ink": "orange",
+            "no_such_token": "#ffffff"
+        }},
+        {"name": "open", "gui": {"accent": "#010203"}}
+    ]))
+    .expect("themes as the engine sends them");
+    let base = theme_for_name("kimi-light");
+
+    let mine = theme_named("mine", true, &themes);
+    let orange = Some(Color::rgb(0xfe, 0x80, 0x19));
+    assert_eq!(mine.color(KAGE_ACCENT), orange);
+    assert_eq!(mine.color(ColorToken::ACCENT), orange);
+    assert_eq!(
+        mine.color(KAGE_ACCENT_SOFT),
+        Some(Color::rgba(0xfe, 0x80, 0x19, 0x1f))
+    );
+    assert_eq!(mine.color(KAGE_INK), base.color(KAGE_INK), "not a color");
+    assert_eq!(mine.scheme(), base.scheme(), "light as its base");
+
+    for dark in [true, false] {
+        let open = theme_named("open", dark, &themes);
+        assert_eq!(open.color(KAGE_ACCENT), Some(Color::rgb(1, 2, 3)));
+        assert_eq!(open.color(KAGE_BG), theme_for(dark).color(KAGE_BG));
+        assert_eq!(theme_named("gone", dark, &themes), theme_for(dark));
     }
 }
 

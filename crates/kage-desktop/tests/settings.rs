@@ -9,11 +9,10 @@ use kage_desktop::ui::brand::icon_path;
 use kage_desktop::ui::bridge::OptionRow;
 use kage_desktop::ui::settings::{
     ENGINE_OPTION_GROUPS, GENERAL_TOGGLES, KEY_CAP_RADIUS, LAMP_DOT_SIZE, MODE_CARD_WIDTH,
-    SUBGROUP_TEXT_SIZE, SYSTEM_THEME_CHOICES, SYSTEM_THEME_NAMES, Section, THEME_SWATCHES,
-    choice_label, is_unlisted_option, option_label, registry_filter_matches, set_toggle_value,
-    stepper_display, stepper_edit_text, stepper_is_fraction, stepper_json, stepper_parse,
-    stepper_step, theme_choice, theme_choice_for_name, theme_choices, theme_index, theme_names,
-    toggle_description, toggle_value,
+    SUBGROUP_TEXT_SIZE, Section, choice_label, is_unlisted_option, option_label,
+    registry_filter_matches, set_toggle_value, stepper_display, stepper_edit_text,
+    stepper_is_fraction, stepper_json, stepper_parse, stepper_step, toggle_description,
+    toggle_value,
 };
 use kage_desktop::ui::topbar::{
     RenameOutcome, SESSION_MENU_ACTIONS, action_icon, action_label, rename_key,
@@ -63,105 +62,6 @@ fn snapshot_sections_refresh_when_opened() {
             Section::Permissions,
             Section::Plugins,
         ]
-    );
-}
-
-#[test]
-fn theme_choices_and_names_stay_in_step() {
-    assert_eq!(theme_choices().len(), theme_names().len());
-    assert_eq!(
-        theme_choices(),
-        [
-            "System",
-            "kage shadow",
-            "kage dawn",
-            "Kimi dark",
-            "Kimi light",
-        ]
-    );
-    assert_eq!(
-        theme_names(),
-        [
-            "system",
-            "kage-shadow",
-            "kage-dawn",
-            "kimi-dark",
-            "kimi-light",
-        ]
-    );
-}
-
-#[test]
-fn theme_swatch_cards_hold_the_reference_order() {
-    let labels: Vec<&str> = THEME_SWATCHES.iter().map(|swatch| swatch.label).collect();
-    assert_eq!(
-        labels,
-        [
-            "System",
-            "kage shadow",
-            "kage dawn",
-            "Kimi dark",
-            "Kimi light"
-        ]
-    );
-    let names: Vec<&str> = THEME_SWATCHES.iter().map(|swatch| swatch.name).collect();
-    assert_eq!(
-        names,
-        [
-            "system",
-            "kage-shadow",
-            "kage-dawn",
-            "kimi-dark",
-            "kimi-light"
-        ]
-    );
-    assert!(THEME_SWATCHES[0].split, "System preview splits in two");
-    assert!(THEME_SWATCHES[1].dark);
-    assert!(!THEME_SWATCHES[2].dark);
-    assert!(THEME_SWATCHES[3].dark);
-    assert!(!THEME_SWATCHES[4].dark);
-}
-
-#[test]
-fn theme_swatches_keep_the_orange_and_blue_accent_bars() {
-    let orange = smudge::core::geometry::Color::rgb(242, 166, 90);
-    let blue = smudge::core::geometry::Color::rgb(26, 136, 255);
-    assert_eq!(THEME_SWATCHES[1].accent, orange, "kage shadow is orange");
-    assert_eq!(THEME_SWATCHES[3].accent, blue, "Kimi dark is blue");
-    assert_eq!(
-        THEME_SWATCHES[4].accent,
-        smudge::core::geometry::Color::rgb(23, 131, 255)
-    );
-}
-
-#[test]
-fn theme_index_and_choice_round_trip_every_card() {
-    let names = [
-        "system",
-        "kage-shadow",
-        "kage-dawn",
-        "kimi-dark",
-        "kimi-light",
-    ];
-    for (index, name) in names.iter().enumerate() {
-        let choice = theme_choice(index);
-        assert_eq!(theme_index(&choice), index);
-        assert_eq!(String::from(choice), *name);
-        assert_eq!(theme_choice_for_name(name), theme_choice(index));
-    }
-    assert_eq!(theme_index(&ThemeChoice::Named("other".to_owned())), 1);
-    assert_eq!(theme_choice(50), theme_choice(4));
-}
-
-#[test]
-fn system_theme_choices_cover_the_four_menu_themes() {
-    assert_eq!(
-        SYSTEM_THEME_CHOICES,
-        ["kage shadow", "kage dawn", "Kimi dark", "Kimi light"]
-    );
-    assert_eq!(
-        SYSTEM_THEME_NAMES,
-        ["kage-shadow", "kage-dawn", "kimi-dark", "kimi-light"]
     );
 }
 
@@ -243,7 +143,7 @@ fn toggle_helpers_write_and_read_the_same_field() {
 #[test]
 fn preferences_round_trip_through_parse_and_to_json() {
     let prefs = Prefs {
-        theme: theme_choice(2),
+        theme: ThemeChoice::Named("kage-dawn".to_owned()),
         enter_sends: false,
         vim: true,
         ..Prefs::default()

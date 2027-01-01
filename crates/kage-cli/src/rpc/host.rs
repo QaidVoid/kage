@@ -1,7 +1,7 @@
 //! The shared engine and session setup behind every `kage rpc` and
 //! `kage serve` connection.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -366,13 +366,16 @@ impl Host {
         moved
     }
 
-    /// The user configuration, the trust store and the project
-    /// configuration of every open session's directory.
+    /// The user configuration, the trust store, and the project
+    /// configuration and the other files to trust in the directory of every
+    /// open session.
     fn config_files(&self) -> Vec<PathBuf> {
+        let workdirs: BTreeSet<PathBuf> = lock(&self.workdirs).values().cloned().collect();
         let mut files = Config::user_files();
         files.extend(trust::store_path());
-        for workdir in lock(&self.workdirs).values() {
-            for file in with_imports(&Config::project_path(workdir)) {
+        for workdir in workdirs {
+            let project = with_imports(&Config::project_path(&workdir));
+            for file in project.into_iter().chain(trust::project_files(&workdir)) {
                 if !files.contains(&file) {
                     files.push(file);
                 }

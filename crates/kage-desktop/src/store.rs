@@ -1725,7 +1725,7 @@ impl Store {
                         if approved && asks.is_none() {
                             self.note(NoticeTone::Info, TRUSTED);
                         }
-                        self.trust.answered(&cwd, asks.clone(), approved);
+                        self.trust.answered(&cwd, asks.clone());
                     }
                 }
                 Change::Themes { themes } => self.themes.clone_from(themes),
@@ -1749,7 +1749,10 @@ impl Store {
                         self.wait(asked, form);
                     }
                 }
-                Change::Reloaded => self.read_settings_again(),
+                Change::Reloaded => {
+                    self.trust.ask_again();
+                    self.read_settings_again();
+                }
                 Change::Options { options, .. } => {
                     self.engine_options = Some(options.clone());
                     self.options_error = None;
@@ -3209,26 +3212,22 @@ impl Store {
         self.trust.of(self.trust_dir()?)
     }
 
-    /// Trusts the project in view with what [`Self::trust_ask`] shows. If
-    /// it asks for something else by now, that shows next.
-    pub fn approve_trust(&mut self) {
-        let Some(TrustAsk { cwd, asks, .. }) = self.trust_ask().cloned() else {
-            return;
-        };
-        let id = self.client.trust(&cwd, Some(&asks.digest));
+    /// Trusts a project with `read`, which the user read. If the project
+    /// asks for something else by now, that shows next.
+    pub fn approve_trust(&mut self, read: &TrustAsk) {
+        let id = self.client.trust(&read.cwd, Some(&read.asks.digest));
         self.wait(
             id,
             Wait::Trust {
-                cwd,
+                cwd: read.cwd.clone(),
                 approved: true,
             },
         );
     }
 
-    /// Hides what the project in view asks for until it changes or the next
-    /// start.
-    pub fn put_off_trust(&mut self) {
-        self.trust.put_off();
+    /// Hides `ask` until its project changes or the next start.
+    pub fn put_off_trust(&mut self, ask: &TrustAsk) {
+        self.trust.put_off(&ask.asks.digest);
     }
 
     /// The answer to folder listing `id`, once it arrived.

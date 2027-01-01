@@ -13,9 +13,6 @@ pub struct TrustAsk {
     pub cwd: String,
     /// What it asks for.
     pub asks: Rc<ProjectAsks>,
-    /// Whether the project changed while the user decided, so what they
-    /// approved is not what it asks for any more.
-    pub moved: bool,
 }
 
 /// The question about the project in view, and what became of it.
@@ -44,22 +41,15 @@ impl ProjectTrust {
         self.asked = None;
     }
 
-    /// Takes the answer for `cwd`. `approved` says that it follows an
-    /// approval, so what it still holds is new to the user.
-    pub(crate) fn answered(&mut self, cwd: &str, asks: Option<ProjectAsks>, approved: bool) {
+    /// Takes the answer for `cwd`.
+    pub(crate) fn answered(&mut self, cwd: &str, asks: Option<ProjectAsks>) {
         let Some(asks) = asks else {
             self.waits.take_if(|waits| waits.cwd == cwd);
             return;
         };
-        let moved = approved
-            || self
-                .waits
-                .as_ref()
-                .is_some_and(|waits| waits.moved && waits.asks.digest == asks.digest);
         self.waits = Some(TrustAsk {
             cwd: cwd.to_owned(),
             asks: Rc::new(asks),
-            moved,
         });
     }
 
@@ -70,10 +60,8 @@ impl ProjectTrust {
             .filter(|waits| waits.cwd == cwd && !self.later.contains(&waits.asks.digest))
     }
 
-    /// Stops asking for what waits now.
-    pub(crate) fn put_off(&mut self) {
-        if let Some(waits) = &self.waits {
-            self.later.insert(waits.asks.digest.clone());
-        }
+    /// Stops asking for what has this `digest`.
+    pub(crate) fn put_off(&mut self, digest: &str) {
+        self.later.insert(digest.to_owned());
     }
 }

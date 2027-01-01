@@ -1388,6 +1388,11 @@ fn a_client_trusts_a_project_with_what_it_showed() {
     assert_eq!(trust(&mut rpc, Some(&now["digest"])), Value::Null);
     rpc.notified("_kage/config/changed");
     assert_eq!(trust(&mut rpc, None), Value::Null);
+
+    std::fs::write(project.join(".kage/AGENTS.md"), "Be brief.\n").unwrap();
+    rpc.notified("_kage/config/changed");
+    let now = trust(&mut rpc, None);
+    assert!(now.to_string().contains("AGENTS.md"), "{now}");
     assert!(rpc.close().success());
 }
 

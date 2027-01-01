@@ -552,6 +552,18 @@ pub(crate) fn retain_trusted(table: &mut Fields, standing: &StandingTrust) {
     });
 }
 
+/// The files of `workdir`, besides its settings, that kage reads only once
+/// the project is trusted: agents, skills, prompt templates and
+/// instructions. An instruction file counts whether it exists or not.
+#[must_use]
+pub fn project_files(workdir: &Path) -> Vec<PathBuf> {
+    let mut paths = agent_paths(workdir);
+    paths.extend(skill_paths(workdir));
+    let mut paths = with_bodies(paths);
+    paths.extend(INSTRUCTIONS.map(|file| workdir.join(file)));
+    paths
+}
+
 /// Relative path to full text of each agent file directly under the
 /// project agent directories. Every candidate is fingerprinted by
 /// path: a same-named file the loader rejects still waits for trust
@@ -652,10 +664,13 @@ fn relative_key(workdir: &Path, path: &Path) -> Option<String> {
     Some(crate::fsutil::slashed(relative))
 }
 
+/// The instruction files of a project.
+const INSTRUCTIONS: [&str; 2] = [".kage/AGENTS.md", ".agents/AGENTS.md"];
+
 /// Relative path to full text of each project instruction file. Both
 /// homes load together, so neither file shadows the other.
 fn instruction_files(workdir: &Path) -> serde_json::Map<String, Value> {
-    [".kage/AGENTS.md", ".agents/AGENTS.md"]
+    INSTRUCTIONS
         .into_iter()
         .filter_map(|relative| {
             std::fs::read_to_string(workdir.join(relative))

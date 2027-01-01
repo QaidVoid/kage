@@ -653,6 +653,31 @@ fn a_project_is_trusted_with_what_the_user_reviewed() {
     assert!(!desktop.shows(waiting));
 }
 
+/// The project can change between what the user reads and their press.
+#[test]
+fn a_project_that_changes_under_the_review_says_so_before_it_is_trusted() {
+    let mut desktop = Desktop::with_commands(&json!([]));
+    desktop.answer("_kage/trust", asks("MCP server `a`: run-a", "one"));
+    desktop.click("Review");
+    desktop.sent.clear();
+    desktop.receive(Frame::Notification {
+        method: "_kage/config/changed".to_owned(),
+        params: json!({}),
+    });
+    let (id, _) = desktop.asked("_kage/trust");
+    let result = asks("MCP server `b`: run-b", "two");
+    desktop
+        .state
+        .apply_event(&Event::Frame(Frame::Success { id, result }));
+    desktop.click("Trust Project");
+    assert_eq!(desktop.asked("_kage/trust").1["approve"], "one");
+    assert!(
+        desktop.shows("The project changed while you were reading. This is what it asks for now.")
+    );
+    desktop.click("Trust Project");
+    assert_eq!(desktop.asked("_kage/trust").1["approve"], "two");
+}
+
 #[test]
 fn a_project_put_off_asks_again_only_once_it_changed() {
     let mut desktop = Desktop::with_commands(&json!([]));

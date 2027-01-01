@@ -1314,6 +1314,15 @@ fn is_plain_name(name: &str) -> bool {
 /// What a form says about an address it cannot use.
 const URL_WRONG: &str = "The address must start with http:// or https://.";
 
+/// Puts the arguments in `text`, one per line, into `entry`. They stay as
+/// saved while the text is still the one the form `opened` with, because
+/// lines cannot tell an empty argument, or one of several lines, from others.
+fn put_args(entry: &mut super::settings_data::Entry, text: &str, opened: &str) {
+    if text != opened {
+        put(entry, "args", unless_empty(filled_lines(text)));
+    }
+}
+
 /// The headers in `text`, one per line, or what is wrong with them.
 fn headers(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
     pairs(text, ':').map_err(|line| format!("Write each header as Name: value, not as {line}."))
@@ -1357,10 +1366,15 @@ impl SaveLine {
         self.error.set(Some(why.into()));
     }
 
-    /// Follows the write `request`.
-    fn sent(&self, request: u64) {
-        self.error.set(None);
-        self.request.set(Some(request));
+    /// Follows the write `request`, or says why it was not sent.
+    fn sent(&self, request: Result<u64, String>) {
+        match request {
+            Ok(request) => {
+                self.error.set(None);
+                self.request.set(Some(request));
+            }
+            Err(why) => self.refuse(format!("Not saved: {why}")),
+        }
     }
 
     /// The line, and whether it is about something that went wrong.
@@ -2598,6 +2612,8 @@ struct ProviderPanel {
     acp_save: SaveLine,
     acp_command: RwSignal<String>,
     acp_args: RwSignal<String>,
+    /// The text of `acp_args` the form opened with.
+    acp_args_opened: RwSignal<String>,
     acp_env: RwSignal<String>,
 }
 
@@ -2638,6 +2654,7 @@ impl ProviderPanel {
             acp_name: RwSignal::new(String::new()),
             acp_command: RwSignal::new(String::new()),
             acp_args: RwSignal::new(String::new()),
+            acp_args_opened: RwSignal::new(String::new()),
             acp_env: RwSignal::new(String::new()),
         }
     }
@@ -2778,13 +2795,27 @@ impl ProviderPanel {
         self.editing.set(true);
     }
 
+    /// The external agents of the config snapshot, after the bridge's list
+    /// refreshes.
+    fn agents(&self) -> std::collections::BTreeMap<String, super::settings_data::AcpAgent> {
+        self.providers.with(|_| ());
+        self.snapshot().acp.agents
+    }
+
     /// Opens the ACP agent form on agent `name`, a new one when empty,
     /// filled with its command, arguments and environment lines.
-    fn open_agent(&self, name: &str, command: &str, args: &str, env: &str) {
+    fn open_agent(&self, name: &str) {
+        let agent = self.snapshot().acp.agents.remove(name).unwrap_or_default();
+        let env = agent
+            .env
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"));
+        let args = agent.args.join("\n");
         self.acp_name.set(String::new());
-        self.acp_command.set(command.to_owned());
-        self.acp_args.set(args.to_owned());
-        self.acp_env.set(env.to_owned());
+        self.acp_env.set(env.collect::<Vec<_>>().join("\n"));
+        self.acp_command.set(agent.command);
+        self.acp_args_opened.set(args.clone());
+        self.acp_args.set(args);
         self.acp_save.clear();
         self.choosing.set(false);
         self.acp_open.set(Some(name.to_owned()));
@@ -2970,10 +3001,12 @@ impl ProviderPanel {
         }
         super::settings_data::drop_snapshot_defaults(&mut entry);
         let value = (!entry.is_empty()).then_some(serde_json::Value::Object(entry));
-        let request = self.store.borrow_mut().config_submit(&path, value);
-        if key.is_some() {
-            self.store.borrow_mut().save_key(&id, key);
-        }
+        let mut store = self.store.borrow_mut();
+        let request = match key {
+            Some(key) => store.provider_submit(&path, value, &id, Some(key)),
+            None => store.config_submit(&path, value),
+        };
+        drop(store);
         self.save.sent(request);
     }
 
@@ -2981,8 +3014,10 @@ impl ProviderPanel {
         let id = self.id.get();
         let path = super::settings_data::provider_path(&id, self.registered.get());
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
-        let request = self.store.borrow_mut().config_submit(&path, None);
-        self.store.borrow_mut().save_key(&id, None);
+        let request = self
+            .store
+            .borrow_mut()
+            .provider_submit(&path, None, &id, None);
         self.save.sent(request);
     }
 
@@ -3390,7 +3425,7 @@ impl ProviderPanel {
                     .child(pick_chip(
                         icon(include_str!("../../assets/icons/bot.svg")),
                         "ACP agent",
-                        move || agent.open_agent("", "", "", ""),
+                        move || agent.open_agent(""),
                     )),
             )
             .into_any()
@@ -3674,52 +3709,40 @@ impl ProviderPanel {
     }
 
     fn acp_section(&self) -> AnyElement {
-        let this = self.clone();
-        let snapshot = self.snapshot();
-        let count = snapshot.acp.agents.len();
-        column()
-            .width(pct(100.0))
-            .gap(Size {
-                width: 0.0,
-                height: 6.0,
-            })
-            .child(show(move || count > 0, {
-                let this = this.clone();
-                move || {
-                    let rows = this.acp_rows();
-                    column()
-                        .width(pct(100.0))
-                        .gap(Size {
-                            width: 0.0,
-                            height: 6.0,
-                        })
-                        .child(subgroup(format!("ACP agents \u{b7} {count}")))
-                        .child(rows)
-                        .child(panel().height(px(6.0)))
-                }
-            }))
-            .into_any()
+        let (listed, this) = (self.clone(), self.clone());
+        let key = move || format!("{:?}", listed.agents());
+        rebuild_on(key, move || {
+            let agents = this.snapshot().acp.agents;
+            if agents.is_empty() {
+                return panel().into_any();
+            }
+            column()
+                .width(pct(100.0))
+                .gap(Size {
+                    width: 0.0,
+                    height: 6.0,
+                })
+                .child(subgroup(format!("ACP agents \u{b7} {}", agents.len())))
+                .child(this.acp_rows(agents))
+                .child(panel().height(px(6.0)))
+                .into_any()
+        })
+        .into_any()
     }
 
-    fn acp_rows(&self) -> AnyElement {
+    fn acp_rows(
+        &self,
+        agents: std::collections::BTreeMap<String, super::settings_data::AcpAgent>,
+    ) -> AnyElement {
         let this = self.clone();
-        let agents = self.snapshot().acp.agents;
         let mut rows = settings_box();
         for (name, agent) in agents {
-            let line = std::iter::once(agent.command.clone())
-                .chain(agent.args.iter().cloned())
+            let line = std::iter::once(agent.command)
+                .chain(agent.args)
                 .collect::<Vec<_>>()
                 .join(" ");
             let opener = this.clone();
             let id = name.clone();
-            let set_command = agent.command.clone();
-            let set_args = agent.args.join("\n");
-            let set_env = agent
-                .env
-                .iter()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect::<Vec<_>>()
-                .join("\n");
             let tile = logo_tile(&name, &this.logos, 28.0);
             rows = rows.child(
                 row()
@@ -3745,7 +3768,7 @@ impl ProviderPanel {
                     .activate_on_keys()
                     .accessible_label(format!("acp:{name}"))
                     .cursor(Cursor::Pointer)
-                    .on_press(move || opener.open_agent(&id, &set_command, &set_args, &set_env))
+                    .on_press(move || opener.open_agent(&id))
                     .child(tile)
                     .child(
                         column()
@@ -3821,10 +3844,10 @@ impl ProviderPanel {
                 return;
             }
         };
-        put(
+        put_args(
             &mut entry,
-            "args",
-            unless_empty(filled_lines(&self.acp_args.get())),
+            &self.acp_args.get(),
+            &self.acp_args_opened.get(),
         );
         put(&mut entry, "env", unless_empty(env));
         let request = self
@@ -4283,6 +4306,8 @@ struct McpPanel {
     transport: RwSignal<String>,
     command: RwSignal<String>,
     args: RwSignal<String>,
+    /// The text of `args` the form opened with.
+    args_opened: RwSignal<String>,
     url: RwSignal<String>,
     env: RwSignal<String>,
     headers: RwSignal<String>,
@@ -4302,6 +4327,7 @@ impl McpPanel {
             transport: text(),
             command: text(),
             args: text(),
+            args_opened: text(),
             url: text(),
             env: text(),
             headers: text(),
@@ -4356,7 +4382,9 @@ impl McpPanel {
             "stdio".to_owned()
         });
         self.command.set(entry.command.clone().unwrap_or_default());
-        self.args.set(entry.args.join("\n"));
+        let args = entry.args.join("\n");
+        self.args_opened.set(args.clone());
+        self.args.set(args);
         self.url.set(entry.url.clone().unwrap_or_default());
         self.env.set(
             entry
@@ -4416,7 +4444,7 @@ impl McpPanel {
     /// Puts what the form shows into `entry`. A transport takes only its own
     /// settings.
     fn fill(&self, entry: &mut super::settings_data::Entry) -> Result<(), String> {
-        for name in ["command", "args", "env", "url", "headers"] {
+        for name in ["command", "env", "url", "headers"] {
             entry.remove(name);
         }
         if self.transport.get() == "http" {
@@ -4424,6 +4452,7 @@ impl McpPanel {
             if !is_http_url(&url) {
                 return Err(URL_WRONG.to_owned());
             }
+            put(entry, "args", None);
             put(entry, "url", unless_empty(url));
             put(
                 entry,
@@ -4436,7 +4465,7 @@ impl McpPanel {
                 return Err("Set the command that starts the server.".to_owned());
             }
             put(entry, "command", unless_empty(command));
-            put(entry, "args", unless_empty(filled_lines(&self.args.get())));
+            put_args(entry, &self.args.get(), &self.args_opened.get());
             put(entry, "env", unless_empty(variables(&self.env.get())?));
         }
         let disabled = self.disabled.get().then(|| serde_json::json!(true));

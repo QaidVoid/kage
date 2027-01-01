@@ -344,6 +344,12 @@ fn click(app: &mut App, state: &AppState, text: &str) -> Vec<Value> {
 
 /// Clicks the middle of `rect`. Returns what that asked the engine.
 fn click_at(app: &mut App, state: &AppState, rect: Rect) -> Vec<Value> {
+    press_at(app, rect);
+    sync(app, state)
+}
+
+/// Clicks the middle of `rect` and leaves what that asked unanswered.
+fn press_at(app: &mut App, rect: Rect) {
     let position = Point {
         x: (rect.x0 + rect.x1) / 2.0,
         y: (rect.y0 + rect.y1) / 2.0,
@@ -362,7 +368,6 @@ fn click_at(app: &mut App, state: &AppState, rect: Rect) -> Vec<Value> {
         position,
         button: PointerButton::Primary,
     });
-    sync(app, state)
 }
 
 /// Presses `key` with `modifiers` and lets it go.
@@ -637,6 +642,59 @@ fn an_acp_agent_keeps_an_argument_with_spaces() {
         write["value"]["args"],
         json!(["-c", "read line; printf ok"])
     );
+}
+
+#[test]
+fn saving_a_form_keeps_arguments_that_lines_cannot_show() {
+    let args = json!(["-c", "import x\nrun()", "", " a "]);
+    let saved = json!({"command": "python", "args": args});
+    for path in [["mcp", "servers", "local"], ["acp", "agents", "codex"]] {
+        write_config(&path.map(Value::from), Some(saved.clone()));
+    }
+    let (mut app, state) = mount_at(3);
+    click(&mut app, &state, "local");
+    type_over(&mut app, &state, "python", "python3");
+    let writes = click(&mut app, &state, "Save");
+    assert_eq!(
+        written(&writes, &json!(["mcp", "servers", "local"])),
+        &json!({"command": "python3", "args": args})
+    );
+
+    state.settings_section.set(2);
+    sync(&mut app, &state);
+    click(&mut app, &state, "acp:codex");
+    let writes = click(&mut app, &state, "Save");
+    let saved = written(&writes, &json!(["acp", "agents", "codex"]));
+    assert_eq!(saved["args"], args);
+}
+
+#[test]
+fn an_agent_changed_elsewhere_opens_with_its_new_command() {
+    let (mut app, state) = mount();
+    let path = json!(["acp", "agents", "codex", "command"]);
+    write_config(path.as_array().expect("a path"), Some(json!("bash")));
+    state.store.borrow_mut().absorb(Frame::Notification {
+        method: "_kage/config/changed".to_owned(),
+        params: json!({}),
+    });
+    sync(&mut app, &state);
+    assert!(find(&app, "bash -c read line; printf ok").is_some());
+    click(&mut app, &state, "acp:codex");
+    let writes = click(&mut app, &state, "Save");
+    let saved = written(&writes, &json!(["acp", "agents", "codex"]));
+    assert_eq!(saved["command"], "bash");
+}
+
+#[test]
+fn a_provider_keeps_its_key_when_it_cannot_be_deleted() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "kept");
+    let delete = find(&app, "Delete").expect("the button");
+    press_at(&mut app, delete);
+    refuse_write(&mut app, &state);
+    assert!(find(&app, "Not saved: the file is read-only").is_some());
+    let source = CONFIG.with(|config| config.borrow()["providerKeys"]["kept"]["source"].clone());
+    assert_eq!(source, "auth");
 }
 
 #[test]

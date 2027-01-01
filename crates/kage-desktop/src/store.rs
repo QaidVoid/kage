@@ -37,6 +37,9 @@ use std::path::Path;
 use crate::timing::{SessionTimes, Timings};
 use crate::transport::{Link, State};
 
+/// Why a form could not save without a link.
+const LINK_LOST: &str = "The connection was lost";
+
 /// The most transcript items opening a session replays. Older items
 /// arrive in pages of [`HISTORY_PAGE`] as the view nears the top, so a
 /// long session opens at once and holds only what was scrolled through.
@@ -468,6 +471,9 @@ pub struct Store {
     /// The writes of [`Store::config_set`] and [`Store::config_list`] the
     /// engine has not answered.
     config_writes: HashSet<u64>,
+    /// The keys to save once a write of [`Store::provider_submit`] landed,
+    /// by its request: the provider and its key, or none to remove it.
+    keys_after: HashMap<u64, (String, Option<String>)>,
     /// The write of the mode new sessions start in, until the engine sent
     /// what a new session starts with after it.
     mode_write: Option<u64>,
@@ -603,6 +609,7 @@ impl Store {
             writes: HashMap::new(),
             option_writes: HashSet::new(),
             config_writes: HashSet::new(),
+            keys_after: HashMap::new(),
             mode_write: None,
             shortcut_writes: HashSet::new(),
             shortcuts: Shortcuts::default(),
@@ -1502,6 +1509,9 @@ impl Store {
                     if let Some(outcome) = self.writes.get_mut(request) {
                         *outcome = Some(Ok(()));
                     }
+                    if let Some((provider, key)) = self.keys_after.remove(request) {
+                        self.save_key(&provider, key);
+                    }
                     if let Some(host) = HostPrefs::read(config) {
                         self.follow_host_prefs(host);
                     }
@@ -1558,6 +1568,7 @@ impl Store {
                     }
                     self.option_writes.remove(request);
                     self.config_writes.remove(request);
+                    self.keys_after.remove(request);
                     self.mode_write.take_if(|write| write == request);
                     let refused = self.resending.take_if(|it| it.request == *request);
                     if let Some(refused) = refused {
@@ -1907,6 +1918,10 @@ impl Store {
             self.completion = Completion::default();
             self.asked.clear();
             self.forget_writes();
+            self.keys_after.clear();
+            for outcome in self.writes.values_mut().filter(|it| it.is_none()) {
+                *outcome = Some(Err(LINK_LOST.to_owned()));
+            }
             self.closing.clear();
             self.deleting.clear();
         }
@@ -2719,7 +2734,8 @@ impl Store {
         self.mode_write.is_none()
     }
 
-    /// Stops waiting for answers that a lost link cannot bring.
+    /// Stops holding back what the engine says for answers that a lost link
+    /// cannot bring.
     fn forget_writes(&mut self) {
         self.option_writes.clear();
         self.config_writes.clear();
@@ -2729,10 +2745,41 @@ impl Store {
     /// Writes the user config like [`Store::config_set`], for a form that
     /// says itself what became of it: [`Store::write_outcome`] reports it
     /// under the returned id.
-    pub fn config_submit(&mut self, path: &[&str], value: Option<serde_json::Value>) -> u64 {
+    ///
+    /// # Errors
+    ///
+    /// Says that the connection was lost, and writes nothing, while there
+    /// is none.
+    pub fn config_submit(
+        &mut self,
+        path: &[&str],
+        value: Option<serde_json::Value>,
+    ) -> Result<u64, String> {
+        if !self.connect.is_connected() {
+            return Err(LINK_LOST.to_owned());
+        }
         let request = self.client.config_set(self.active.as_deref(), path, value);
         self.writes.insert(request, None);
-        request
+        Ok(request)
+    }
+
+    /// Writes the user config like [`Store::config_submit`]. Once that
+    /// landed, and not before, it saves `key` as `provider`'s API key, or
+    /// removes the saved one when `key` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// The same as of [`Store::config_submit`].
+    pub fn provider_submit(
+        &mut self,
+        path: &[&str],
+        value: Option<serde_json::Value>,
+        provider: &str,
+        key: Option<String>,
+    ) -> Result<u64, String> {
+        let request = self.config_submit(path, value)?;
+        self.keys_after.insert(request, (provider.to_owned(), key));
+        Ok(request)
     }
 
     /// The keys as the host last sent them, or the built-in ones.
@@ -5690,6 +5737,20 @@ mod tests {
     }
 
     #[test]
+    fn a_form_learns_that_the_connection_was_lost() {
+        let mut store = welcome_store();
+        let path = ["mcp", "servers", "web"];
+        let write = store.config_submit(&path, None).expect("there is a link");
+        assert_eq!(store.write_outcome(write), None);
+        store.set_connect(State::Closed);
+        let lost = Err("The connection was lost".to_owned());
+        assert_eq!(store.write_outcome(write), Some(&lost));
+        let _ = store.take_outgoing();
+        assert!(store.config_submit(&path, None).is_err());
+        assert!(store.take_outgoing().is_empty(), "nothing is sent later");
+    }
+
+    #[test]
     fn what_kage_refuses_says_why() {
         let mut store = welcome_store();
         let broken = "/c/kage.config.stav:3:9: expected a value";
@@ -5721,6 +5782,7 @@ mod tests {
             [format!("The setting was not saved: {broken}")]
         );
         let write = store.config_submit(&["mcp", "servers", "web"], None);
+        let write = write.expect("there is a link");
         assert!(refuse(&mut store, "_kage/config/set").is_empty());
         assert_eq!(
             store.write_outcome(write),

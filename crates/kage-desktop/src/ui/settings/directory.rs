@@ -16,7 +16,8 @@ use super::super::kage_palette::{
     KAGE_INK_STRONG, KAGE_LINE, KAGE_MUTED, KAGE_SUBTLE,
 };
 use super::super::theme::FOCUS_INSIDE;
-use super::{Press, ProviderPanel, form_button, framed, note, settings_box, settings_row};
+use super::{Press, ProviderPanel, form_button, note, settings_box, settings_row};
+use crate::ui::controls::framed;
 
 /// The picker's state, shared by its closures.
 #[derive(Clone)]

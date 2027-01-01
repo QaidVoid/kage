@@ -23,6 +23,7 @@ use smudge::widgets::Toasts;
 
 use super::StoreCell;
 use super::bridge::AppState;
+use super::controls::framed;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DONE, KAGE_DONE_SOFT, KAGE_FAINT, KAGE_FILL,
     KAGE_INK_STRONG, KAGE_MUTED, KAGE_SUBTLE, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_SOFT,
@@ -375,15 +376,7 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
                     left: 0.0,
                 }),
         )
-        .child(
-            text_input(text.clone())
-                .placeholder(GOAL_PLACEHOLDER)
-                .on_key_first(on_key)
-                .padding_xy(Size {
-                    width: 6.0,
-                    height: 5.0,
-                }),
-        )
+        .child(framed(text_input(text.clone()).placeholder(GOAL_PLACEHOLDER)).on_key_first(on_key))
         .child(
             row()
                 .justify_content(Justify::End)
@@ -876,19 +869,15 @@ fn package_card(
             card(PACKAGE_W, title, badge("pen-line"))
                 .font_size(13.0)
                 .child(
-                    text_input(text)
-                        .placeholder(placeholder.clone())
-                        .padding_xy(Size {
-                            width: 6.0,
-                            height: 5.0,
-                        })
-                        .on_key_first(move |event| {
+                    framed(text_input(text).placeholder(placeholder.clone())).on_key_first(
+                        move |event| {
                             if event.pressed && !event.repeat && event.key == Key::Enter {
                                 enter();
                                 return Handled::Yes;
                             }
                             Handled::No
-                        }),
+                        },
+                    ),
                 )
                 .child(buttons(
                     foot_button("Cancel".to_owned(), false, dismiss),
@@ -905,12 +894,8 @@ fn package_card(
             card(PACKAGE_W, title, badge("pen-line"))
                 .font_size(13.0)
                 .child(
-                    text_area(text)
+                    framed(text_area(text))
                         .height(px(PACKAGE_EDITOR_H))
-                        .padding_xy(Size {
-                            width: 6.0,
-                            height: 5.0,
-                        })
                         .on_key_first(move |event| {
                             let modifiers = event.modifiers;
                             if event.pressed

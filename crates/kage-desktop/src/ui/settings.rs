@@ -33,7 +33,7 @@ use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DANGER, KAGE_DANGER_BD, KAGE_DANGER_SOFT,
     KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_LINE_STRONG,
     KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SEND_BG, KAGE_SEND_ICON,
-    KAGE_SIDEBAR, KAGE_SUBTLE, KAGE_SUNKEN, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
+    KAGE_SIDEBAR, KAGE_SUBTLE, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
 };
 use crate::prefs::Prefs;
 use crate::theme::ThemeChoice;
@@ -43,6 +43,7 @@ use crate::transport::stdio::engine_program;
 mod directory;
 
 use super::bridge::{AppState, McpRow, OptionRow, ProviderRow, ToolRuleRow};
+use super::controls::framed;
 #[cfg(not(target_arch = "wasm32"))]
 use super::images;
 use super::settings_data::{
@@ -1574,22 +1575,6 @@ pub(super) fn form_button(
         .cursor(Cursor::Pointer)
         .on_press(on_press)
         .child(label(text).font_size(12.5).text_color(ink))
-}
-
-/// Frames a settings text field: a sunken fill and a hairline that turns
-/// to the accent while the field has focus.
-fn framed<W: smudge::core::widget::Widget>(field: Element<W>) -> Element<W> {
-    field
-        .width(pct(100.0))
-        .padding_xy(Size {
-            width: 10.0,
-            height: 6.0,
-        })
-        .background(KAGE_SUNKEN)
-        .border(1.0)
-        .border_color(KAGE_LINE)
-        .corner_radius(8.0)
-        .focused(|patch| patch.border_color(KAGE_ACCENT))
 }
 
 /// The asymmetric sidebar and canvas in each theme preview.
@@ -5031,8 +5016,7 @@ fn rules_group(
                         height: 4.0,
                     })
                     .child(
-                        text_input(text.clone())
-                            .placeholder(example)
+                        framed(text_input(text.clone()).placeholder(example))
                             .width(px(300.0))
                             .max_width(pct(100.0))
                             .autofocus()
@@ -5485,8 +5469,7 @@ fn rule_patterns(store: &Rc<StoreCell>, rule: &ToolRuleRow, deny: bool) -> Eleme
                     })
                     .align_items(Align::Center)
                     .child(
-                        text_input(text.clone())
-                            .placeholder("Pattern, then Enter")
+                        framed(text_input(text.clone()).placeholder("Pattern, then Enter"))
                             .width(px(170.0))
                             .autofocus()
                             .on_key_first(move |event| match event.key {

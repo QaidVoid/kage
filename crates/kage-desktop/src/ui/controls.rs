@@ -52,6 +52,31 @@ pub(super) fn breaking_text(text: String) -> Element<RichText> {
     rich_text(spans).overflow_wrap_anywhere(true)
 }
 
+/// Frames a text field: a sunken fill and a hairline that turns
+/// to the accent while the field has focus.
+pub(super) fn framed<W: smudge::core::widget::Widget>(field: Element<W>) -> Element<W> {
+    field
+        .width(pct(100.0))
+        .padding_xy(Size {
+            width: 10.0,
+            height: 6.0,
+        })
+        .background(KAGE_SUNKEN)
+        .border(1.0)
+        .border_color(KAGE_LINE)
+        .corner_radius(8.0)
+        .focused(|patch| patch.border_color(KAGE_ACCENT))
+}
+
+/// [`framed`] for a field that shares its row, which takes the room its
+/// neighbors leave.
+pub(super) fn framed_in_row<W: smudge::core::widget::Widget>(field: Element<W>) -> Element<W> {
+    framed(field)
+        .width(Length::Auto)
+        .grow(1.0)
+        .min_width(px(0.0))
+}
+
 /// A view with text to select, which drops its selection when the
 /// keyboard focus leaves it. A selection scope of smudge keeps its marks
 /// until someone clicks into it again, so the view is built anew.

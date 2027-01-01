@@ -36,6 +36,7 @@ use smudge::markdown::{MarkdownSource, markdown_blocks};
 use smudge::prelude::*;
 use smudge::text::{Span, SpanStyle, rich_text, text_area};
 
+use super::controls::framed_in_row;
 use super::edit_diff::{Changes, ask_change, change_view};
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_DANGER, KAGE_FILL, KAGE_GHOST, KAGE_INK, KAGE_INK_STRONG, KAGE_MUTED, KAGE_OK,
@@ -1674,19 +1675,19 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
         let pressed = open.clone();
         let entered = open.clone();
         let typing = open.view.typing.clone();
-        let field = text_input(open.draft.answer.clone())
-            .placeholder("Reject with feedback...")
-            .grow(1.0)
-            .on_focus_within(move |focused| typing.set(focused))
-            .on_key_first(move |event| {
-                use smudge::core::input::{Handled, Key};
-                if event.pressed && event.key == Key::Enter {
-                    entered.send_words();
-                    Handled::Yes
-                } else {
-                    Handled::No
-                }
-            });
+        let field = framed_in_row(
+            text_input(open.draft.answer.clone()).placeholder("Reject with feedback..."),
+        )
+        .on_focus_within(move |focused| typing.set(focused))
+        .on_key_first(move |event| {
+            use smudge::core::input::{Handled, Key};
+            if event.pressed && event.key == Key::Enter {
+                entered.send_words();
+                Handled::Yes
+            } else {
+                Handled::No
+            }
+        });
         body = body.child(
             row()
                 .gap(ROW_GAP)
@@ -1714,12 +1715,7 @@ fn approval_field(open: &OpenAsk, what: ApprovalField) -> AnyElement {
     let typing = open.view.typing.clone();
     let entered = open.clone();
     let pressed = open.clone();
-    let field = text_area(open.draft.text.clone())
-        .min_lines(1)
-        .grow(1.0)
-        .padding(px(8.0))
-        .background(ColorToken::SURFACE_HOVER)
-        .corner_radius(4.0)
+    let field = framed_in_row(text_area(open.draft.text.clone()).min_lines(1))
         .autofocus()
         .on_focus_within(move |focused| typing.set(focused))
         .on_key_first(move |event| {
@@ -1777,21 +1773,21 @@ fn question_body(open: &OpenAsk, question: &QuestionPrompt) -> AnyElement {
 
     let typing = open.view.typing.clone();
     let entered = open.clone();
-    let field = text_input(open.draft.answer.clone())
-        .placeholder("Answer in your own words...")
-        .grow(1.0)
-        .on_focus_within(move |focused| typing.set(focused))
-        .on_key_first({
-            let question = question.clone();
-            move |event| {
-                use smudge::core::input::{Handled, Key};
-                if !event.pressed || event.key != Key::Enter {
-                    return Handled::No;
-                }
-                entered.send_answer(&question);
-                Handled::Yes
+    let field = framed_in_row(
+        text_input(open.draft.answer.clone()).placeholder("Answer in your own words..."),
+    )
+    .on_focus_within(move |focused| typing.set(focused))
+    .on_key_first({
+        let question = question.clone();
+        move |event| {
+            use smudge::core::input::{Handled, Key};
+            if !event.pressed || event.key != Key::Enter {
+                return Handled::No;
             }
-        });
+            entered.send_answer(&question);
+            Handled::Yes
+        }
+    });
     let mut actions = row().gap(ROW_GAP).align_items(Align::Center).child(field);
 
     if question.multi_select {

@@ -17,6 +17,7 @@ use smudge::widgets::{Toast, ToastKind};
 
 use super::LinkSlot;
 use super::bridge::AppState;
+use super::controls::framed_in_row;
 use super::overlays::INSTALL_COMMANDS;
 use crate::transport::State;
 use crate::transport::stdio::StdioTransport;
@@ -281,10 +282,9 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                                 height: 0.0,
                             })
                             .child(
-                                text_input(path.clone())
-                                    .placeholder("/path/to/kage")
-                                    .grow(1.0)
-                                    .min_width(px(0.0))
+                                framed_in_row(
+                                    text_input(path.clone()).placeholder("/path/to/kage"),
+                                )
                                     .on_key_first({
                                 let path = path.clone();
                                 move |event| {

@@ -62,7 +62,7 @@ pub(crate) fn connect() -> Result<UnixStream, Unavailable> {
 }
 
 fn start() -> Result<Child, Unavailable> {
-    let exe = std::env::current_exe()
+    let exe = crate::paths::own_program()
         .map_err(|e| Unavailable::Failed(format!("cannot find kage: {e}")))?;
     let mut command = Command::new(exe);
     command
@@ -71,6 +71,8 @@ fn start() -> Result<Child, Unavailable> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log_file().map_or_else(|_| Stdio::null(), Stdio::from));
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut command, "kage");
     if let Some(idle) = std::env::var("KAGE_HOST_IDLE_SECS")
         .ok()
         .filter(|idle| idle.parse::<u64>().is_ok_and(|secs| secs > 0))

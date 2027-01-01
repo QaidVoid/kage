@@ -660,7 +660,7 @@ fn program() -> Result<PathBuf, String> {
     if let Some(named) = std::env::var_os("KAGE_RPC_BIN") {
         return Ok(PathBuf::from(named));
     }
-    std::env::current_exe().map_err(|error| format!("cannot find this kage: {error}"))
+    crate::paths::own_program().map_err(|error| format!("cannot find this kage: {error}"))
 }
 
 /// Spawns `program args` with piped stdio and starts the reader and

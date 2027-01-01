@@ -151,8 +151,12 @@ impl Env {
     }
 
     fn rpc_with_args(&self, args: &[&str], extra: &[(&str, &str)]) -> Rpc {
+        self.rpc_by(Command::new(env!("CARGO_BIN_EXE_kage")), args, extra)
+    }
+
+    /// `kage rpc` with `args`, where `command` runs kage.
+    fn rpc_by(&self, mut command: Command, args: &[&str], extra: &[(&str, &str)]) -> Rpc {
         let root = self.dir.path();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kage"));
         command
             .arg("rpc")
             .args(args)
@@ -945,6 +949,23 @@ fn a_config_env_override_runs_a_private_engine() {
     );
     assert!(private.close().success());
     assert!(terminate(&mut host).success());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kage_without_a_file_of_its_own_still_starts_the_shared_host() {
+    let env = Env::new();
+    let gone = env.dir.path().join("kage");
+    std::fs::copy(env!("CARGO_BIN_EXE_kage"), &gone).unwrap();
+    let mut shell = Command::new("/bin/sh");
+    let run = r#"exec 3< "$0" && rm "$0" && exec /proc/self/fd/3 "$@""#;
+    shell.args(["-c", run]).arg(&gone);
+    let mut rpc = env.rpc_by(shell, &[], &[]);
+    rpc.request("initialize", json!({"protocolVersion": 1}));
+    assert!(!gone.exists());
+    let host = env.record().expect("a host runs")["pid"].as_u64().unwrap();
+    assert_ne!(host, u64::from(rpc.child.id()));
+    assert!(rpc.close().success());
 }
 
 #[test]

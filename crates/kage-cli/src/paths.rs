@@ -24,6 +24,19 @@ pub(crate) fn state_root() -> Result<PathBuf, String> {
     kage_core::config::Config::state_dir().ok_or_else(|| "no home directory".to_owned())
 }
 
+/// The program that runs this process, to start another kage like it.
+///
+/// It may have no file any more: a package can run it from memory, and an
+/// update replaces it. Linux still starts such a program by the link the
+/// kernel keeps to it.
+pub(crate) fn own_program() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if cfg!(target_os = "linux") && !exe.exists() {
+        return Ok(PathBuf::from("/proc/self/exe"));
+    }
+    Ok(exe)
+}
+
 /// Where the files each turn changes are kept, unless `sessions` turns
 /// that off.
 pub(crate) fn checkpoints_dir(sessions: &kage_core::config::SessionsConfig) -> Option<PathBuf> {

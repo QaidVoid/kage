@@ -52,13 +52,26 @@ pub fn engine_program(saved: Option<&str>) -> String {
         .unwrap_or_else(|| "kage".to_owned())
 }
 
-/// The `kage` beside this executable: in the release archive's folder,
-/// in `Kage.app/Contents/MacOS`, or in the onelf bundle's `bin/`.
+/// The `kage` beside this executable, in the release archive's folder or in
+/// `Kage.app/Contents/MacOS`, or else the onelf package that holds both.
 #[must_use]
 pub fn bundled_engine() -> Option<PathBuf> {
+    if let Some(package) = own_package() {
+        return Some(package);
+    }
     let exe = std::env::current_exe().ok()?;
     let engine = exe.with_file_name(format!("kage{}", std::env::consts::EXE_SUFFIX));
     is_executable(&engine).then_some(engine)
+}
+
+/// The onelf package this app runs from while it has no file of its own:
+/// onelf runs a program that needs no libraries from memory. Started under
+/// the name `kage`, the package runs the `kage` it holds.
+fn own_package() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let in_memory = exe.to_str()?.starts_with("/memfd:");
+    let package = std::env::var_os("ONELF_EXEC").filter(|_| in_memory)?;
+    Some(package.into())
 }
 
 /// Everything the threads and the handle share.
@@ -173,7 +186,8 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Spawns `program args` with piped stdio. On Windows the child gets
+/// Spawns `program args` with piped stdio, under the name `kage` when it
+/// is the package the app runs from. On Windows the child gets
 /// no console: the desktop has none to inherit, so a console
 /// subsystem engine would otherwise flash a console window whose
 /// closing kills the engine. Its stderr goes to the null device,
@@ -185,6 +199,11 @@ fn spawn_engine(program: &Path, args: &[String]) -> std::io::Result<Child> {
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
+    #[cfg(unix)]
+    if own_package().as_deref() == Some(program) {
+        use std::os::unix::process::CommandExt as _;
+        command.arg0("kage");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;

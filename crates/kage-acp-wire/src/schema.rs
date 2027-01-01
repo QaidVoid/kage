@@ -280,6 +280,8 @@ pub struct KageAgentInfo {
     /// The directory a session opened with an empty `cwd` runs in: the
     /// server's working directory. A client that knows no directory of
     /// its own, such as a browser, names its sessions' project by it.
+    /// Absent when the server was started in no project, as one that
+    /// several clients share is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// The config options a new session opens with, so a client can

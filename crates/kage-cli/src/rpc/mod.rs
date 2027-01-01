@@ -1173,9 +1173,7 @@ impl Agent for CliAcpAgent {
                 kage: Some(KageAgentInfo {
                     services: None,
                     display: None,
-                    cwd: std::env::current_dir()
-                        .ok()
-                        .map(|dir| dir.display().to_string()),
+                    cwd: host::project_dir().map(|dir| dir.display().to_string()),
                     config_options: self.default_options(),
                     external_sessions: external::SUPPORTED,
                 }),

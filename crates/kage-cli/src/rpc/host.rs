@@ -956,6 +956,14 @@ fn startup_options(config: &Config) -> (LoopConfig, Option<ThinkingLevel>) {
     (loop_cfg, thinking)
 }
 
+/// The project this process was started in. A host the clients share runs
+/// in `/`, which is no project.
+pub(super) fn project_dir() -> Option<PathBuf> {
+    std::env::current_dir()
+        .ok()
+        .filter(|dir| dir.parent().is_some())
+}
+
 /// Everything an engine session for `cwd` on `model` runs with, including
 /// the client's MCP `servers` and the plugin runtime of its project from
 /// `projects`. Its shell commands, stdio servers and plugin processes start
@@ -976,7 +984,9 @@ fn session_spec(
     client_system: Option<&str>,
 ) -> Result<(SessionSpec, Option<Arc<PluginRuntime>>), RpcError> {
     let workdir = if cwd.is_empty() {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        project_dir()
+            .or_else(std::env::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
     } else {
         PathBuf::from(cwd)
     };

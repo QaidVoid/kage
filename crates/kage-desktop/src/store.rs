@@ -583,18 +583,25 @@ impl Store {
     }
 
     /// The directory a new session opens in: the project the user
-    /// picked, else the shell's own, else the engine's when the shell
-    /// has none, as in a browser.
+    /// picked, else the shell's own. A browser has none, so it takes the
+    /// engine's, or the one of the newest session when the engine runs
+    /// for every project.
     #[must_use]
     pub fn session_dir(&self) -> Option<&str> {
         if let Some(project) = &self.project {
             return Some(project);
         }
-        if self.cwd.is_empty() {
-            self.state().agent_cwd.as_deref()
-        } else {
-            Some(&self.cwd)
+        if !self.cwd.is_empty() {
+            return Some(&self.cwd);
         }
+        let newest = || {
+            let listed = self.state().directory.iter();
+            listed
+                .filter(|info| !info.cwd.is_empty())
+                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                .map(|info| info.cwd.as_str())
+        };
+        self.state().agent_cwd.as_deref().or_else(newest)
     }
 
     /// What session `id` and every agent under it have spent, as far
@@ -1816,7 +1823,7 @@ impl Store {
     /// Opens a fresh session in the store's directory, which `prompt`
     /// starts once it is open.
     fn open_new(&mut self, prompt: Option<Draft>) {
-        let dir = self.project.clone().unwrap_or_else(|| self.cwd.clone());
+        let dir = self.session_dir().unwrap_or_default().to_owned();
         let selected = self
             .held
             .options
@@ -5105,6 +5112,29 @@ mod tests {
             result: listed(&["c", "b"]),
         });
         assert_eq!(ids(&store), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_browser_starts_in_the_folder_of_the_newest_session() {
+        let mut store = Store::new("", false);
+        store.set_connect(State::Connected);
+        run_commands(&mut store);
+        store.absorb(init_answer(Some("0.1.0"), true, true));
+        let id = request_of(&store.take_outgoing(), "session/list");
+        store.absorb(Frame::Success {
+            id: RequestId::Number(id),
+            result: serde_json::json!({"sessions": [
+                {"sessionId": "a", "cwd": "/old", "updatedAt": "2026-12-30T10:00:00Z"},
+                {"sessionId": "b", "cwd": "/new", "updatedAt": "2026-12-31T10:00:00Z"},
+            ]}),
+        });
+        assert_eq!(store.session_dir(), Some("/new"));
+        store.new_session();
+        let asked = store.take_outgoing();
+        let new = asked.iter().map(Frame::to_value);
+        let new = new.filter(|frame| frame["method"] == "session/new");
+        let cwds: Vec<_> = new.map(|frame| frame["params"]["cwd"].clone()).collect();
+        assert_eq!(cwds, ["/new"]);
     }
 
     #[test]

@@ -548,6 +548,8 @@ pub struct Store {
     waiting: BTreeMap<u64, Wait>,
     /// Whether the engine took each answered write of a form, by request id.
     writes: HashMap<u64, Result<(), String>>,
+    /// The writes on their way whose form does not follow them any more.
+    left_writes: HashSet<u64>,
     /// The write of the mode new sessions start in, until the engine sent
     /// what a new session starts with after it.
     mode_write: Option<u64>,
@@ -685,6 +687,7 @@ impl Store {
             config_error: None,
             waiting: BTreeMap::new(),
             writes: HashMap::new(),
+            left_writes: HashSet::new(),
             mode_write: None,
             shortcuts: Shortcuts::default(),
             shortcuts_rev: 0,
@@ -3008,6 +3011,9 @@ impl Store {
         let why = error.message.clone();
         match wait {
             Wait::Form { form, .. } => {
+                if self.left_writes.remove(&form) {
+                    self.say_failed("The settings were not saved", &why);
+                }
                 self.writes.insert(form, Err(why));
             }
             Wait::Setting => {
@@ -3086,6 +3092,7 @@ impl Store {
             let request = self.client.auth_set(&provider, key);
             self.wait(request, Wait::Form { form, key: None });
         } else {
+            self.left_writes.remove(&form);
             self.writes.insert(form, Ok(()));
         }
     }
@@ -3140,6 +3147,14 @@ impl Store {
     #[must_use]
     pub fn write_outcome(&self, id: u64) -> Option<&Result<(), String>> {
         self.writes.get(&id)
+    }
+
+    /// Makes a note say when the write `id` fails, because its form does not
+    /// say it any more.
+    pub fn leave_write(&mut self, id: u64) {
+        if !self.writes.contains_key(&id) {
+            self.left_writes.insert(id);
+        }
     }
 
     /// Asks the engine to list `provider`'s models; the answer lands

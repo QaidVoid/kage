@@ -806,6 +806,21 @@ fn a_provider_keeps_its_key_when_it_cannot_be_deleted() {
 }
 
 #[test]
+fn a_save_that_fails_after_its_form_closed_is_still_reported() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "kept");
+    let save = find(&app, "Save").expect("the button");
+    press_at(&mut app, save);
+    let back = find(&app, "Back").expect("the button");
+    press_at(&mut app, back);
+    app.frame();
+    refuse_write(&mut app, &state);
+    let notes = state.store.borrow_mut().take_notes();
+    let said = "The settings were not saved: the file is read-only";
+    assert!(notes.iter().any(|note| note.text == said), "{notes:?}");
+}
+
+#[test]
 fn a_new_acp_agent_under_a_name_already_taken_is_refused() {
     let (mut app, state) = mount();
     click(&mut app, &state, "Add provider");

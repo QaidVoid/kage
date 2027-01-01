@@ -1389,19 +1389,28 @@ impl SaveLine {
     /// Says nothing, as on a form that was just opened.
     fn clear(&self) {
         self.error.set(None);
-        self.request.set(None);
+        self.leave();
     }
 
     /// Says why the form cannot be saved.
     fn refuse(&self, why: impl Into<String>) {
-        self.request.set(None);
+        self.leave();
         self.error.set(Some(why.into()));
     }
 
     /// Follows the write `request`.
     fn sent(&self, request: u64) {
+        self.leave();
         self.error.set(None);
         self.request.set(Some(request));
+    }
+
+    /// Follows its write no longer, so a note says when that fails.
+    fn leave(&self) {
+        if let Some(request) = self.request.read(|request| *request) {
+            self.request.set(None);
+            self.store.borrow_mut().leave_write(request);
+        }
     }
 
     /// The line, and whether it is about something that went wrong.
@@ -1418,8 +1427,11 @@ impl SaveLine {
         }
     }
 
-    /// The line under a form, while there is something to say.
+    /// The line under a form, while there is something to say. The form
+    /// takes it along when it closes.
     fn view(&self) -> AnyElement {
+        let left = self.clone();
+        Owner::on_cleanup(move || left.leave());
         let (shown, line, tone) = (self.clone(), self.clone(), self.clone());
         show(
             move || shown.text().is_some(),

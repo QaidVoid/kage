@@ -25,6 +25,16 @@ stays with what is on screen rather than the session's length.
 Every session keeps the place you scrolled to, and follows its end while
 you have not scrolled up. Sending a prompt goes back to the end.
 
+Find (Ctrl+F) searches what is loaded. When older messages are not, the
+find bar says so and **Search Them Too** loads the rest of the session.
+
+## links and copying
+
+A link in an answer opens in your browser, and a link to a file of the
+project opens it in the Files tab. Each code block has a **Copy** button.
+Point at an answer or at one of your messages for a button that copies all
+of it. An answer is copied as Markdown, tables included.
+
 A session you switch away from lets go of its transcript once nothing
 in it is under way. It stays open and its sidebar row keeps up with
 it, and coming back to it loads its latest 256 items again, with

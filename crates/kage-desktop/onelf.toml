@@ -1,7 +1,10 @@
 # onelf recipe for packing kage-desktop into one portable binary.
-# The release workflow copies the release binary to AppDir/bin, drops
-# this file beside it, writes the release's version over the
-# placeholder below, and runs `onelf build AppDir`.
+# .github/scripts/pack-onelf.sh lays out the AppDir, writes the version
+# over the placeholder below and runs `onelf build` on it.
+#
+# Both programs are static, so there is nothing to bundle and the app runs
+# from memory, without a FUSE mount. The package picks its program by the
+# name it is started with, and the app starts it again as `kage`.
 [package]
 name = "kage-desktop"
 command = "bin/kage-desktop"
@@ -10,31 +13,15 @@ version = "0.0.0"
 description = "Desktop client for the kage coding agent"
 license = "MIT"
 homepage = "https://github.com/QaidVoid/kage"
+# The commands the agent runs may call sudo, which does nothing inside a
+# user namespace.
+needs-setuid = true
+
+[[entrypoint]]
+name = "kage"
+path = "bin/kage"
 
 # 256 KiB blocks pack about 6% smaller than onelf's 64 KiB default.
 [compression]
 level = 22
 block-size = 262144
-
-# The window draws on the CPU through softbuffer, so no GL stack rides
-# along. onelf's launch resolver weighs each bundled library against the
-# host's copy and takes the newer.
-[bundle]
-strip = true
-scan-dlopen = true
-# The scan does not see every library the window loads at runtime:
-# winit, softbuffer and the text stack open these, and libXrender and
-# freetype come in as their dependencies.
-include = [
-  "libwayland-client.so.0",
-  "libX11-xcb.so.1",
-  "libXcursor.so.1",
-  "libXi.so.6",
-  "libXrender.so.1",
-  "libxkbcommon-x11.so.0",
-  "libfontconfig.so.1",
-  "libfreetype.so.6",
-]
-# Nothing kage loads needs these. libdecor's GTK plugin would pull in
-# GTK 3, and freetype offers harfbuzz.
-exclude = ["libdecor", "libgtk", "libgdk", "libharfbuzz"]

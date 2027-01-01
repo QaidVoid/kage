@@ -267,15 +267,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: x86_64-linux
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - name: aarch64-linux
-            os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-          - { name: aarch64-macos, os: macos-latest, target: aarch64-apple-darwin }
-          - { name: x86_64-macos, os: macos-latest, target: x86_64-apple-darwin }
-          - { name: x86_64-windows, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: x86_64-linux, os: ubuntu-latest, target: x86_64-unknown-linux-musl, cross: true }
+          - { name: aarch64-linux, os: ubuntu-latest, target: aarch64-unknown-linux-musl, cross: true }
+          - { name: aarch64-macos, os: macos-latest, target: aarch64-apple-darwin, cross: false }
+          - { name: x86_64-macos, os: macos-latest, target: x86_64-apple-darwin, cross: false }
+          - { name: x86_64-windows, os: windows-latest, target: x86_64-pc-windows-msvc, cross: false }
     defaults:
       run:
         shell: bash
@@ -296,8 +292,18 @@ jobs:
           rustup toolchain install
           rustup target add "${{ matrix.target }}"
 
+      - name: Install cross
+        if: matrix.cross
+        run: cargo install cross --locked --version 0.2.5
+
       - name: Build
-        run: cargo build --release --locked -p kage-desktop --target "${{ matrix.target }}"
+        env:
+          # A static program that runs on any Linux.
+          RUSTFLAGS: ${{ matrix.cross && '-C target-feature=+crt-static' || '' }}
+        run: |
+          tool=cargo
+          if [ "${{ matrix.cross }}" = "true" ]; then tool=cross; fi
+          "$tool" build --release --locked -p kage-desktop --target "${{ matrix.target }}"
 
       - name: Package
         run: |
@@ -411,112 +417,73 @@ jobs:
             fi
           fi
 
+      # The onelf job packs this exact program.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.cross
+        with:
+          name: desktop-app-${{ matrix.name }}
+          path: target/${{ matrix.target }}/release/kage-desktop
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-desktop-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
 
-  # The portable Linux bundle, built in Arch exactly as the release's
-  # desktop-onelf job builds it.
+  # The portable Linux executable: the static app of the desktop job and
+  # the static `kage` in one file, which runs both from memory.
+  # .github/scripts/pack-onelf.sh packs it and checks that.
   desktop-onelf:
     name: desktop onelf ${{ matrix.name }}
-    needs: cli
+    needs: desktop
     runs-on: ${{ matrix.runner }}
-    container:
-      image: ${{ matrix.image }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: x86_64-linux
             runner: ubuntu-latest
-            image: archlinux:latest
-            onelf-sha256: 4a00ad52ef982fe26a174d256ad27ad119bab1d9cf8014d6150a8f97947f1c28
+            onelf-sha256: 055810eb9a7df496b8442e6f6d6fc731ab4385154327b34464ae7aae941de17e
           - name: aarch64-linux
             runner: ubuntu-24.04-arm
-            image: menci/archlinuxarm:latest
-            onelf-sha256: 72ffda33bad3b0572df5149c7705bd3addb13d317f24ae1f435cb68a28548d58
-    defaults:
-      run:
-        shell: bash
-        working-directory: crates/kage-desktop
+            onelf-sha256: ab194577eb706acc846e99dd69ea77f78dd70f06ab12a4f0f0c25368031c07f2
     env:
-      ONELF_VERSION: 0.4.1
-      KAGE_BUILD_SHA: ${{ github.sha }}
-      KAGE_CHANNEL: nightly
+      ONELF_VERSION: 0.6.2
     steps:
-      - name: Install Arch packages
-        working-directory: /
-        run: |
-          pacman -Syu --disable-sandbox --noconfirm --needed \
-            base-devel git curl tar xz rustup patchelf pkgconf \
-            libxcb libxkbcommon libxkbcommon-x11 wayland fontconfig \
-            libxcursor libxi libxrender xorg-server-xvfb xorg-xauth
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: engine-${{ matrix.name }}
           path: engine
 
-      - name: Toolchain
-        run: rustup toolchain install
-
-      - name: Build
-        run: cargo build --release --locked -p kage-desktop
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: desktop-app-${{ matrix.name }}
+          path: app
 
       - name: Install onelf
         run: |
-          curl -fsSL -o /usr/local/bin/onelf \
+          curl -fsSL -o "$RUNNER_TEMP/onelf" \
             "https://github.com/QaidVoid/onelf/releases/download/$ONELF_VERSION/onelf-${{ matrix.name }}"
-          echo "${{ matrix.onelf-sha256 }}  /usr/local/bin/onelf" | sha256sum -c -
-          chmod +x /usr/local/bin/onelf
+          echo "${{ matrix.onelf-sha256 }}  $RUNNER_TEMP/onelf" | sha256sum -c -
+          sudo install -m 755 "$RUNNER_TEMP/onelf" /usr/local/bin/onelf
 
       - name: Pack with onelf
         run: |
-          mkdir -p AppDir/bin AppDir/.onelf/icons AppDir/.onelf/desktop \
-            AppDir/share/icons ../../dist
-          cp ../../target/release/kage-desktop AppDir/bin/kage-desktop
-          install -m 755 ../../engine/kage AppDir/bin/kage
-          cp assets/icons/hicolor/512x512/apps/kage.png AppDir/.onelf/icons/default.png
-          cp assets/icons/hicolor/512x512/apps/kage.png AppDir/.onelf/icons/kage-desktop.png
-          cp -R assets/icons/hicolor AppDir/share/icons/hicolor
-          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=kage' \
-            'Comment=Desktop client for the kage coding agent' \
-            'Exec=kage-desktop' 'Icon=default' 'Terminal=false' \
-            'Categories=Development;' > AppDir/.onelf/desktop/default.desktop
-          for wanted in \
-            AppDir/.onelf/icons/default.png \
-            AppDir/.onelf/icons/kage-desktop.png \
-            AppDir/.onelf/desktop/default.desktop \
-            AppDir/share/icons/hicolor/512x512/apps/kage.png \
-            AppDir/bin/kage; do
-            [ -f "$wanted" ] || {
-              echo "the onelf AppDir is missing $wanted" >&2
-              exit 1
-            }
-          done
-          cp onelf.toml AppDir/onelf.toml
-          # git refuses to run in the container: the checkout is owned by
-          # a different uid there, so take the sha from the environment.
-          version="${KAGE_BUILD_SHA:0:7}"
-          sed -i "s/^version[[:space:]]*=.*/version = \"$version\"/" AppDir/onelf.toml
-          grep -qx "version = \"$version\"" AppDir/onelf.toml || {
-            echo "AppDir/onelf.toml does not name version $version" >&2
-            exit 1
-          }
-          onelf build AppDir
-          onelf verify AppDir/kage-desktop.onelf
-          mv AppDir/kage-desktop.onelf "../../dist/kage-desktop-${{ matrix.name }}.onelf"
+          mkdir -p dist
+          .github/scripts/pack-onelf.sh app/kage-desktop engine/kage "${GITHUB_SHA:0:7}" \
+            "dist/kage-desktop-${{ matrix.name }}.onelf"
 
-      # The window draws on the CPU, so Xvfb alone proves the bundle
+      # The window draws on the CPU, so Xvfb alone proves the package
       # starts and draws. The replay needs no agent or network.
-      - name: Smoke run the bundle
+      - name: Smoke run the package
         run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
           xvfb-run -a -s "-screen 0 1280x800x24" timeout 60 \
-            "../../dist/kage-desktop-${{ matrix.name }}.onelf" --replay --smoke 3000
+            "dist/kage-desktop-${{ matrix.name }}.onelf" --replay --smoke 3000
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

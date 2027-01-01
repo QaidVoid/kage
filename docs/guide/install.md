@@ -92,18 +92,26 @@ release's `kage` inside:
 | macOS, `aarch64` and `x86_64` | `kage-desktop-<arch>-macos.tar.xz` |
 | Windows, `x86_64` | `kage-desktop-x86_64-windows-setup.exe` |
 
-On Linux, the `.onelf` file is one portable executable with its
-libraries inside, so it runs on any distribution. `--onelf-integrate` adds it to your desktop's app menu:
+Both Linux files hold static programs, which need no library of the
+system and run on any distribution. The `.onelf` file is one portable
+executable, and it starts the app from memory without unpacking it.
+`--onelf-integrate` adds it to your desktop's app menu:
 
 ```bash
 chmod +x kage-desktop-x86_64-linux.onelf
 ./kage-desktop-x86_64-linux.onelf --onelf-integrate
 ```
 
-The Linux `.tar.xz` holds the bare `kage-desktop` binary, which loads
-the system's display libraries and needs glibc 2.35 or newer, and
-`kage` beside it, with a `share/` folder holding a `kage.desktop`
-entry and the hicolor icons; copy that `share/` into
+The same file is `kage` in the terminal when it is started under that
+name:
+
+```bash
+ln -s "$PWD/kage-desktop-x86_64-linux.onelf" ~/.local/bin/kage
+```
+
+The Linux `.tar.xz` holds the bare `kage-desktop` and `kage` beside
+it, with a `share/` folder holding a `kage.desktop` entry and the
+hicolor icons. Copy that `share/` into
 `~/.local/share/` to add the client to your app menu. Keep `kage`
 next to `kage-desktop` wherever you put them. The macOS `.tar.xz`
 unpacks to a `kage-desktop-<arch>-macos` folder holding `Kage.app`,

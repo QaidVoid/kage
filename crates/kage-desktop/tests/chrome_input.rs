@@ -17,6 +17,7 @@ use smudge::core::channel::UiSender;
 use smudge::core::clipboard::{Clipboard, MemoryClipboard, PastedImage, Reading};
 use smudge::core::dropped_file::DroppedFile;
 use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge::core::semantics::Checked;
 use smudge::core::window::WindowState;
 use smudge::prelude::*;
 
@@ -955,7 +956,17 @@ fn own_words_go_along_with_the_picked_choices_also_after_a_look_at_another_sessi
     let (mut app, state) = shell();
     show_question(&mut app, &state, "first", 901);
     past_type_ahead(&mut app);
-    click(&mut app, "2. [ ] Huge");
+    let ticked = |app: &App| {
+        let nodes = app.semantics_nodes();
+        let huge = nodes
+            .iter()
+            .find(|node| node.label.as_deref() == Some("Huge"));
+        huge.and_then(|node| node.checked)
+    };
+    assert_eq!(ticked(&app), Some(Checked::False));
+    click(&mut app, "Huge");
+    app.frame();
+    assert_eq!(ticked(&app), Some(Checked::True));
     click(&mut app, "Answer in your own words...");
     type_text(&mut app, "and medium");
 

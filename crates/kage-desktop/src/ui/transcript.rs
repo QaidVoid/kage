@@ -1497,23 +1497,27 @@ pub fn tool_title_parts(call: &ToolCallItem) -> (String, String) {
     let title = call.title.trim();
     let target = tool_target(call);
     let phase = phase_of(call);
+    let open = matches!(phase, ToolPhase::Queued | ToolPhase::Running);
     let ran = phase == ToolPhase::Failed && super::workbench::exit_code(call).is_some();
     let verb = match title {
         "read" | "edit" | "write" | "shell" | "grep" | "find" | "ls" | "web_fetch" => {
             tool_label::describe(title, call.input.as_ref().unwrap_or(&Value::Null))
                 .verb_for(phase, ran)
         }
+        "web_search" if open => return ("Searching the web".to_owned(), String::new()),
         "web_search" => return ("Searched the web".to_owned(), String::new()),
+        "todo_list" if open => return ("Updating todos".to_owned(), String::new()),
         "todo_list" => return ("Updated todos".to_owned(), String::new()),
-        "ask_user_question" => return asked_parts(call),
+        "ask_user_question" => return asked_parts(call, open),
         "" => return ("Tool call".to_owned(), String::new()),
         other => return (capitalize(other), target),
     };
     (verb.to_owned(), target)
 }
 
-/// How many questions the agent asked at once, and the first one.
-fn asked_parts(call: &ToolCallItem) -> (String, String) {
+/// How many questions the agent asks at once, and the first one. They are
+/// `open` until the user answered them.
+fn asked_parts(call: &ToolCallItem, open: bool) -> (String, String) {
     let questions = call
         .input
         .as_ref()
@@ -1525,9 +1529,10 @@ fn asked_parts(call: &ToolCallItem) -> (String, String) {
         .and_then(|asked| asked.get("question"))
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let verb = if open { "Asking" } else { "Asked" };
     let verb = match questions.len() {
-        0 | 1 => "Asked a question".to_owned(),
-        many => format!("Asked {many} questions"),
+        0 | 1 => format!("{verb} a question"),
+        many => format!("{verb} {many} questions"),
     };
     (verb, truncate(first, 80))
 }
@@ -2147,7 +2152,8 @@ fn compaction_row(
 /// An answered permission ask as a readable line.
 fn decision_row(subject: &str, chosen: &str, allowed: bool, feedback: Option<&str>) -> AnyElement {
     let glyph = if allowed { "\u{2713}" } else { "\u{2715}" };
-    let mut text = format!("{glyph} {subject}: {chosen}");
+    let answered = kage_client::display::answered(subject, chosen);
+    let mut text = format!("{glyph} {answered}");
     if let Some(feedback) = feedback.filter(|feedback| !feedback.trim().is_empty()) {
         text.push_str(&format!(" ({feedback})"));
     }

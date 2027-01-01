@@ -506,6 +506,14 @@ fn a_decision_shows_the_answer_and_not_what_it_allows() {
         )]
     );
     assert_eq!(item_shows(&client, &decision(true)), shown);
+
+    let answer = TranscriptItem::Decision {
+        subject: "Which storage?".into(),
+        label: "SQLite".into(),
+        allowed: true,
+        feedback: None,
+    };
+    assert_eq!(item_shows(&client, &answer)[0].0, "Which storage? SQLite");
 }
 
 #[test]

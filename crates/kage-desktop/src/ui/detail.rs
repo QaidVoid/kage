@@ -28,7 +28,9 @@ use kage_client::{
 };
 use kage_core::permissions::RuleSet;
 use serde_json::Value;
+use smudge::core::semantics::{Checked, Role};
 use smudge::core::style::Edges;
+use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::markdown::{MarkdownSource, markdown_blocks};
 use smudge::prelude::*;
@@ -1824,7 +1826,7 @@ fn question_choice(
     choice: &QuestionChoice,
 ) -> impl IntoElement + use<> {
     let number = if index < 9 {
-        format!("{}. ", index + 1)
+        format!("{}.", index + 1)
     } else {
         String::new()
     };
@@ -1833,11 +1835,13 @@ fn question_choice(
     let named = if multi {
         text.clone()
     } else {
-        format!("{number}{text}")
+        format!("{number} {text}").trim_start().to_owned()
     };
     let pressed = open.clone();
     let picks = open.draft.picks.clone();
-    panel()
+    let picked = move || picks.get().contains(&index);
+    let ticked = picked.clone();
+    let choice_row = panel()
         .column()
         .gap(Size {
             width: 0.0,
@@ -1859,15 +1863,56 @@ fn question_choice(
                 pressed.answer(&PermissionDecision::Option(format!("choice-{index}")));
             }
         })
-        .child(label(move || {
-            let mark = match (multi, picks.get().contains(&index)) {
-                (false, _) => "",
-                (true, true) => "[x] ",
-                (true, false) => "[ ] ",
-            };
-            format!("{number}{mark}{text}")
-        }))
-        .child(label(choice.description.clone()).text_color(ColorToken::TEXT_MUTED))
+        .child(
+            row()
+                .gap(px(6.0))
+                .align_items(Align::Center)
+                .child(label(number).hidden(index >= 9))
+                .child(tick_box(picked).hidden(!multi))
+                .child(label(text).shrink(1.0)),
+        )
+        .child(label(choice.description.clone()).text_color(ColorToken::TEXT_MUTED));
+    if multi {
+        choice_row
+            .role(Role::CheckBox)
+            .accessible_checked(move || Checked::from(ticked()))
+    } else {
+        choice_row
+    }
+}
+
+/// The box before a choice that can be picked beside others, ticked while
+/// `picked`.
+fn tick_box(picked: impl Fn() -> bool + Clone + 'static) -> Element<Panel> {
+    let (filled, edged) = (picked.clone(), picked.clone());
+    row()
+        .width(px(16.0))
+        .height(px(16.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .corner_radius(4.0)
+        .border(1.0)
+        .border_color(move || {
+            ColorValue::from(if edged() {
+                ColorToken::ACCENT
+            } else {
+                ColorToken::TEXT_MUTED
+            })
+        })
+        .background(move || {
+            ColorValue::from(if filled() {
+                ColorToken::ACCENT
+            } else {
+                ColorToken::SURFACE
+            })
+        })
+        .child(
+            panel()
+                .child(super::controls::icon("check", 12.0, || {
+                    ColorToken::ACCENT_TEXT
+                }))
+                .hidden(move || !picked()),
+        )
 }
 
 /// The decision a choice at `index` answers with.

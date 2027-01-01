@@ -290,9 +290,16 @@ fn plan(entries: &[Value]) -> Display {
     }
 }
 
+/// What an ask was about and the answer `label` in one line.
+#[must_use]
+pub fn answered(subject: &str, label: &str) -> String {
+    let colon = if subject.ends_with('?') { "" } else { ":" };
+    format!("{subject}{colon} {label}")
+}
+
 /// What an ask was about and what this client answered.
 fn decision(subject: &str, label: &str, feedback: Option<&str>) -> Display {
-    let mut text = format!("{subject}: {label}");
+    let mut text = answered(subject, label);
     let mut entries = vec![
         KeyValue::new("request", subject),
         KeyValue::new("answer", label),

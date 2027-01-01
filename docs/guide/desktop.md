@@ -234,8 +234,8 @@ character the moment it arrives.
 ## external agent sessions
 
 When the host supports external sessions (Linux), the new session
-screen's model picker lists each configured
-external agent as `acp:<name>`. Picking one opens a session on that agent
+screen's model picker lists each configured external agent under
+External ACP agents. Picking one opens a session on that agent
 instead of the kage engine, and the session keeps its conversation
 between turns. See
 [external sessions](/editors/acp-client#external-sessions). The toolbar

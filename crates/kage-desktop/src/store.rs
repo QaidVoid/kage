@@ -15,8 +15,8 @@
 
 use kage_client::wire::{
     ChangedFiles, ContentBlock, FsListResult, FsOp, FsReadResult, NoticeTone, PermissionOption,
-    PermissionOptionKind, PromptDelivery, PromptRef, RewindWhat, SessionConfigOption, UiCommand,
-    UiCompletion,
+    PermissionOptionKind, PromptDelivery, PromptRef, RewindWhat, SessionConfigOption,
+    SessionConfigSelectOption, UiCommand, UiCompletion,
 };
 use kage_client::{
     Change, Client, Draft, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
@@ -2634,6 +2634,16 @@ impl Store {
         if let Some((_, value)) = self.held.options.iter().find(|(held, _)| held == id) {
             option.current_value.clone_from(value);
         }
+        if id == "model" && self.state().external_sessions {
+            let agents = self.external_agent_names().into_iter();
+            option
+                .options
+                .extend(agents.map(|name| SessionConfigSelectOption {
+                    value: format!("acp:{name}"),
+                    name,
+                    description: Some("External ACP agents".to_owned()),
+                }));
+        }
         Some(option)
     }
 
@@ -5223,7 +5233,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_screen_takes_the_first_model() {
+    fn the_start_screen_follows_the_models_and_agents_of_the_config() {
         let mut store = welcome_store();
         store.client.models_list();
         let id = request_of(&store.take_outgoing(), "_kage/models/list");
@@ -5244,6 +5254,26 @@ mod tests {
             model.current_value, "p/m",
             "the first provider gave a model"
         );
+
+        store.config = Some(serde_json::json!({"acp": {"agents": {"helper": {}}}}));
+        let offers = |store: &Store| {
+            let model = store.composer_option("model").unwrap();
+            model
+                .options
+                .iter()
+                .any(|choice| choice.value == "acp:helper")
+        };
+        assert!(!offers(&store), "this host runs no outside agents");
+        store.handshake(false);
+        let id = request_of(&store.take_outgoing(), "initialize");
+        store.absorb(Frame::Success {
+            id: RequestId::Number(id),
+            result: serde_json::json!({
+                "protocolVersion": 1, "agentCapabilities": {},
+                "_meta": {"kage": {"externalSessions": true, "configOptions": [model]}},
+            }),
+        });
+        assert!(offers(&store));
     }
 
     #[test]

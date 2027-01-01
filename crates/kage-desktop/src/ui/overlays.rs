@@ -24,7 +24,7 @@ use crate::ui::brand;
 use crate::ui::bridge::{AppState, project_name_from};
 use crate::ui::find;
 use crate::ui::keyboard::live_cap;
-use crate::ui::settings;
+use crate::ui::settings::{self, Section};
 use crate::ui::vim;
 
 /// The most toasts the shell shows at once. A newer toast closes the oldest.
@@ -717,6 +717,55 @@ fn welcome_wordmark() -> Element<Canvas> {
     .accessible_label(WELCOME_WORDMARK)
 }
 
+/// What the welcome pane says instead of its suggestions while there is no
+/// model to talk to, with the way to get one.
+fn provider_card(app: &Rc<AppState>) -> Element<Panel> {
+    let app = Rc::clone(app);
+    row()
+        .width(pct(100.0))
+        .align_items(Align::Center)
+        .gap(Size {
+            width: 12.0,
+            height: 0.0,
+        })
+        .padding_xy(Size {
+            width: 14.0,
+            height: 12.0,
+        })
+        .border(1.0)
+        .border_color(super::kage_palette::KAGE_LINE)
+        .corner_radius(12.0)
+        .child(
+            column()
+                .grow(1.0)
+                .min_width(px(0.0))
+                .gap(Size {
+                    width: 0.0,
+                    height: 2.0,
+                })
+                .child(
+                    label("Add a model provider to begin")
+                        .font_size(13.0)
+                        .font_weight(600)
+                        .text_color(super::kage_palette::KAGE_INK),
+                )
+                .child(
+                    label("Sign in, or use an API key or a server of your own.")
+                        .font_size(12.5)
+                        .text_color(super::kage_palette::KAGE_MUTED),
+                ),
+        )
+        .child(
+            button("Add Provider")
+                .primary()
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    app.settings_section.set(Section::Providers as usize);
+                    app.open_settings();
+                }),
+        )
+}
+
 /// The welcome pane, over the conversation when no session is open.
 ///
 /// It mirrors the egui welcome: the mark and wordmark over a soft glow,
@@ -1019,7 +1068,26 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                             width: 0.0,
                             height: 14.0,
                         })
-                        .child(cards())
+                        .child(show(
+                            {
+                                let app = Rc::clone(&app);
+                                move || {
+                                    app.engine_tick.get();
+                                    app.store.borrow().no_model()
+                                }
+                            },
+                            {
+                                let app = Rc::clone(&app);
+                                move || provider_card(&app)
+                            },
+                        ))
+                        .child(cards().hidden({
+                            let app = Rc::clone(&app);
+                            move || {
+                                app.engine_tick.get();
+                                app.store.borrow().no_model()
+                            }
+                        }))
                         .child(hint),
                 );
 

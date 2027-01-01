@@ -248,18 +248,25 @@ fn answer(store: &mut Store) -> Vec<Value> {
 
 /// Lets the engine say that new sessions start in `mode`.
 fn starts_in(store: &mut Store, mode: &str) {
+    offer(
+        store,
+        &json!({"providers": [], "configOptions": [
+            {"id": "mode", "name": "Mode", "type": "select", "currentValue": mode, "options": [
+                {"value": "ask", "name": "Ask First"},
+                {"value": "accept-edits", "name": "Accept Edits"},
+                {"value": "plan", "name": "Plan"}
+            ]}
+        ]}),
+    );
+}
+
+/// Lets the engine answer with `result` what it has for new sessions.
+fn offer(store: &mut Store, result: &Value) {
     answer(store);
     store.absorb(Frame::Notification {
         method: "_kage/models/changed".to_owned(),
         params: json!({}),
     });
-    let result = json!({"providers": [], "configOptions": [
-        {"id": "mode", "name": "Mode", "type": "select", "currentValue": mode, "options": [
-            {"value": "ask", "name": "Ask First"},
-            {"value": "accept-edits", "name": "Accept Edits"},
-            {"value": "plan", "name": "Plan"}
-        ]}
-    ]});
     for frame in store.take_outgoing() {
         let Frame::Request { id, method, .. } = frame else {
             continue;
@@ -1359,4 +1366,32 @@ fn deleting_an_archived_session_asks_first() {
         [json!({"sessionId": "old"})]
     );
     assert!(find(&app, "Restore").is_none(), "its row is gone");
+}
+
+#[test]
+fn without_a_model_the_start_screen_leads_to_the_providers() {
+    let (mut app, state) = mount_at(0);
+    state.settings_open.set(false);
+    let begin = "Add a model provider to begin";
+    let suggestion = "Find the failing tests and fix them";
+    let model = |options: Value| {
+        json!({"providers": [], "configOptions": [
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "", "options": options}
+        ]})
+    };
+
+    offer(&mut state.store.borrow_mut(), &model(json!([])));
+    sync(&mut app, &state);
+    assert!(find(&app, begin).is_some());
+    assert!(find(&app, suggestion).is_none());
+    click(&mut app, &state, "Add Provider");
+    assert!(state.settings_open.get());
+    assert!(find(&app, "Model Providers").is_some());
+    state.settings_open.set(false);
+
+    let one = json!([{"value": "local/small", "name": "Small"}]);
+    offer(&mut state.store.borrow_mut(), &model(one));
+    sync(&mut app, &state);
+    assert!(find(&app, begin).is_none());
+    assert!(find(&app, suggestion).is_some());
 }

@@ -1334,7 +1334,11 @@ pub struct ShortcutState {
 /// Opens the settings dialog and asks the engine for a fresh snapshot
 /// when the showing section reads one, so every opening path fills the
 /// pages the way a nav press fills them.
-fn open_settings_dialog(store: &Rc<StoreCell>, open: &RwSignal<bool>, section: &RwSignal<usize>) {
+pub(super) fn open_settings_dialog(
+    store: &Rc<StoreCell>,
+    open: &RwSignal<bool>,
+    section: &RwSignal<usize>,
+) {
     open.set(true);
     let mut store = store.borrow_mut();
     store.ask_themes();

@@ -22,7 +22,7 @@ use smudge::prelude::*;
 
 use super::StoreCell;
 use super::brand;
-use super::bridge::AppState;
+use super::bridge::{AppState, open_settings_dialog};
 use super::composer;
 use super::draft::ComposerDraft;
 use super::kage_palette::{
@@ -30,6 +30,7 @@ use super::kage_palette::{
     KAGE_MENU, KAGE_MUTED, KAGE_RAISED, KAGE_SUBTLE, KAGE_WARN,
 };
 use crate::package_dialog::SelectChoice;
+use crate::ui::settings::Section;
 
 /// The name of the plus menu, as [`AppState::picker_open`] stores it.
 pub const PICKER_PLUS: &str = "plus";
@@ -1510,14 +1511,9 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         move || empty_choices().is_empty(),
         move || {
             let data = loading_store.borrow();
-            let option = data.composer_option("model");
-            let none = option
-                .as_ref()
-                .is_some_and(|option| option.options.is_empty())
-                && data.models().is_none_or(<[_]>::is_empty);
-            label(if none {
+            label(if data.no_model() {
                 "There is no model yet. Add a provider to get one."
-            } else if data.models().is_none() && option.is_none() {
+            } else if data.models().is_none() && data.composer_option("model").is_none() {
                 "Loading models..."
             } else {
                 "No models match"
@@ -1560,6 +1556,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         height: 0.0,
     });
     let manage_close = close.clone();
+    let manage_store = Rc::clone(&state.store);
     let manage_settings = state.settings_open.clone();
     let manage_section = state.settings_section.clone();
     let manage = button("")
@@ -1584,9 +1581,8 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         .cursor(Cursor::Pointer)
         .on_press(move || {
             manage_close.set(false);
-            // The provider rows and their forms live on the Providers page.
-            manage_section.set(2);
-            manage_settings.set(true);
+            manage_section.set(Section::Providers as usize);
+            open_settings_dialog(&manage_store, &manage_settings, &manage_section);
         });
 
     card(KAGE_BG, MODEL_W, "Models")

@@ -3267,6 +3267,15 @@ impl Store {
         Some(option)
     }
 
+    /// Whether the engine said that there is no model to talk to, nor an
+    /// external agent.
+    #[must_use]
+    pub fn no_model(&self) -> bool {
+        self.composer_option("model")
+            .is_some_and(|option| option.options.is_empty())
+            && self.models().is_none_or(<[_]>::is_empty)
+    }
+
     /// Whether `option` holds a model no provider offers any more.
     fn lost_model(&self, option: &SessionConfigOption) -> bool {
         option.id == "model"

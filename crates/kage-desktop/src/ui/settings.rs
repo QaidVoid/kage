@@ -2970,7 +2970,7 @@ impl ProviderPanel {
         }
         super::settings_data::drop_snapshot_defaults(&mut entry);
         let value = (!entry.is_empty()).then_some(serde_json::Value::Object(entry));
-        let request = self.store.borrow_mut().config_set(&path, value);
+        let request = self.store.borrow_mut().config_submit(&path, value);
         if key.is_some() {
             self.store.borrow_mut().save_key(&id, key);
         }
@@ -2981,7 +2981,7 @@ impl ProviderPanel {
         let id = self.id.get();
         let path = super::settings_data::provider_path(&id, self.registered.get());
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
-        let request = self.store.borrow_mut().config_set(&path, None);
+        let request = self.store.borrow_mut().config_submit(&path, None);
         self.store.borrow_mut().save_key(&id, None);
         self.save.sent(request);
     }
@@ -3830,7 +3830,7 @@ impl ProviderPanel {
         let request = self
             .store
             .borrow_mut()
-            .config_set(&path, Some(serde_json::Value::Object(entry)));
+            .config_submit(&path, Some(serde_json::Value::Object(entry)));
         self.acp_save.sent(request);
     }
 
@@ -3956,7 +3956,7 @@ impl ProviderPanel {
                                 let request = delete
                                     .store
                                     .borrow_mut()
-                                    .config_set(&["acp", "agents", &agent], None);
+                                    .config_submit(&["acp", "agents", &agent], None);
                                 delete.acp_save.sent(request);
                             })
                         },
@@ -4409,7 +4409,7 @@ impl McpPanel {
         let request = self
             .store
             .borrow_mut()
-            .config_set(&path, Some(serde_json::Value::Object(entry)));
+            .config_submit(&path, Some(serde_json::Value::Object(entry)));
         self.save.sent(request);
     }
 
@@ -4450,7 +4450,7 @@ impl McpPanel {
         let request = self
             .store
             .borrow_mut()
-            .config_set(&["mcp", "servers", &name], None);
+            .config_submit(&["mcp", "servers", &name], None);
         self.save.sent(request);
     }
 

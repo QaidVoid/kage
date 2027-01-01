@@ -1077,6 +1077,29 @@ fn the_mode_of_new_sessions_is_picked_on_the_permissions_page() {
     starts_in(&mut state.store.borrow_mut(), "plan");
     assert!(sync(&mut app, &state).is_empty());
     assert_eq!(mode(&app).value.as_deref(), Some("Plan"));
+
+    let field = mode(&app).bounds;
+    click_at(&mut app, &state, field);
+    press(&mut app, Key::ArrowUp, Modifiers::default());
+    press(&mut app, Key::Enter, Modifiers::default());
+    app.frame();
+    let asked = state.store.borrow_mut().take_outgoing();
+    for frame in asked {
+        if let Frame::Request { id, method, .. } = frame {
+            assert_eq!(method, "_kage/config/set");
+            let error = kage_client::RpcError::new(-32603, "the file is read-only");
+            state
+                .store
+                .borrow_mut()
+                .absorb(Frame::Failure { id, error });
+        }
+    }
+    sync(&mut app, &state);
+    assert_eq!(
+        mode(&app).value.as_deref(),
+        Some("Plan"),
+        "a refused pick goes back"
+    );
 }
 
 #[test]

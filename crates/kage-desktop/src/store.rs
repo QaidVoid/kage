@@ -1534,12 +1534,7 @@ impl Store {
                     self.directories
                         .insert(*request, Some(Ok(providers.clone())));
                 }
-                Change::Plugins { request } => {
-                    if let Some(outcome) = self.writes.get_mut(request) {
-                        *outcome = Some(Ok(()));
-                    }
-                    self.ask_config();
-                }
+                Change::Plugins { .. } => self.ask_config(),
                 Change::Registry { request, result } => {
                     self.registry_reads
                         .insert(*request, Some(Ok(result.clone())));
@@ -2436,12 +2431,19 @@ impl Store {
 
     /// Replaces the user config entry at `path` with `value`, or removes
     /// it when `value` is `None`. The answer refreshes
-    /// [`Store::config`]; [`Store::write_outcome`] reports it under the
-    /// returned id.
-    pub fn config_set(&mut self, path: &[&str], value: Option<serde_json::Value>) -> u64 {
-        let id = self.client.config_set(self.active.as_deref(), path, value);
-        self.writes.insert(id, None);
-        id
+    /// [`Store::config`], and a refusal is a note for the user.
+    pub fn config_set(&mut self, path: &[&str], value: Option<serde_json::Value>) {
+        let request = self.client.config_set(self.active.as_deref(), path, value);
+        self.expect(request, "The setting was not saved");
+    }
+
+    /// Writes the user config like [`Store::config_set`], for a form that
+    /// says itself what became of it: [`Store::write_outcome`] reports it
+    /// under the returned id.
+    pub fn config_submit(&mut self, path: &[&str], value: Option<serde_json::Value>) -> u64 {
+        let request = self.client.config_set(self.active.as_deref(), path, value);
+        self.writes.insert(request, None);
+        request
     }
 
     /// The keys as the host last sent them, or the built-in ones.
@@ -2469,13 +2471,14 @@ impl Store {
     pub fn save_shortcuts(&mut self, edits: &[(Key, Option<String>)]) {
         for (key, rhs) in edits {
             let path = ["keybindings", "bindings", &key.to_string()];
-            let id = self.config_set(&path, rhs.clone().map(serde_json::Value::from));
-            self.shortcut_writes.insert(id);
+            let value = rhs.clone().map(serde_json::Value::from);
+            let request = self.client.config_set(self.active.as_deref(), &path, value);
+            self.shortcut_writes.insert(request);
         }
     }
 
-    /// Whether config write `id` landed, once the engine answered: the
-    /// engine's refusal on failure.
+    /// Whether the config write `id` of [`Store::config_submit`] landed,
+    /// once the engine answered: the engine's refusal on failure.
     #[must_use]
     pub fn write_outcome(&self, id: u64) -> Option<&Result<(), String>> {
         self.writes.get(&id)?.as_ref()
@@ -2528,12 +2531,10 @@ impl Store {
         self.directories.get(&id)?.as_ref()
     }
 
-    /// Removes the installed plugin `name`; [`Store::write_outcome`]
-    /// reports it under the returned id.
-    pub fn remove_plugin(&mut self, name: &str) -> u64 {
-        let id = self.client.plugin_remove(name);
-        self.writes.insert(id, None);
-        id
+    /// Removes the installed plugin `name`.
+    pub fn remove_plugin(&mut self, name: &str) {
+        let request = self.client.plugin_remove(name);
+        self.expect(request, "The plugin was not removed");
     }
 
     /// Asks the engine for the plugin registry's packages; `refresh`
@@ -2631,9 +2632,9 @@ impl Store {
 
     /// Names `name` as the theme a System choice draws on a dark or a
     /// light desktop, or clears the pick back to the kage theme.
-    pub fn set_system_theme(&mut self, dark: bool, name: Option<&str>) -> u64 {
+    pub fn set_system_theme(&mut self, dark: bool, name: Option<&str>) {
         let key = if dark { "theme_dark" } else { "theme_light" };
-        self.config_set(&["ui", key], name.map(serde_json::Value::from))
+        self.config_set(&["ui", key], name.map(serde_json::Value::from));
     }
 
     /// The config options the composer shows for `id`: the active
@@ -5362,6 +5363,19 @@ mod tests {
             [format!("The setting was not saved: {broken}")]
         );
         assert_ne!(store.options_rev(), shown, "the control goes back");
+
+        store.config_set(&["permissions", "mode"], Some("plan".into()));
+        assert_eq!(
+            refuse(&mut store, "_kage/config/set"),
+            [format!("The setting was not saved: {broken}")]
+        );
+        let write = store.config_submit(&["mcp", "servers", "web"], None);
+        assert!(refuse(&mut store, "_kage/config/set").is_empty());
+        assert_eq!(
+            store.write_outcome(write),
+            Some(&Err(broken.to_owned())),
+            "the form says it"
+        );
     }
 
     #[test]

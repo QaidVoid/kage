@@ -154,6 +154,23 @@ pub(crate) struct PlanReviewState {
     pub reject: Option<String>,
 }
 
+/// The Markdown file to offer for a conversation called `title`: its
+/// letters and digits, with a dash for everything between them.
+fn file_name(title: &str) -> String {
+    let words = title.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<String> = words
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let stem: String = words.join("-").chars().take(60).collect();
+    let stem = stem.trim_end_matches('-');
+    if stem.is_empty() {
+        "conversation.md".to_owned()
+    } else {
+        format!("{stem}.md")
+    }
+}
+
 /// The first offered option whose id or name is `name`, case
 /// insensitively. A review ask carries two reject-kind options, so
 /// the kind alone cannot tell revise from reject; the option ids the
@@ -397,6 +414,8 @@ pub struct Store {
     config: Option<serde_json::Value>,
     /// The last `_kage/options` answer: the engine options in effect.
     engine_options: Option<Vec<kage_client::wire::OptionEntry>>,
+    /// The file name and text of an exported conversation to save.
+    exported: Option<(String, String)>,
     /// The `_kage/options/list` request in flight, until it answers or
     /// fails.
     options_request: Option<u64>,
@@ -514,6 +533,7 @@ impl Store {
             transcript_epoch: 0,
             config: None,
             engine_options: None,
+            exported: None,
             options_request: None,
             boot_asked: false,
             options_error: None,
@@ -1369,6 +1389,13 @@ impl Store {
                 }
                 Change::UiCompletions { request, items } => {
                     self.settle_completion(*request, items);
+                }
+                Change::Exported {
+                    session_id,
+                    markdown,
+                } => {
+                    let name = file_name(&self.display_title(session_id));
+                    self.exported = Some((name, markdown.clone()));
                 }
                 Change::SessionsChanged => {
                     self.client.list_newest_sessions();
@@ -2226,6 +2253,12 @@ impl Store {
         }
         self.client.export_session(&id);
         true
+    }
+
+    /// The exported conversation to save, with the name to offer for its
+    /// file, once.
+    pub fn take_exported(&mut self) -> Option<(String, String)> {
+        self.exported.take()
     }
 
     /// Releases the active session and shows the welcome pane. The
@@ -5087,6 +5120,31 @@ mod tests {
         assert!(store.take_outgoing().is_empty(), "no second try");
         let notes = store.take_notes();
         assert!(notes.iter().any(|note| note.text.contains("deleted")));
+    }
+
+    #[test]
+    fn an_exported_conversation_is_named_after_its_title() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        store.absorb(Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({"sessionId": "s1", "update": {
+                "sessionUpdate": "session_info_update",
+                "title": "Fix: the ../login page!",
+            }}),
+        });
+        assert!(store.export());
+        let id = request_of(&store.take_outgoing(), "_kage/session/export");
+        store.absorb(Frame::Success {
+            id: RequestId::Number(id),
+            result: serde_json::json!({"markdown": "# hi"}),
+        });
+        let (name, text) = store.take_exported().expect("there is a file to save");
+        assert_eq!(
+            (name.as_str(), text.as_str()),
+            ("fix-the-login-page.md", "# hi")
+        );
+        assert!(store.take_exported().is_none(), "it is saved once");
     }
 
     #[test]

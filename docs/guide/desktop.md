@@ -71,6 +71,10 @@ A new session starts with the model and thinking level of the last one,
 or the ones you pick on the new session screen, and with the permission
 mode from your settings.
 
+**Export markdown** in the menu of a session saves the conversation as a
+Markdown file. The desktop app asks where to put it, and the browser
+downloads it.
+
 Every session keeps its own unsent prompt, and so does the new session
 screen. Text you type while a new session opens stays in the prompt, and
 nothing sends it but you. Ctrl+Z brings back text you cleared, until you

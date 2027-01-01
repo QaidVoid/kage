@@ -359,6 +359,29 @@ pub fn pick_folder() -> Result<Option<String>, String> {
     }
 }
 
+/// Asks where to save a file, offering `name`, parented to the window when
+/// one is open, and blocks until the user answers.
+///
+/// `Ok(None)` is a cancel.
+///
+/// # Errors
+///
+/// Returns why no picker could be shown, as [`pick_folder`] does.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pick_target(title: &str, name: &str) -> Result<Option<std::path::PathBuf>, String> {
+    install_picker_watch();
+    PICKER_FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
+    let dialog = rfd::FileDialog::new().set_title(title).set_file_name(name);
+    let picked = smudge::window::handle::with_window_handles(|handles| {
+        dialog.set_parent(handles).save_file()
+    })
+    .map_err(|error| format!("the file picker has no window to parent to: {error}"))?;
+    if picked.is_none() && PICKER_FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("the file picker failed: no platform dialog answered".to_owned());
+    }
+    Ok(picked)
+}
+
 /// Opens the platform's file picker for an executable, parented to the
 /// window when one is open, and blocks until it answers.
 ///

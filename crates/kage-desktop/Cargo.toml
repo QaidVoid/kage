@@ -101,6 +101,7 @@ wasm-bindgen-futures = "=0.4.79"
 js-sys = "=0.3.106"
 web-sys = { version = "=0.3.106", features = [
     "BinaryType",
+    "Blob",
     "console",
     "CssStyleDeclaration",
     "Document",
@@ -116,6 +117,7 @@ web-sys = { version = "=0.3.106", features = [
     "RequestMode",
     "Response",
     "Storage",
+    "Url",
     "WebSocket",
     "Window",
 ] }

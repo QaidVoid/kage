@@ -1382,27 +1382,101 @@ fn commit<T: Clone + PartialEq + 'static>(source: RwSignal<T>, write: impl Fn(T)
     });
 }
 
-/// Closes a settings form once its write lands, leaving a refusal in the
-/// form's own status line.
-///
-/// `ready` names the signals that change when the engine answers, so the
-/// effect re-reads the outcome. The effect is owned by the form's current
-/// owner and dies with it.
-fn close_when_saved(
-    close: impl Fn() + 'static,
-    save: RwSignal<Option<u64>>,
-    ready: impl Fn() + 'static,
-    outcome: impl Fn(u64) -> Option<Result<(), String>> + 'static,
-) {
-    let _effect = RenderEffect::new(move || {
-        let request = save.get();
-        ready();
-        if let Some(request) = request
-            && outcome(request) == Some(Ok(()))
-        {
-            close();
+/// Whether `name` is made of letters, digits, dashes and underscores.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// What a settings form says about saving: why it cannot, that the engine is
+/// at it, or why the engine refused it.
+#[derive(Clone)]
+struct SaveLine {
+    store: Rc<StoreCell>,
+    /// Reads the signals that change when the engine answers.
+    answered: Rc<dyn Fn()>,
+    error: RwSignal<Option<String>>,
+    request: RwSignal<Option<u64>>,
+}
+
+impl SaveLine {
+    fn new(store: &Rc<StoreCell>, answered: impl Fn() + 'static) -> Self {
+        Self {
+            store: Rc::clone(store),
+            answered: Rc::new(answered),
+            error: RwSignal::new(None),
+            request: RwSignal::new(None),
         }
-    });
+    }
+
+    /// Says nothing, as on a form that was just opened.
+    fn clear(&self) {
+        self.error.set(None);
+        self.request.set(None);
+    }
+
+    /// Says why the form cannot be saved.
+    fn refuse(&self, why: impl Into<String>) {
+        self.request.set(None);
+        self.error.set(Some(why.into()));
+    }
+
+    /// Follows the write `request`.
+    fn sent(&self, request: u64) {
+        self.error.set(None);
+        self.request.set(Some(request));
+    }
+
+    /// The line, and whether it is about something that went wrong.
+    fn text(&self) -> Option<(String, bool)> {
+        (self.answered)();
+        if let Some(why) = self.error.get() {
+            return Some((why, true));
+        }
+        let request = self.request.get()?;
+        match self.store.borrow().write_outcome(request) {
+            None => Some(("Saving\u{2026}".to_owned(), false)),
+            Some(Ok(())) => None,
+            Some(Err(why)) => Some((format!("Not saved: {why}"), true)),
+        }
+    }
+
+    /// The line under a form, while there is something to say.
+    fn view(&self) -> AnyElement {
+        let (shown, line, tone) = (self.clone(), self.clone(), self.clone());
+        show(
+            move || shown.text().is_some(),
+            move || {
+                let (line, tone) = (line.clone(), tone.clone());
+                label(move || line.text().map_or_else(String::new, |(text, _)| text))
+                    .width(pct(100.0))
+                    .font_size(12.0)
+                    .text_color(move || {
+                        let failed = tone.text().is_some_and(|(_, failed)| failed);
+                        ColorValue::from(if failed { KAGE_DANGER } else { KAGE_MUTED })
+                    })
+            },
+        )
+        .into_any()
+    }
+
+    /// Runs `close` once the write lands. The effect belongs to the form
+    /// that is being built and ends with it.
+    fn close_when_saved(&self, close: impl Fn() + 'static) {
+        let this = self.clone();
+        let _effect = RenderEffect::new(move || {
+            (this.answered)();
+            let saved = this
+                .request
+                .get()
+                .is_some_and(|request| this.store.borrow().write_outcome(request) == Some(&Ok(())));
+            if saved {
+                close();
+            }
+        });
+    }
 }
 
 /// A labeled row that stacks the control beneath its label on narrow pages.
@@ -2415,9 +2489,8 @@ struct ProviderPanel {
     key: RwSignal<String>,
     headers: RwSignal<String>,
     models: RwSignal<String>,
-    error: RwSignal<Option<String>>,
     test: RwSignal<Option<u64>>,
-    save: RwSignal<Option<u64>>,
+    save: SaveLine,
     choosing: RwSignal<bool>,
     /// Whether the form adds a provider the config does not hold yet.
     fresh: RwSignal<bool>,
@@ -2429,10 +2502,7 @@ struct ProviderPanel {
     acp_open: RwSignal<Option<String>>,
     /// The name a new ACP agent is saved under.
     acp_name: RwSignal<String>,
-    /// Why the ACP agent form cannot save.
-    acp_error: RwSignal<Option<String>>,
-    /// The ACP agent write in flight, to close the form once it lands.
-    acp_save: RwSignal<Option<u64>>,
+    acp_save: SaveLine,
     acp_command: RwSignal<String>,
     acp_args: RwSignal<String>,
     acp_env: RwSignal<String>,
@@ -2444,7 +2514,13 @@ impl ProviderPanel {
         providers: RwSignal<Vec<ProviderRow>>,
         logos: RwSignal<HashMap<String, ProviderLogo>>,
     ) -> Self {
+        let save = || {
+            let providers = providers.clone();
+            SaveLine::new(&store, move || providers.with(|_| ()))
+        };
         Self {
+            save: save(),
+            acp_save: save(),
             store,
             providers,
             logos,
@@ -2460,17 +2536,13 @@ impl ProviderPanel {
             key: RwSignal::new(String::new()),
             headers: RwSignal::new(String::new()),
             models: RwSignal::new(String::new()),
-            error: RwSignal::new(None),
             test: RwSignal::new(None),
-            save: RwSignal::new(None),
             choosing: RwSignal::new(false),
             fresh: RwSignal::new(false),
             start: RwSignal::new(serde_json::Map::new()),
             directory: directory::Picker::new(),
             acp_open: RwSignal::new(None),
             acp_name: RwSignal::new(String::new()),
-            acp_error: RwSignal::new(None),
-            acp_save: RwSignal::new(None),
             acp_command: RwSignal::new(String::new()),
             acp_args: RwSignal::new(String::new()),
             acp_env: RwSignal::new(String::new()),
@@ -2563,9 +2635,8 @@ impl ProviderPanel {
         self.fresh.set(false);
         self.start.set(serde_json::Map::new());
         self.key.set(String::new());
-        self.error.set(None);
         self.test.set(None);
-        self.save.set(None);
+        self.save.clear();
         self.editing.set(true);
     }
 
@@ -2607,9 +2678,8 @@ impl ProviderPanel {
         ));
         self.start.set(entry);
         self.key.set(String::new());
-        self.error.set(None);
         self.test.set(None);
-        self.save.set(None);
+        self.save.clear();
         self.choosing.set(false);
         self.editing.set(true);
     }
@@ -2621,8 +2691,7 @@ impl ProviderPanel {
         self.acp_command.set(command.to_owned());
         self.acp_args.set(args.to_owned());
         self.acp_env.set(env.to_owned());
-        self.acp_error.set(None);
-        self.acp_save.set(None);
+        self.acp_save.clear();
         self.choosing.set(false);
         self.acp_open.set(Some(name.to_owned()));
     }
@@ -2674,7 +2743,6 @@ impl ProviderPanel {
     }
 
     fn save_form(&self) {
-        self.error.set(None);
         let id = self.id.get();
         let registered = self.registered.get();
         let url = self.url.get();
@@ -2684,15 +2752,13 @@ impl ProviderPanel {
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
         {
-            self.error.set(Some(
-                "Name the provider with lowercase letters, digits or dashes.".to_owned(),
-            ));
+            self.save
+                .refuse("Name the provider with lowercase letters, digits or dashes.".to_owned());
             return;
         }
         if !url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
-            self.error.set(Some(
-                "The base URL must start with http:// or https://.".to_owned(),
-            ));
+            self.save
+                .refuse("The base URL must start with http:// or https://.".to_owned());
             return;
         }
         let path = super::settings_data::provider_path(&id, registered);
@@ -2700,9 +2766,9 @@ impl ProviderPanel {
         let saved = saved_entry(self.store.borrow().config(), &path);
         let fresh = self.fresh.get();
         if fresh && !registered && saved.is_some() {
-            self.error.set(Some(format!(
+            self.save.refuse(format!(
                 "A provider named {id} already exists. Pick another name, or edit that one."
-            )));
+            ));
             return;
         }
         if self.key_from.get() == "paste"
@@ -2713,9 +2779,8 @@ impl ProviderPanel {
                 .map(|key| key.source.as_str())
                 != Some("auth")
         {
-            self.error.set(Some(
-                "Paste the API key, or pick another key source.".to_owned(),
-            ));
+            self.save
+                .refuse("Paste the API key, or pick another key source.".to_owned());
             return;
         }
         let mut entry = if fresh {
@@ -2757,7 +2822,7 @@ impl ProviderPanel {
         if !pasted.trim().is_empty() {
             self.store.borrow_mut().save_key(&id, Some(pasted));
         }
-        self.save.set(Some(request));
+        self.save.sent(request);
     }
 
     fn delete(&self) {
@@ -2766,25 +2831,12 @@ impl ProviderPanel {
         let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
         let request = self.store.borrow_mut().config_set(&path_refs, None);
         self.store.borrow_mut().save_key(&id, None);
-        self.save.set(Some(request));
+        self.save.sent(request);
     }
 
     fn view(&self) -> AnyElement {
-        close_when_saved(
-            {
-                let editing = self.editing.clone();
-                move || editing.set(false)
-            },
-            self.save.clone(),
-            {
-                let providers = self.providers.clone();
-                move || providers.with(|_| ())
-            },
-            {
-                let store = Rc::clone(&self.store);
-                move |request| store.borrow().write_outcome(request).cloned()
-            },
-        );
+        let editing = self.editing.clone();
+        self.save.close_when_saved(move || editing.set(false));
         let this = self.clone();
         column()
             .width(pct(100.0))
@@ -3234,27 +3286,6 @@ impl ProviderPanel {
                 })
             }
         };
-        let saved = {
-            let this = self.clone();
-            move || {
-                let this = this.clone();
-                label(move || {
-                    let request = this.save.get();
-                    this.providers.with(|_| ());
-                    let Some(request) = request else {
-                        return String::new();
-                    };
-                    match this.store.borrow().write_outcome(request) {
-                        None => "Saving\u{2026}".to_owned(),
-                        Some(Ok(())) => "Saved.".to_owned(),
-                        Some(Err(why)) => format!("Not saved: {why}"),
-                    }
-                })
-                .width(pct(100.0))
-                .font_size(11.5)
-                .text_color(KAGE_MUTED)
-            }
-        };
         let back = self.editing.clone();
         let do_test = {
             let this = self.clone();
@@ -3268,7 +3299,6 @@ impl ProviderPanel {
             let this = self.clone();
             move || this.delete()
         };
-        let error = self.error.clone();
         let key_from = self.key_from.clone();
         let title_this = self.clone();
 
@@ -3399,34 +3429,12 @@ impl ProviderPanel {
             )
             .child(show(
                 {
-                    let error = error.clone();
-                    move || error.get().is_some()
+                    let request = self.test.clone();
+                    move || request.get().is_some()
                 },
-                move || {
-                    let error = error.clone();
-                    label(move || error.get().unwrap_or_default())
-                        .width(pct(100.0))
-                        .font_size(11.0)
-                        .text_color(ColorToken::ERROR)
-                },
+                test,
             ))
-            .child(show(
-                {
-                    let test = self.test.clone();
-                    let save = self.save.clone();
-                    move || test.get().is_some() || save.get().is_some()
-                },
-                move || {
-                    column()
-                        .width(pct(100.0))
-                        .gap(Size {
-                            width: 0.0,
-                            height: 4.0,
-                        })
-                        .child(test())
-                        .child(saved())
-                },
-            ))
+            .child(self.save.view())
             .child(show(
                 {
                     let this = this.clone();
@@ -3603,28 +3611,23 @@ impl ProviderPanel {
             name if name.is_empty() => self.acp_name.get().trim().to_owned(),
             name => name,
         };
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            self.acp_error.set(Some(
-                "Name the agent with letters, digits, dashes or underscores.".to_owned(),
-            ));
+        if !is_plain_name(&name) {
+            self.acp_save
+                .refuse("Name the agent with letters, digits, dashes or underscores.".to_owned());
             return;
         }
         if self.acp_open.get().is_some_and(|open| open.is_empty())
             && self.snapshot().acp.agents.contains_key(&name)
         {
-            self.acp_error.set(Some(format!(
+            self.acp_save.refuse(format!(
                 "An agent named {name} already exists. Pick another name, or edit that one."
-            )));
+            ));
             return;
         }
         let command = self.acp_command.get().trim().to_owned();
         if command.is_empty() {
-            self.acp_error
-                .set(Some("Set the command that starts the agent.".to_owned()));
+            self.acp_save
+                .refuse("Set the command that starts the agent.".to_owned());
             return;
         }
         let path = ["acp", "agents", &name];
@@ -3648,12 +3651,11 @@ impl ProviderPanel {
             .filter(|(key, _)| !key.is_empty())
             .collect();
         put(&mut entry, "env", unless_empty(env));
-        self.acp_error.set(None);
         let request = self
             .store
             .borrow_mut()
             .config_set(&path, Some(serde_json::Value::Object(entry)));
-        self.acp_save.set(Some(request));
+        self.acp_save.sent(request);
     }
 
     /// The chips that fill a new ACP agent from a known one.
@@ -3673,39 +3675,10 @@ impl ProviderPanel {
     /// The ACP agent form: a new agent's name and presets, then the
     /// command, arguments and environment, closing once its write lands.
     fn acp_form(&self) -> AnyElement {
-        close_when_saved(
-            {
-                let open = self.acp_open.clone();
-                move || open.set(None)
-            },
-            self.acp_save.clone(),
-            {
-                let providers = self.providers.clone();
-                move || providers.with(|_| ())
-            },
-            {
-                let store = Rc::clone(&self.store);
-                move |request| store.borrow().write_outcome(request).cloned()
-            },
-        );
+        let open = self.acp_open.clone();
+        self.acp_save.close_when_saved(move || open.set(None));
         let name = self.acp_open.get().unwrap_or_default();
         let adding = name.is_empty();
-        let status = {
-            let this = self.clone();
-            move || {
-                this.providers.with(|_| ());
-                if let Some(why) = this.acp_error.get() {
-                    return Some(why);
-                }
-                let request = this.acp_save.get()?;
-                match this.store.borrow().write_outcome(request) {
-                    None => Some("Saving\u{2026}".to_owned()),
-                    Some(Ok(())) => None,
-                    Some(Err(why)) => Some(format!("Not saved: {why}")),
-                }
-            }
-        };
-        let shown = status.clone();
         let save = self.clone();
         let delete = self.clone();
         let back = self.acp_open.clone();
@@ -3773,23 +3746,7 @@ impl ProviderPanel {
                         framed(text_area(self.acp_env.clone()).min_lines(2)),
                     )),
             )
-            .child(show(
-                move || shown().is_some(),
-                move || {
-                    let status = status.clone();
-                    let tone = status.clone();
-                    label(move || status().unwrap_or_default())
-                        .width(pct(100.0))
-                        .font_size(11.5)
-                        .text_color(move || {
-                            ColorValue::from(if tone().as_deref() == Some("Saving\u{2026}") {
-                                KAGE_MUTED
-                            } else {
-                                KAGE_DANGER
-                            })
-                        })
-                },
-            ))
+            .child(self.acp_save.view())
             .child(
                 row()
                     .gap(Size {
@@ -3809,7 +3766,7 @@ impl ProviderPanel {
                                     .store
                                     .borrow_mut()
                                     .config_set(&["acp", "agents", &agent], None);
-                                delete.acp_save.set(Some(request));
+                                delete.acp_save.sent(request);
                             })
                         },
                     )),
@@ -3930,31 +3887,8 @@ fn mcp(
     config_ready: &RwSignal<bool>,
     servers: &RwSignal<Vec<McpRow>>,
 ) -> AnyElement {
-    let editing = RwSignal::new(false);
-    let name = RwSignal::new(String::new());
-    let transport = RwSignal::new("stdio".to_owned());
-    let command = RwSignal::new(String::new());
-    let args = RwSignal::new(String::new());
-    let url = RwSignal::new(String::new());
-    let env = RwSignal::new(String::new());
-    let headers = RwSignal::new(String::new());
-    let disabled = RwSignal::new(false);
-    let save = RwSignal::new(None::<u64>);
-
-    let handle = McpPanel {
-        store: Rc::clone(store),
-        editing: editing.clone(),
-        name: name.clone(),
-        transport: transport.clone(),
-        command: command.clone(),
-        args: args.clone(),
-        url: url.clone(),
-        env: env.clone(),
-        headers: headers.clone(),
-        disabled: disabled.clone(),
-        save: save.clone(),
-        servers: servers.clone(),
-    };
+    let handle = McpPanel::new(store, servers);
+    let (listed, editing) = (handle.opened.clone(), handle.opened.clone());
 
     let waiting = config_ready.clone();
     let ready = config_ready.clone();
@@ -3968,11 +3902,7 @@ fn mcp(
         || note("Reading the engine's configuration\u{2026}"),
     ));
     content = content.child(show(
-        {
-            let editing = editing.clone();
-            let ready = ready.clone();
-            move || !editing.get() && ready.get()
-        },
+        move || listed.get().is_none() && ready.get(),
         {
             let handle = handle.clone();
             let servers = servers.clone();
@@ -3986,16 +3916,7 @@ fn mcp(
                         height: 8.0,
                     })
                     .child(settings_action_group("Servers", "Add server", move || {
-                        add.name.set(String::new());
-                        add.command.set(String::new());
-                        add.args.set(String::new());
-                        add.url.set(String::new());
-                        add.env.set(String::new());
-                        add.headers.set(String::new());
-                        add.disabled.set(false);
-                        add.transport.set("stdio".to_owned());
-                        add.save.set(None);
-                        add.editing.set(true);
+                        add.open("");
                     }));
                 let rows_handle = handle.clone();
                 page = page.child(
@@ -4031,13 +3952,7 @@ fn mcp(
             }
         },
     ));
-    content = content.child(show(
-        {
-            let editing = editing.clone();
-            move || editing.get()
-        },
-        move || handle.form(),
-    ));
+    content = content.child(show(move || editing.get().is_some(), move || handle.form()));
     content.into_any()
 }
 
@@ -4175,7 +4090,9 @@ enum McpPreset {
 #[derive(Clone)]
 struct McpPanel {
     store: Rc<StoreCell>,
-    editing: RwSignal<bool>,
+    /// The server whose form shows, empty for a new one.
+    opened: RwSignal<Option<String>>,
+    /// The name a new server is saved under.
     name: RwSignal<String>,
     transport: RwSignal<String>,
     command: RwSignal<String>,
@@ -4184,12 +4101,29 @@ struct McpPanel {
     env: RwSignal<String>,
     headers: RwSignal<String>,
     disabled: RwSignal<bool>,
-    save: RwSignal<Option<u64>>,
-    /// The bridge's server list, read only as the refresh tick.
-    servers: RwSignal<Vec<McpRow>>,
+    save: SaveLine,
 }
 
 impl McpPanel {
+    /// `servers` is the list on the page. It changes when the engine answers.
+    fn new(store: &Rc<StoreCell>, servers: &RwSignal<Vec<McpRow>>) -> Self {
+        let text = || RwSignal::new(String::new());
+        let servers = servers.clone();
+        Self {
+            store: Rc::clone(store),
+            opened: RwSignal::new(None),
+            name: text(),
+            transport: text(),
+            command: text(),
+            args: text(),
+            url: text(),
+            env: text(),
+            headers: text(),
+            disabled: RwSignal::new(false),
+            save: SaveLine::new(store, move || servers.with(|_| ())),
+        }
+    }
+
     /// The "Start from" chips of a new server: each fills the form with a
     /// common server's transport, command and arguments or URL.
     fn presets(&self) -> Element<Panel> {
@@ -4225,16 +4159,11 @@ impl McpPanel {
 
     /// Opens server `id`'s entry, or a blank one for a new server.
     fn open(&self, id: &str) {
-        let entry = self
-            .store
-            .borrow()
-            .config()
-            .map(super::settings_data::Snapshot::parse)
-            .unwrap_or_default()
+        let entry = snapshot_of(&self.store)
             .mcp_server(id)
             .cloned()
             .unwrap_or_default();
-        self.name.set(id.to_owned());
+        self.name.set(String::new());
         self.transport.set(if entry.url.is_some() {
             "http".to_owned()
         } else {
@@ -4260,128 +4189,107 @@ impl McpPanel {
                 .join("\n"),
         );
         self.disabled.set(entry.disabled);
-        self.save.set(None);
-        self.editing.set(true);
+        self.save.clear();
+        self.opened.set(Some(id.to_owned()));
+    }
+
+    /// Saves what the form holds, or says why it cannot.
+    fn save_form(&self) {
+        let opened = self.opened.get().unwrap_or_default();
+        let new = opened.is_empty();
+        let name = if new {
+            self.name.get().trim().to_owned()
+        } else {
+            opened
+        };
+        if new && !is_plain_name(&name) {
+            self.save
+                .refuse("Name the server with letters, digits, dashes or underscores.");
+            return;
+        }
+        let path = ["mcp", "servers", &name];
+        let saved = saved_entry(self.store.borrow().config(), &path);
+        if new && saved.is_some() {
+            self.save.refuse(format!(
+                "A server named {name} already exists. Pick another name, or edit that one."
+            ));
+            return;
+        }
+        let mut entry = saved.unwrap_or_default();
+        let http = self.transport.get() == "http";
+        let (command, args, env, url, headers) = if http {
+            let headers: std::collections::BTreeMap<String, String> = self
+                .headers
+                .get()
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
+                .collect();
+            (
+                None,
+                None,
+                None,
+                Some(serde_json::json!(self.url.get())),
+                unless_empty(headers),
+            )
+        } else {
+            let args: Vec<String> = self
+                .args
+                .get()
+                .lines()
+                .map(str::trim)
+                .filter(|arg| !arg.is_empty())
+                .map(str::to_owned)
+                .collect();
+            let env: std::collections::BTreeMap<String, String> = self
+                .env
+                .get()
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
+                .collect();
+            (
+                Some(serde_json::json!(self.command.get())),
+                unless_empty(args),
+                unless_empty(env),
+                None,
+                None,
+            )
+        };
+        put(&mut entry, "command", command);
+        put(&mut entry, "args", args);
+        put(&mut entry, "env", env);
+        put(&mut entry, "url", url);
+        put(&mut entry, "headers", headers);
+        put(
+            &mut entry,
+            "disabled",
+            self.disabled.get().then(|| serde_json::json!(true)),
+        );
+        let request = self
+            .store
+            .borrow_mut()
+            .config_set(&path, Some(serde_json::Value::Object(entry)));
+        self.save.sent(request);
+    }
+
+    /// Deletes the server whose form shows.
+    fn delete(&self) {
+        let name = self.opened.get().unwrap_or_default();
+        let request = self
+            .store
+            .borrow_mut()
+            .config_set(&["mcp", "servers", &name], None);
+        self.save.sent(request);
     }
 
     fn form(&self) -> AnyElement {
-        close_when_saved(
-            {
-                let editing = self.editing.clone();
-                move || editing.set(false)
-            },
-            self.save.clone(),
-            {
-                let servers = self.servers.clone();
-                move || servers.with(|_| ())
-            },
-            {
-                let store = Rc::clone(&self.store);
-                move |request| store.borrow().write_outcome(request).cloned()
-            },
-        );
-        let id = self.name.get();
-        let new = id.is_empty();
+        let opened = self.opened.clone();
+        self.save.close_when_saved(move || opened.set(None));
+        let name = self.opened.get().unwrap_or_default();
+        let new = name.is_empty();
         let show_transport = self.transport.clone();
-        let title_name = self.name.clone();
-        let save_line = {
-            let this = self.clone();
-            move || {
-                let this = this.clone();
-                label(move || {
-                    let request = this.save.get();
-                    this.servers.with(|_| ());
-                    let Some(request) = request else {
-                        return String::new();
-                    };
-                    match this.store.borrow().write_outcome(request) {
-                        None => "Saving\u{2026}".to_owned(),
-                        Some(Ok(())) => "Saved.".to_owned(),
-                        Some(Err(why)) => format!("Not saved: {why}"),
-                    }
-                })
-                .font_size(11.0)
-            }
-        };
-        let do_save = {
-            let this = self.clone();
-            move || {
-                let name = this.name.get();
-                if name.trim().is_empty() {
-                    return;
-                }
-                let path = ["mcp", "servers", &name];
-                let mut entry =
-                    saved_entry(this.store.borrow().config(), &path).unwrap_or_default();
-                let http = this.transport.get() == "http";
-                let (command, args, env, url, headers) = if http {
-                    let headers: std::collections::BTreeMap<String, String> = this
-                        .headers
-                        .get()
-                        .lines()
-                        .filter_map(|line| line.split_once(':'))
-                        .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
-                        .collect();
-                    (
-                        None,
-                        None,
-                        None,
-                        Some(serde_json::json!(this.url.get())),
-                        unless_empty(headers),
-                    )
-                } else {
-                    let args: Vec<String> = this
-                        .args
-                        .get()
-                        .lines()
-                        .map(str::trim)
-                        .filter(|arg| !arg.is_empty())
-                        .map(str::to_owned)
-                        .collect();
-                    let env: std::collections::BTreeMap<String, String> = this
-                        .env
-                        .get()
-                        .lines()
-                        .filter_map(|line| line.split_once('='))
-                        .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
-                        .collect();
-                    (
-                        Some(serde_json::json!(this.command.get())),
-                        unless_empty(args),
-                        unless_empty(env),
-                        None,
-                        None,
-                    )
-                };
-                put(&mut entry, "command", command);
-                put(&mut entry, "args", args);
-                put(&mut entry, "env", env);
-                put(&mut entry, "url", url);
-                put(&mut entry, "headers", headers);
-                put(
-                    &mut entry,
-                    "disabled",
-                    this.disabled.get().then(|| serde_json::json!(true)),
-                );
-                let request = this
-                    .store
-                    .borrow_mut()
-                    .config_set(&path, Some(serde_json::Value::Object(entry)));
-                this.save.set(Some(request));
-            }
-        };
-        let do_delete = {
-            let this = self.clone();
-            move || {
-                let name = this.name.get();
-                let request = this
-                    .store
-                    .borrow_mut()
-                    .config_set(&["mcp", "servers", &name], None);
-                this.save.set(Some(request));
-            }
-        };
-        let back = self.editing.clone();
+        let (save, delete, back) = (self.clone(), self.clone(), self.opened.clone());
         column()
             .width(pct(100.0))
             .gap(Size {
@@ -4392,20 +4300,17 @@ impl McpPanel {
                 row()
                     .align_items(Align::Center)
                     .child(
-                        label(move || {
-                            let name = title_name.get();
-                            if name.is_empty() {
-                                "New MCP server".to_owned()
-                            } else {
-                                name
-                            }
+                        label(if new {
+                            "New MCP server".to_owned()
+                        } else {
+                            format!("MCP server {name}")
                         })
                         .font_size(13.0)
                         .font_weight(600)
                         .text_color(KAGE_INK_STRONG),
                     )
                     .child(spacer().grow(1.0))
-                    .child(form_button("Back", Press::Plain, move || back.set(false))),
+                    .child(form_button("Back", Press::Plain, move || back.set(None))),
             )
             .child(show(move || new, {
                 let this = self.clone();
@@ -4413,11 +4318,16 @@ impl McpPanel {
             }))
             .child(
                 settings_box()
-                    .child(settings_row(
-                        "Name",
-                        "The key under mcp.servers; tools show as name__tool.",
-                        framed(text_input(self.name.clone()).placeholder("server-name")),
-                    ))
+                    .child(show(move || new, {
+                        let name = self.name.clone();
+                        move || {
+                            settings_row(
+                                "Name",
+                                "The model sees its tools as name__tool.",
+                                framed(text_input(name.clone()).placeholder("server-name")),
+                            )
+                        }
+                    }))
                     .child(settings_row(
                         "Transport",
                         "How the client reaches the server.",
@@ -4483,21 +4393,23 @@ impl McpPanel {
                         toggle_switch("Disabled", self.disabled.clone()),
                     )),
             )
-            .child(save_line())
+            .child(self.save.view())
             .child(
                 row()
                     .gap(Size {
                         width: 8.0,
                         height: 0.0,
                     })
-                    .child(form_button("Save", Press::Primary, do_save.clone()))
-                    .child(show(move || !new, {
-                        let do_delete = do_delete.clone();
+                    .child(form_button("Save", Press::Primary, move || {
+                        save.save_form();
+                    }))
+                    .child(show(
+                        move || !new,
                         move || {
-                            let pressed = do_delete.clone();
-                            form_button("Delete", Press::Danger, pressed)
-                        }
-                    })),
+                            let delete = delete.clone();
+                            form_button("Delete", Press::Danger, move || delete.delete())
+                        },
+                    )),
             )
             .into_any()
     }

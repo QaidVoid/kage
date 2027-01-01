@@ -650,3 +650,27 @@ fn removing_a_plugin_asks_first_and_takes_its_row_away() {
     assert!(find(&app, "notes").is_none(), "the row is gone");
     assert!(find(&app, "web").is_some(), "the other plugin stays");
 }
+
+#[test]
+fn an_mcp_server_keeps_its_name_and_a_taken_one_is_refused() {
+    let (mut app, state) = mount_at(3);
+    click(&mut app, &state, "Add server");
+    type_over(&mut app, &state, "server-name", "web");
+    type_over(&mut app, &state, "command", "other");
+    let writes = click(&mut app, &state, "Save");
+    assert!(writes.is_empty(), "web is not overwritten: {writes:?}");
+    let taken = "A server named web already exists. Pick another name, or edit that one.";
+    assert!(find(&app, taken).is_some());
+
+    click(&mut app, &state, "Back");
+    click(&mut app, &state, "web");
+    assert!(
+        find(&app, "server-name").is_none(),
+        "a saved server has no field for its name"
+    );
+    let writes = click(&mut app, &state, "Delete");
+    assert_eq!(
+        writes,
+        [json!({"path": ["mcp", "servers", "web"], "value": null})]
+    );
+}

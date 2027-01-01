@@ -46,11 +46,9 @@ const MODEL_W: f32 = 380.0;
 const PLUS_W: f32 = 440.0;
 /// A picker's scrolling list height.
 const PICKER_LIST_H: f32 = 360.0;
-/// The mode list shows its five rows without scrolling.
-const MODE_LIST_H: f32 = MODE_ROW_H * 5.0;
 /// The search row's height.
 const SEARCH_H: f32 = 40.0;
-/// A permission mode row's height.
+/// The least height of a permission mode row.
 const MODE_ROW_H: f32 = 53.6;
 /// A model row's height.
 const MODEL_ROW_H: f32 = 50.0;
@@ -552,12 +550,13 @@ fn icon_circle(name: &'static str, tint: ColorToken, side: f32) -> Element<Panel
 
 /// The surface every popover draws on: a hairline-bordered card of
 /// `fill`, like the egui picker card. The padding is the caller's, so
-/// the mode card can sit flush on its border as the reference does.
+/// the mode card can sit flush on its border as the reference does. It
+/// gets no taller than the room beside what opens it, so its list scrolls.
 fn card(fill: ColorToken, width: f32, accessible: impl Into<Value<String>>) -> Element<Panel> {
     panel()
         .column()
         .width(px(width))
-        .max_height(px(680.0))
+        .max_height(pct(100.0))
         .background(fill)
         .border(1.0)
         .border_color(ColorToken::BORDER)
@@ -576,6 +575,7 @@ fn search_field_with_tail(
     row()
         .width(pct(100.0))
         .height(px(SEARCH_H))
+        .shrink(0.0)
         .gap(Size {
             width: 8.0,
             height: 0.0,
@@ -651,7 +651,7 @@ fn section_label(text: impl Into<Value<String>>) -> Element<smudge::text::Label>
 /// The fixed metrics one list row draws with: its height, its side
 /// padding and the tint of its name, plain ink when `None`.
 struct RowMetrics {
-    /// The row's height in logical pixels.
+    /// The least height of the row in logical pixels.
     height: f32,
     /// The padding between the row's edge and its content.
     pad_x: f32,
@@ -677,7 +677,7 @@ fn list_row(
     panel()
         .row()
         .width(pct(100.0))
-        .height(px(metrics.height))
+        .min_height(px(metrics.height))
         .gap(Size {
             width: 10.0,
             height: 0.0,
@@ -685,7 +685,7 @@ fn list_row(
         .align_items(Align::Center)
         .padding_xy(Size {
             width: metrics.pad_x,
-            height: 0.0,
+            height: 4.0,
         })
         .background(move || picker_row_fill(highlighted()))
         .hover(|style| style.background(ColorToken::SURFACE_HOVER))
@@ -962,7 +962,6 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             let row_reveal = row_hovered.clone();
             panel()
                 .width(pct(100.0))
-                .height(px(MODE_ROW_H))
                 .padding(px(0.0))
                 .role(Role::Button)
                 .accessible_label(name.clone())
@@ -1138,11 +1137,12 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                         },
                     )),
             )
-            .max_height(px(MODE_LIST_H)),
+            .min_height(px(0.0)),
         )
         .child(separator().background(KAGE_SUBTLE))
         .child(
             column()
+                .shrink(0.0)
                 .gap(Size {
                     width: 0.0,
                     height: 8.0,

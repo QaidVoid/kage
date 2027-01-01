@@ -65,7 +65,7 @@ pub type FoldersRead = Result<kage_client::wire::FoldersResult, String>;
 pub type RegistryRead = Result<kage_client::wire::RegistrySearchResult, String>;
 
 /// A registry install's answer: what was installed, or why not.
-pub type RegistryInstall = Result<kage_client::wire::RegistryInstallResult, String>;
+pub type RegistryInstall = Result<kage_client::wire::RegistryInstallResult, kage_client::RpcError>;
 
 /// The package UI the store last attached to.
 #[derive(Debug, PartialEq, Eq)]
@@ -1468,7 +1468,7 @@ impl Store {
                         *read = Some(Err(error.message.clone()));
                     }
                     if let Some(install) = self.registry_installs.get_mut(request) {
-                        *install = Some(Err(error.message.clone()));
+                        *install = Some(Err(error.clone()));
                     }
                     if self
                         .fs_reading

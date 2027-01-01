@@ -573,7 +573,7 @@ fn a_non_forced_update_refuses_to_discard_added_files() {
         .install(plugins.path(), &index, "web", &new, false)
         .unwrap_err();
 
-    assert!(matches!(err, Error::Conflict(_)), "{err}");
+    assert!(matches!(err, Error::Replaces(_)), "{err}");
     assert!(err.to_string().contains("notes.txt"), "{err}");
     assert!(err.to_string().contains("data/settings.json"), "{err}");
     assert_eq!(
@@ -802,7 +802,7 @@ fn a_non_forced_update_refuses_to_discard_added_directories() {
         .install(plugins.path(), &index, "web", &new, false)
         .unwrap_err();
 
-    assert!(matches!(err, Error::Conflict(_)), "{err}");
+    assert!(matches!(err, Error::Replaces(_)), "{err}");
     assert!(err.to_string().contains("data"), "{err}");
     assert!(err.to_string().contains("link"), "{err}");
     assert!(dir.join("data").is_dir(), "the user directory survives");
@@ -1014,7 +1014,7 @@ fn edits_and_additions_during_a_download_survive_a_nonforced_update() {
             resume.send(()).unwrap();
             update.join().unwrap()
         });
-        assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
+        assert!(matches!(result, Err(Error::Replaces(_))), "{result:?}");
         assert_eq!(std::fs::read(&edit).unwrap(), b"local edit");
         assert_eq!(std::fs::read(dir.join(LOCK_FILE)).unwrap(), lock);
     }

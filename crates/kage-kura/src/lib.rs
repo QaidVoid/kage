@@ -77,6 +77,10 @@ pub enum Error {
     /// Something already in the plugins directory is in the way.
     #[error("{0}")]
     Conflict(String),
+    /// A package of the user's own, or changes to an installed one, are
+    /// in the way. A forced install replaces them.
+    #[error("{0}; force the install to replace what is there")]
+    Replaces(String),
     /// The lock file cannot be read or written.
     #[error("{0}")]
     Lock(String),

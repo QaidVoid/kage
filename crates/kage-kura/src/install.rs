@@ -279,14 +279,14 @@ fn check_package(
     }
     if !force {
         let Some(locked) = locked else {
-            return Err(Error::Conflict(format!(
-                "a local package named {name} is installed; force the install to replace it"
+            return Err(Error::Replaces(format!(
+                "a local package named {name} is installed"
             )));
         };
         let changed = locked.changed_files(path);
         if !changed.is_empty() {
-            return Err(Error::Conflict(format!(
-                "{name} has local changes ({}); force the install to discard them",
+            return Err(Error::Replaces(format!(
+                "{name} has local changes ({})",
                 changed.join(", ")
             )));
         }
@@ -691,7 +691,7 @@ mod tests {
                 std::fs::write(live.join("init.stav"), "replacement").unwrap();
             }
             let err = check_parked(&old, &live, "notes", Some(&expected), false).unwrap_err();
-            assert!(matches!(err, Error::Conflict(_)));
+            assert_eq!(matches!(err, Error::Conflict(_)), occupied, "{err}");
             let preserved = if occupied {
                 assert!(err.to_string().contains(&old.display().to_string()));
                 assert_eq!(

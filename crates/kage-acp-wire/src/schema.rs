@@ -1868,6 +1868,10 @@ pub struct RegistryCapability {
     pub summary: String,
 }
 
+/// The code of a `_kage/registry/install` error that says something of
+/// the user's is in the way, which the same request with `force` replaces.
+pub const REGISTRY_REPLACES: i64 = -32010;
+
 /// `_kage/registry/install` request params.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

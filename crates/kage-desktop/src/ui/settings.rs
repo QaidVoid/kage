@@ -5748,8 +5748,13 @@ fn kura_section(
             .child(note("Reading the registry\u{2026}"))
             .into_any();
     };
-    let Ok(result) = read else {
-        return section.child(note("Registry unavailable.")).into_any();
+    let result = match read {
+        Ok(result) => result,
+        Err(why) => {
+            return section
+                .child(note(format!("The registry cannot be read: {why}")))
+                .into_any();
+        }
     };
     let filter = registry_filter.get();
     let packages: Vec<_> = result
@@ -5788,59 +5793,60 @@ fn kura_section(
         return section.into_any();
     };
     let outcome = store.borrow().registry_install(id).cloned();
-    let outcome_store = Rc::clone(store);
-    let outcome_name = name.clone();
-    section = section.child(show(
-        {
-            let registry_install = registry_install.clone();
-            move || registry_install.get().is_some()
-        },
-        move || {
-            let store = outcome_store.clone();
-            let outcome_name = outcome_name.clone();
-            match outcome.clone() {
-                None => note(format!("Installing {name}\u{2026}")).into_any(),
-                Some(Err(why)) => {
-                    let retry_store = Rc::clone(&store);
-                    let retry_name = name.clone();
-                    let retry_install = registry_install.clone();
-                    let retry_outcome_name = outcome_name.clone();
-                    column()
-                        .gap(Size {
-                            width: 0.0,
-                            height: 6.0,
-                        })
-                        .child(label(why).font_size(12.0).text_color(ColorToken::ERROR))
-                        .child(form_button("Replace anyway", Press::Plain, move || {
-                            let request =
-                                retry_store.borrow_mut().install_package(&retry_name, true);
-                            retry_install.set(Some((retry_outcome_name.clone(), request)));
-                        }))
-                        .into_any()
+    section = section.child(match outcome {
+        None => note(format!("Installing {name}\u{2026}")).into_any(),
+        Some(Err(why)) => install_failed(store, name, &why, registry_install).into_any(),
+        Some(Ok(done)) => {
+            let verb = match &done.previous {
+                Some(previous) if previous != &done.version => {
+                    format!("Updated {name} from {previous} to {}", done.version)
                 }
-                Some(Ok(done)) => {
-                    let verb = match &done.previous {
-                        Some(previous) if previous != &done.version => {
-                            format!("Updated {name} from {previous} to {}", done.version)
-                        }
-                        _ => format!("Installed {name} {}", done.version),
-                    };
-                    column()
-                        .gap(Size {
-                            width: 0.0,
-                            height: 6.0,
-                        })
-                        .child(
-                            label(format!("{verb}. It loads with the next session."))
-                                .font_size(12.0)
-                                .text_color(KAGE_OK),
-                        )
-                        .into_any()
-                }
-            }
-        },
-    ));
+                _ => format!("Installed {name} {}", done.version),
+            };
+            label(format!("{verb}. It loads with the next session."))
+                .font_size(12.0)
+                .text_color(KAGE_OK)
+                .into_any()
+        }
+    });
     section.into_any()
+}
+
+/// Why the install of `name` failed. When only something of the user's is
+/// in the way, a button replaces it.
+fn install_failed(
+    store: &Rc<StoreCell>,
+    name: String,
+    why: &kage_client::RpcError,
+    registry_install: RwSignal<Option<(String, u64)>>,
+) -> Element<Panel> {
+    let replaces = why.code == kage_client::wire::REGISTRY_REPLACES;
+    let text = if replaces {
+        format!(
+            "Not installed, because {}. Replacing deletes what is there now.",
+            why.message
+        )
+    } else {
+        format!("{name} was not installed: {}", why.message)
+    };
+    let store = Rc::clone(store);
+    column()
+        .gap(Size {
+            width: 0.0,
+            height: 6.0,
+        })
+        .child(label(text).font_size(12.0).text_color(ColorToken::ERROR))
+        .child(show(
+            move || replaces,
+            move || {
+                let (store, name) = (Rc::clone(&store), name.clone());
+                let install = registry_install.clone();
+                row().child(form_button("Replace", Press::Danger, move || {
+                    let request = store.borrow_mut().install_package(&name, true);
+                    install.set(Some((name.clone(), request)));
+                }))
+            },
+        ))
 }
 
 /// One registry package: its name with capability badges and its version
@@ -5910,6 +5916,7 @@ fn package_row(
         .border_color(KAGE_SUBTLE)
         .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
         .activate_on_keys()
+        .role(Role::Button)
         .accessible_label(package.name.clone())
         .cursor(Cursor::Pointer)
         .on_press(move || {
@@ -5981,15 +5988,17 @@ fn package_row(
             };
             if let Some(label_text) = action {
                 details = details.child(
-                    button(label_text)
-                        .primary()
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            let request = install_store
-                                .borrow_mut()
-                                .install_package(&install_name, false);
-                            install_registry.set(Some((install_name.clone(), request)));
-                        }),
+                    row().child(
+                        button(label_text)
+                            .primary()
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || {
+                                let request = install_store
+                                    .borrow_mut()
+                                    .install_package(&install_name, false);
+                                install_registry.set(Some((install_name.clone(), request)));
+                            }),
+                    ),
                 );
             }
         }

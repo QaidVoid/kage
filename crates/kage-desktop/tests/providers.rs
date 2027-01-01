@@ -99,7 +99,7 @@ fn write_config(path: &[Value], value: Option<Value>) {
 }
 
 /// Answers what the engine would: the config snapshot, a directory of
-/// one provider, a refused connection test, and config writes, which
+/// one provider, a refused connection test, a registry, and config writes, which
 /// land in the snapshot. Returns what it was asked to write, test or
 /// remove.
 fn answer(store: &mut Store) -> Vec<Value> {
@@ -145,6 +145,27 @@ fn answer(store: &mut Store) -> Vec<Value> {
                         id,
                         error: kage_client::RpcError::new(-32603, TEST_FAILURE),
                     });
+                    continue;
+                }
+                "_kage/registry/search" => json!({"registry": "https://kura", "packages": [
+                    {"name": "faraway", "version": "1.0.0", "capabilities": []},
+                    {"name": "web", "version": "2.0.0", "capabilities": []}
+                ]}),
+                "_kage/registry/install" => {
+                    let error = match (params["name"].as_str(), params["force"] == true) {
+                        (Some("faraway"), _) => {
+                            kage_client::RpcError::new(-32603, "the registry is not reachable")
+                        }
+                        (_, false) => kage_client::RpcError::new(
+                            kage_client::wire::REGISTRY_REPLACES,
+                            "web has local changes (init.stav)",
+                        ),
+                        (_, true) => {
+                            writes.push(params);
+                            continue;
+                        }
+                    };
+                    store.absorb(Frame::Failure { id, error });
                     continue;
                 }
                 "_kage/config/set" => {
@@ -249,6 +270,11 @@ fn find(app: &App, text: &str) -> Option<Rect> {
 
 fn click(app: &mut App, state: &AppState, text: &str) -> Vec<Value> {
     let rect = find(app, text).unwrap_or_else(|| panic!("missing {text:?}"));
+    click_at(app, state, rect)
+}
+
+/// Clicks the middle of `rect`. Returns what that asked the engine.
+fn click_at(app: &mut App, state: &AppState, rect: Rect) -> Vec<Value> {
     let position = Point {
         x: (rect.x0 + rect.x1) / 2.0,
         y: (rect.y0 + rect.y1) / 2.0,
@@ -836,6 +862,34 @@ fn a_plugin_that_does_not_load_shows_what_it_asks_for() {
             "value": ["tools", "net:notes.example"]
         })]
     );
+}
+
+#[test]
+fn a_failed_install_offers_to_replace_only_what_is_in_the_way() {
+    let (mut app, state) = mount_at(5);
+    sync(&mut app, &state);
+    click(&mut app, &state, "faraway");
+    click(&mut app, &state, "Install 1.0.0");
+    assert!(
+        find(
+            &app,
+            "faraway was not installed: the registry is not reachable"
+        )
+        .is_some()
+    );
+    assert!(find(&app, "Replace").is_none(), "replacing would not help");
+
+    click(&mut app, &state, "faraway");
+    let listed = app
+        .semantics_nodes()
+        .into_iter()
+        .rfind(|node| node.label.as_deref() == Some("web"))
+        .expect("the package of the registry");
+    click_at(&mut app, &state, listed.bounds);
+    click(&mut app, &state, "Update to 2.0.0");
+    let writes = click(&mut app, &state, "Replace");
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0]["force"], true);
 }
 
 #[test]

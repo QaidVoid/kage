@@ -94,6 +94,9 @@ pub(super) fn install(req: &RegistryInstallRequest) -> Result<RegistryInstallRes
     let installed = registry
         .install(&dir, &current, name, release, req.force)
         .map_err(|e| match e {
+            kage_kura::Error::Replaces(what) => {
+                RpcError::new(kage_acp::acp::REGISTRY_REPLACES, what)
+            }
             kage_kura::Error::Conflict(_)
             | kage_kura::Error::Integrity(_)
             | kage_kura::Error::NeedsNewerKage { .. } => invalid(e.to_string()),

@@ -384,7 +384,8 @@ impl Host {
     /// Applies edited configuration `changed`: an edited user file
     /// reloads the providers, so a model it now names resolves, and each
     /// open session whose configuration or trust changed brings its MCP
-    /// servers in line. The clients read their settings again.
+    /// servers in line. The clients read their settings again, which tells
+    /// them why when a user file is broken.
     fn config_changed(self: &Arc<Self>, changed: &[PathBuf]) {
         let user = Config::user_files()
             .iter()
@@ -398,6 +399,7 @@ impl Host {
                 }
                 Err(e) => {
                     self.log(LogLevel::Error, &format!("providers not reloaded: {e}"));
+                    self.news.config();
                 }
             }
         } else {

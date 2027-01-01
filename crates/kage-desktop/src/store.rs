@@ -1638,10 +1638,7 @@ impl Store {
                 }
                 Change::ConfigChanged => {
                     self.trust.ask_again();
-                    self.ask_config();
-                    if self.engine_options.is_some() {
-                        self.ask_engine_options();
-                    }
+                    self.read_settings_again();
                 }
                 Change::PromptReturned {
                     session_id,
@@ -1752,12 +1749,7 @@ impl Store {
                         self.wait(asked, form);
                     }
                 }
-                Change::Reloaded => {
-                    self.ask_config();
-                    if self.engine_options.is_some() {
-                        self.ask_engine_options();
-                    }
-                }
+                Change::Reloaded => self.read_settings_again(),
                 Change::Options { options, .. } => {
                     self.engine_options = Some(options.clone());
                     self.options_error = None;
@@ -2899,6 +2891,15 @@ impl Store {
         self.ask_config();
         self.ask_models();
         self.ask_engine_options();
+    }
+
+    /// Reads the configuration again after it changed, and the engine
+    /// options once something asked for them, also when that failed.
+    fn read_settings_again(&mut self) {
+        self.ask_config();
+        if self.engine_options.is_some() || self.options_error.is_some() {
+            self.ask_engine_options();
+        }
     }
 
     /// The engine options as the engine last answered.

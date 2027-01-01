@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::thread::sleep;
 use std::time::Duration;
 
-use kage_client::{Frame, RequestId};
+use kage_client::{Frame, RequestId, RpcError};
 use kage_desktop::store::Store;
 use kage_desktop::transport::State;
 use kage_desktop::ui::bridge::AppState;
@@ -319,6 +319,38 @@ fn an_open_page_follows_an_edit_of_the_config_file() {
         set_requests(state.store.borrow_mut().take_outgoing()).is_empty(),
         "what the engine reports is not written back"
     );
+}
+
+/// A page opened while the config file is broken says so, and shows its
+/// settings once the file is repaired.
+#[test]
+fn a_page_opened_on_a_broken_config_recovers_with_the_file() {
+    let (mut app, state) = settings_shell();
+    let asked = |state: &AppState| {
+        let frames = state.store.borrow_mut().take_outgoing();
+        request(frames, "_kage/options/list").0
+    };
+    state.store.borrow_mut().ask_engine_options();
+    let id = asked(&state);
+    state.store.borrow_mut().absorb(Frame::Failure {
+        id,
+        error: RpcError::new(-32603, "kage.config.stav:8:20"),
+    });
+    state.refresh_all();
+    app.frame();
+
+    state.store.borrow_mut().absorb(Frame::Notification {
+        method: "_kage/models/changed".to_owned(),
+        params: json!({}),
+    });
+    let id = asked(&state);
+    state.store.borrow_mut().absorb(Frame::Success {
+        id,
+        result: fraction_option(0.5),
+    });
+    state.refresh_all();
+    app.frame();
+    assert_eq!(spin_button_value(&app, "Compact at"), "50%");
 }
 
 #[test]

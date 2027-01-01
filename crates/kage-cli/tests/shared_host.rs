@@ -1304,7 +1304,7 @@ fn a_host_without_web_config_keeps_the_port_closed() {
 
 /// A model added to the user configuration of a running host is listed
 /// and resolvable without a restart, and a connected client is told to
-/// look again.
+/// look again, also when the file cannot be read any more.
 #[test]
 fn a_running_host_follows_provider_config_edits() {
     let env = Env::new();
@@ -1341,6 +1341,11 @@ fn a_running_host_follows_provider_config_edits() {
     rpc.notified("_kage/models/changed");
     let after = listed(&mut rpc);
     assert!(after.contains(&"fake/big".to_owned()), "{after:?}");
+    env.write_config("provider = = 5\n");
+    rpc.notified("_kage/config/changed");
+    let broken = rpc.request("_kage/config/get", json!({}));
+    let why = broken["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("kage.config.stav:1"), "{broken}");
 }
 
 /// A client sees what a project asks to be trusted with and trusts exactly

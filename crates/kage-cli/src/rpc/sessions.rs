@@ -185,11 +185,13 @@ impl super::CliAcpAgent {
         let model = if providers.registry.resolve(&replay.model).is_ok() {
             replay.model.clone()
         } else {
-            let warning = format!(
-                "rpc: session model {} unavailable; using {} instead",
-                replay.model, providers.default_model
-            );
-            self.host.log(kage_plugin::LogLevel::Warn, &warning);
+            if !replay.model.is_empty() {
+                let warning = format!(
+                    "rpc: session model {} unavailable; using {} instead",
+                    replay.model, providers.default_model
+                );
+                self.host.log(kage_plugin::LogLevel::Warn, &warning);
+            }
             providers.default_model.clone()
         };
         let (mut spec, runtime) =

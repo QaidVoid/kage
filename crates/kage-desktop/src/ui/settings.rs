@@ -751,7 +751,7 @@ pub const VIM_ROWS: [SettingRow; 7] = [
         keys: ":",
     },
     SettingRow {
-        label: "Quit",
+        label: "Close the session",
         keys: ":q",
     },
 ];

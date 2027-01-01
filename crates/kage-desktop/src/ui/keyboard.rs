@@ -160,10 +160,12 @@ struct Command {
 }
 
 /// Everything a key can run: the commands of the shell, those of the
-/// packages, then what else a key runs now.
+/// packages, then what else a key runs now. A browser page cannot close
+/// its own tab, so it offers no key to quit.
 fn commands(store: &StoreCell, keys: &Shortcuts) -> Vec<Command> {
     let mut commands: Vec<Command> = DESKTOP_COMMANDS
         .iter()
+        .filter(|command| command.rhs != "quit" || cfg!(not(target_arch = "wasm32")))
         .map(|command| Command {
             rhs: command.rhs.to_owned(),
             name: command.label.to_owned(),
@@ -172,7 +174,8 @@ fn commands(store: &StoreCell, keys: &Shortcuts) -> Vec<Command> {
     let packages = store.borrow();
     let names = packages.package_commands().iter().map(|c| c.name.as_str());
     for rhs in names.chain(keys.all().iter().map(|shortcut| shortcut.rhs.as_str())) {
-        if !commands.iter().any(|command| command.rhs == rhs) {
+        let known = DESKTOP_COMMANDS.iter().any(|command| command.rhs == rhs);
+        if !known && !commands.iter().any(|command| command.rhs == rhs) {
             commands.push(Command {
                 rhs: rhs.to_owned(),
                 name: format!("/{rhs}"),

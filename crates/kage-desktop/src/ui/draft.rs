@@ -50,28 +50,9 @@ impl ComposerDraft {
         self.text.set(TextDocument::from(draft.text));
     }
 
-    /// Shows `draft` above what the composer holds. Its pastes take
-    /// numbers the composer does not use.
-    fn put_back(&self, mut draft: Draft) {
-        let below = self.get();
-        let used = below.pastes.iter().map(|paste| paste.id).max().unwrap_or(0);
-        draft
-            .pastes
-            .sort_by_key(|paste| std::cmp::Reverse(paste.id));
-        for paste in &mut draft.pastes {
-            let old = paste.placeholder();
-            paste.id += used;
-            draft.text = draft.text.replace(&old, &paste.placeholder());
-        }
-        draft.pastes.reverse();
-        if below.text.trim().is_empty() {
-            self.set(draft);
-        } else {
-            self.set(Draft {
-                text: format!("{}\n\n{}", draft.text, below.text),
-                pastes: [draft.pastes, below.pastes].concat(),
-            });
-        }
+    /// Shows `draft` above what the composer holds.
+    fn put_back(&self, draft: Draft) {
+        self.set(draft.above(self.get()));
     }
 
     /// Whether any paste stands in the prompt as a file.

@@ -236,6 +236,50 @@ pub enum PlanChoice {
     Reject,
 }
 
+/// A session the user asked for that did not open yet.
+#[derive(Debug, Default)]
+struct Opening {
+    /// The id of its `session/new` request.
+    request: u64,
+    /// The model and thinking level on screen when it was asked for, which
+    /// it opens with.
+    shown: Vec<(String, String)>,
+    /// What was chosen on the welcome pane for it until the user left.
+    held: Held,
+    /// Whether an external agent runs it.
+    external: bool,
+    /// The prompt that goes out once it is open.
+    prompt: Option<Draft>,
+}
+
+impl Opening {
+    fn new(request: u64, prompt: Option<Draft>) -> Self {
+        Self {
+            request,
+            prompt,
+            ..Self::default()
+        }
+    }
+}
+
+/// What the welcome pane holds for the session its prompt opens.
+#[derive(Debug, Default)]
+struct Held {
+    /// The options that were chosen.
+    options: Vec<(String, String)>,
+    /// Plan mode. It is held apart from the permission mode, which plan
+    /// mode returns to.
+    plan: bool,
+}
+
+impl Held {
+    /// The permission mode that was chosen.
+    fn mode(&self) -> Option<String> {
+        let (_, value) = self.options.iter().find(|(option, _)| option == "mode")?;
+        Some(value.clone())
+    }
+}
+
 /// The client state plus everything the shell and views read around
 /// it.
 #[derive(Debug)]
@@ -269,18 +313,13 @@ pub struct Store {
     /// The session the transcript view follows. `None` is the welcome
     /// state, where the next prompt opens the session it rides on.
     active: Option<String>,
-    /// The prompt typed on the welcome pane, waiting for the session
-    /// it opens.
-    pending_prompt: Option<Draft>,
-    /// The `session/new` request the user asked for, until it answers.
-    /// Only its session becomes active; a session that opens on its own
+    /// The session the user asked for and waits to see, until it opens.
+    /// Only that one becomes active; a session that opens on its own
     /// leaves the welcome pane where it is.
-    opening: Option<u64>,
-    /// The model and thinking level on screen when the user asked for the
-    /// session in `opening`, which it opens with.
-    opening_shown: Vec<(String, String)>,
-    /// Whether the pending creation selected an external backend.
-    opening_external: bool,
+    opening: Option<Opening>,
+    /// The sessions the user asked for but left before they opened. They
+    /// open in the background.
+    left: Vec<Opening>,
     /// A welcome prompt whose session failed to open, for the composer
     /// to take back.
     returned_prompt: Option<Draft>,
@@ -292,12 +331,8 @@ pub struct Store {
     /// The session that last opened from the welcome pane. What was typed
     /// while it opened belongs to it.
     opened: Option<String>,
-    /// The options a welcome card chose, set on the session the welcome
-    /// prompt opens before the prompt goes out.
-    held_options: Vec<(String, String)>,
-    /// Plan mode chosen on the welcome pane. It is held apart from the
-    /// permission mode, which plan mode returns to.
-    held_plan: bool,
+    /// What was chosen on the welcome pane for the session its prompt opens.
+    held: Held,
     /// Whether Bypass Permissions was in use, which adds it to the cycle.
     bypass_used: bool,
     /// The main session the welcome template last came from, whose
@@ -450,16 +485,13 @@ impl Store {
             timings: Timings::default(),
             link: Link::serve(""),
             active: None,
-            pending_prompt: None,
             opening: None,
-            opening_shown: Vec::new(),
-            opening_external: false,
+            left: Vec::new(),
             returned_prompt: None,
             drafted: None,
             welcome_draft: Draft::default(),
             opened: None,
-            held_options: Vec::new(),
-            held_plan: false,
+            held: Held::default(),
             bypass_used: false,
             template_session: None,
             permissions: HashMap::new(),
@@ -770,6 +802,7 @@ impl Store {
         }
         if self.active.as_deref() != Some(id.as_str()) {
             self.leave_active();
+            self.leave_opening();
             self.leave_packages();
         }
         if self.state().session(&id).is_none() {
@@ -860,12 +893,33 @@ impl Store {
     /// New session control does, as the web client's does.
     pub fn show_welcome(&mut self) {
         self.leave_active();
+        self.leave_opening();
         self.active = None;
-        self.pending_prompt = None;
-        self.opening = None;
-        self.opening_external = false;
-        self.held_options.clear();
-        self.held_plan = false;
+        self.held = Held::default();
+    }
+
+    /// Stops waiting for the session that is opening, which then opens in
+    /// the background and runs its prompt there.
+    fn leave_opening(&mut self) {
+        if let Some(opening) = self.opening.take() {
+            let held = std::mem::take(&mut self.held);
+            self.left.push(Opening { held, ..opening });
+        }
+    }
+
+    /// Puts `prompt`, whose session did not open, back where the user can
+    /// send it again: in the composer on the welcome pane, else into the
+    /// draft the welcome pane keeps.
+    fn give_back(&mut self, prompt: Option<Draft>) {
+        let Some(prompt) = prompt else {
+            return;
+        };
+        let kept = if self.active.is_none() {
+            self.returned_prompt.get_or_insert_default()
+        } else {
+            &mut self.welcome_draft
+        };
+        *kept = prompt.above(std::mem::take(kept));
     }
 
     /// Attaches to the packages of what is on screen when that changed:
@@ -1084,11 +1138,11 @@ impl Store {
     /// prompt opens. A later hold of the same option replaces it.
     pub fn hold_option(&mut self, id: &str, value: &str) {
         if id == "mode" && value == PLAN_MODE {
-            self.held_plan = true;
+            self.held.plan = true;
             return;
         }
-        self.held_options.retain(|(held, _)| held != id);
-        self.held_options.push((id.to_owned(), value.to_owned()));
+        self.held.options.retain(|(held, _)| held != id);
+        self.held.options.push((id.to_owned(), value.to_owned()));
     }
 
     /// Accepts one incoming frame and reports what moved. The gate is
@@ -1135,9 +1189,8 @@ impl Store {
             self.transcript_epoch += 1;
         }
         let landed = reloaded.or(loaded);
-        if answered.is_some() && answered == self.opening {
-            self.opening = None;
-            self.settle_opening(&changes);
+        if let Some(answered) = answered {
+            self.settle_opening(answered, &changes);
         }
         if changes.contains(&Change::Connection) {
             self.boot_asked = false;
@@ -1523,52 +1576,54 @@ impl Store {
         }
     }
 
-    /// Lands the answer to the user's `session/new`: the session it
-    /// made becomes active and takes the welcome prompt, or, when the
-    /// open failed, the prompt goes back to the composer.
-    fn settle_opening(&mut self, changes: &[Change]) {
+    /// Lands the answer to a `session/new` of the user: the session takes
+    /// its prompt and becomes active, unless the user left meanwhile. When
+    /// it failed, the prompt goes back to the user.
+    fn settle_opening(&mut self, answered: u64, changes: &[Change]) {
+        let waited = self.opening.take_if(|it| it.request == answered);
+        let follow = waited.is_some();
+        let opening = waited.or_else(|| {
+            let at = self.left.iter().position(|it| it.request == answered)?;
+            Some(self.left.remove(at))
+        });
+        let Some(mut opening) = opening else {
+            return;
+        };
         let opened = changes.iter().find_map(|change| match change {
             Change::Session { id } => Some(id.clone()),
             _ => None,
         });
-        let external = std::mem::take(&mut self.opening_external);
-        match opened {
-            Some(id) => {
-                if external {
-                    self.held_options.clear();
-                    self.held_plan = false;
-                    if let Some(prompt) = self.pending_prompt.take() {
-                        let _ = self.client.prompt(&id, prompt.blocks());
-                    }
-                    self.opened = Some(id.clone());
-                    self.leave_active();
-                    self.active = Some(id);
-                    return;
-                }
-                let held_mode = self
-                    .held_options
-                    .iter()
-                    .find(|(option, _)| option == "mode")
-                    .map(|(_, value)| value.clone());
-                let shown = std::mem::take(&mut self.opening_shown);
-                let held = std::mem::take(&mut self.held_options);
-                self.open_with(&id, shown, held);
-                if std::mem::take(&mut self.held_plan) {
-                    let mode =
-                        held_mode.or_else(|| self.state().session(&id).and_then(active_mode));
-                    if let Some(mode) = mode {
-                        self.permissions.insert(id.clone(), mode);
-                    }
-                    self.client.set_config_option(&id, "mode", PLAN_MODE);
-                }
-                if let Some(prompt) = self.pending_prompt.take() {
-                    let _ = self.client.prompt(&id, prompt.blocks());
-                }
-                self.opened = Some(id.clone());
-                self.leave_active();
-                self.active = Some(id);
+        let Some(id) = opened else {
+            self.give_back(opening.prompt);
+            return;
+        };
+        if follow {
+            opening.held = std::mem::take(&mut self.held);
+        }
+        if !opening.external {
+            self.set_up(&id, opening.shown, opening.held);
+        }
+        if let Some(prompt) = opening.prompt {
+            let _ = self.client.prompt(&id, prompt.blocks());
+        }
+        if follow {
+            self.opened = Some(id.clone());
+            self.leave_active();
+            self.active = Some(id);
+        }
+    }
+
+    /// Gives the new session `id` the options that were on screen when it
+    /// was asked for, and what was chosen for it since.
+    fn set_up(&mut self, id: &str, shown: Vec<(String, String)>, held: Held) {
+        let mode = held.mode();
+        self.open_with(id, shown, held.options);
+        if held.plan {
+            let mode = mode.or_else(|| self.state().session(id).and_then(active_mode));
+            if let Some(mode) = mode {
+                self.permissions.insert(id.to_owned(), mode);
             }
-            None => self.returned_prompt = self.pending_prompt.take(),
+            self.client.set_config_option(id, "mode", PLAN_MODE);
         }
     }
 
@@ -1622,10 +1677,14 @@ impl Store {
     /// the initialize, so an id the old link used is never handed out
     /// again.
     pub fn handshake(&mut self, replay_sessions: bool) {
-        if self.opening.take().is_some() {
-            self.returned_prompt = self.pending_prompt.take();
+        for lost in self
+            .left
+            .drain(..)
+            .chain(self.opening.take())
+            .collect::<Vec<_>>()
+        {
+            self.give_back(lost.prompt);
         }
-        self.opening_external = false;
         self.loads.clear();
         self.reloads.clear();
         let open: Vec<(String, Option<String>)> = if replay_sessions {
@@ -1666,9 +1725,16 @@ impl Store {
 
     /// Opens a fresh session in the store's directory.
     pub fn new_session(&mut self) {
+        self.open_new(None);
+    }
+
+    /// Opens a fresh session in the store's directory, which `prompt`
+    /// starts once it is open.
+    fn open_new(&mut self, prompt: Option<Draft>) {
         let dir = self.project.clone().unwrap_or_else(|| self.cwd.clone());
         let selected = self
-            .held_options
+            .held
+            .options
             .iter()
             .find(|(id, _)| id == "model")
             .map(|(_, value)| value.clone());
@@ -1684,24 +1750,30 @@ impl Store {
                 .is_some_and(|value| value.starts_with("acp:"))
         {
             self.note(NoticeTone::Warn, "Select the external agent explicitly for this new session. Backends cannot be changed after creation.");
-            self.returned_prompt = self.pending_prompt.take();
+            self.give_back(prompt);
             return;
         }
         if let Some(name) = external {
             if name.is_empty() || !self.state().external_sessions {
                 self.note(NoticeTone::Warn, "This host has not advertised external session creation, or the agent name is empty. Select another model or connect to a supported host.");
-                self.returned_prompt = self.pending_prompt.take();
+                self.give_back(prompt);
                 return;
             }
-            self.opening_external = true;
-            self.opening = Some(self.client.new_session_with_external_agent(&dir, &[], name));
+            let request = self.client.new_session_with_external_agent(&dir, &[], name);
+            self.opening = Some(Opening {
+                external: true,
+                ..Opening::new(request, prompt)
+            });
         } else {
-            self.opening_external = false;
-            self.opening_shown = ["model", "thinking"]
+            let shown = ["model", "thinking"]
                 .into_iter()
                 .filter_map(|id| Some((id.to_owned(), self.composer_option(id)?.current_value)))
                 .collect();
-            self.opening = Some(self.client.new_session(&dir, &[], None));
+            let request = self.client.new_session(&dir, &[], None);
+            self.opening = Some(Opening {
+                shown,
+                ..Opening::new(request, prompt)
+            });
         }
     }
 
@@ -1709,14 +1781,13 @@ impl Store {
     /// pane took. The prompt goes out the moment the session is live;
     /// until then [`Store::pending_prompt`] tells whether one waits.
     pub fn open_with_prompt(&mut self, prompt: impl Into<Draft>) {
-        self.pending_prompt = Some(prompt.into());
-        self.new_session();
+        self.open_new(Some(prompt.into()));
     }
 
     /// Whether a welcome-typed prompt waits for its session.
     #[must_use]
     pub fn pending_prompt(&self) -> bool {
-        self.pending_prompt.is_some()
+        self.opening.as_ref().is_some_and(|it| it.prompt.is_some())
     }
 
     /// Sends one text prompt to the session the transcript follows.
@@ -2025,6 +2096,7 @@ impl Store {
         self.load(to, &cwd, false);
         self.unread.remove(to);
         self.leave_active();
+        self.leave_opening();
         self.active = Some(to.to_owned());
     }
 
@@ -2414,7 +2486,8 @@ impl Store {
         }
         if id != "model"
             && self
-                .held_options
+                .held
+                .options
                 .iter()
                 .any(|(option, value)| option == "model" && value.starts_with("acp:"))
         {
@@ -2428,7 +2501,7 @@ impl Store {
             .chain(&self.state().agent_defaults)
             .find(|option| option.id == id)
             .cloned()?;
-        if let Some((_, value)) = self.held_options.iter().find(|(held, _)| held == id) {
+        if let Some((_, value)) = self.held.options.iter().find(|(held, _)| held == id) {
             option.current_value.clone_from(value);
         }
         Some(option)
@@ -2926,7 +2999,7 @@ impl Store {
     pub fn plan_on(&self) -> bool {
         match self.active_session() {
             Some(session) => active_mode(session).is_some_and(|mode| mode == PLAN_MODE),
-            None => self.held_plan,
+            None => self.held.plan,
         }
     }
 
@@ -2956,15 +3029,10 @@ impl Store {
     fn mode_under_plan(&self) -> Option<String> {
         match &self.active {
             Some(id) => self.permissions.get(id).cloned(),
-            None => self
-                .held_options
-                .iter()
-                .find(|(option, _)| option == "mode")
-                .map(|(_, value)| value.clone())
-                .or_else(|| {
-                    self.composer_option("mode")
-                        .map(|option| option.current_value)
-                }),
+            None => self.held.mode().or_else(|| {
+                self.composer_option("mode")
+                    .map(|option| option.current_value)
+            }),
         }
     }
 
@@ -2973,7 +3041,7 @@ impl Store {
     pub fn set_permission(&mut self, value: &str) -> bool {
         self.bypass_used |= value == PermissionMode::Bypass.id();
         if self.active.is_none() {
-            self.held_plan = false;
+            self.held.plan = false;
             self.hold_option("mode", value);
             return true;
         }
@@ -2996,7 +3064,7 @@ impl Store {
             return false;
         }
         if self.active.is_none() {
-            self.held_plan = true;
+            self.held.plan = true;
             return true;
         }
         self.set_option("mode", PLAN_MODE)
@@ -3008,7 +3076,7 @@ impl Store {
             return false;
         }
         if self.active.is_none() {
-            self.held_plan = false;
+            self.held.plan = false;
             return true;
         }
         let mode = self
@@ -3137,11 +3205,11 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, Store};
+    use super::{Command, PLAN_MODE, Store};
     use crate::prefs::{Prefs, PrefsChange};
     use crate::transport::State;
     use kage_client::wire::{ChangedFiles, NoticeTone, RewindWhat};
-    use kage_client::{Frame, PromptOutcome, RequestId, SteerError, TranscriptItem};
+    use kage_client::{Draft, Frame, PromptOutcome, RequestId, SteerError, TranscriptItem};
 
     /// An initialize answer with the given version and capabilities.
     fn init_answer(version: Option<&str>, steer: bool, close: bool) -> Frame {
@@ -3886,8 +3954,8 @@ mod tests {
         store.absorb(init_answer(Some("0.1.0"), true, true));
         let _ = store.take_outgoing();
         open_session(&mut store, 3, "s1");
-        store.pending_prompt = Some("draft".into());
-        store.new_session();
+        store.show_welcome();
+        store.open_with_prompt("draft");
         let dead = store
             .take_outgoing()
             .iter()
@@ -3896,7 +3964,7 @@ mod tests {
                 _ => None,
             })
             .expect("the new session went out");
-        assert_eq!(store.opening, Some(dead));
+        assert_eq!(store.opening.as_ref().map(|it| it.request), Some(dead));
 
         store.set_connect(State::Closed);
         store.set_connect(State::Connecting);
@@ -3919,7 +3987,7 @@ mod tests {
         });
         assert_eq!(
             store.active_id(),
-            Some("s1"),
+            None,
             "the dead new session is not the replay's load"
         );
         assert_eq!(
@@ -4521,6 +4589,79 @@ mod tests {
         });
         assert!(store.state().session("s1").unwrap().opened);
         assert_eq!(store.active_id(), None, "the welcome stays up");
+    }
+
+    /// Sends `prompt` from the welcome pane and returns the id of the
+    /// request that opens its session.
+    fn ask_for_session(store: &mut Store, prompt: &str) -> RequestId {
+        store.open_with_prompt(prompt);
+        store
+            .take_outgoing()
+            .into_iter()
+            .find_map(|frame| match frame {
+                Frame::Request { id, method, .. } if method == "session/new" => Some(id),
+                _ => None,
+            })
+            .expect("the session is asked for")
+    }
+
+    #[test]
+    fn a_prompt_still_runs_when_the_user_leaves_before_its_session_opens() {
+        for stays_on in [None, Some("s1")] {
+            let mut store = welcome_store();
+            open_session(&mut store, 3, "s1");
+            store.show_welcome();
+            store.hold_option("mode", PLAN_MODE);
+            let id = ask_for_session(&mut store, "fix the flake");
+            match stays_on {
+                Some(session) => store.set_active(session),
+                None => store.show_welcome(),
+            }
+            assert!(!store.pending_prompt(), "the composer takes another prompt");
+            assert!(!store.plan_on(), "plan mode went with the prompt");
+            let _ = store.take_outgoing();
+
+            store.absorb(Frame::Success {
+                id,
+                result: serde_json::json!({"sessionId": "s2"}),
+            });
+            assert_eq!(store.active_id(), stays_on, "the user is not pulled away");
+            let sent: Vec<_> = store
+                .take_outgoing()
+                .iter()
+                .map(Frame::to_value)
+                .filter(|frame| frame["params"]["sessionId"] == "s2")
+                .map(|frame| {
+                    let params = &frame["params"];
+                    let what = params["value"]
+                        .as_str()
+                        .or(params["prompt"][0]["text"].as_str());
+                    what.unwrap_or_default().to_owned()
+                })
+                .collect();
+            assert_eq!(sent, [PLAN_MODE, "fix the flake"]);
+        }
+    }
+
+    #[test]
+    fn a_failed_open_in_the_background_keeps_its_prompt_for_the_welcome_pane() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        store.show_welcome();
+        let id = ask_for_session(&mut store, "fix the flake");
+        store.set_active("s1");
+        let _ = store.follow_draft(Draft::default);
+        store.absorb(Frame::Failure {
+            id,
+            error: kage_client::RpcError::new(-32603, "no provider".to_owned()),
+        });
+        assert!(
+            store.take_returned_prompt().is_none(),
+            "s1 keeps its own draft"
+        );
+        store.show_welcome();
+        let draft = store.follow_draft(Draft::default);
+        assert_eq!(draft, Some("fix the flake".into()));
     }
 
     #[test]
@@ -5528,7 +5669,7 @@ mod tests {
         assert!(store.enter_plan());
         assert!(store.plan_on());
         assert_eq!(store.permission_mode().as_deref(), Some("plan"));
-        assert_eq!(store.held_options, [("mode".into(), "accept-edits".into())]);
+        assert_eq!(store.held.mode().as_deref(), Some("accept-edits"));
         assert!(store.exit_plan());
         assert_eq!(store.permission_mode().as_deref(), Some("accept-edits"));
         store.enter_plan();

@@ -702,6 +702,27 @@ impl Draft {
         }
     }
 
+    /// This draft with `below` under it. The pastes of this one take
+    /// numbers `below` does not use.
+    #[must_use]
+    pub fn above(mut self, below: Self) -> Self {
+        let used = below.pastes.iter().map(|paste| paste.id).max().unwrap_or(0);
+        self.pastes.sort_by_key(|paste| std::cmp::Reverse(paste.id));
+        for paste in &mut self.pastes {
+            let old = paste.placeholder();
+            paste.id += used;
+            self.text = self.text.replace(&old, &paste.placeholder());
+        }
+        self.pastes.reverse();
+        if below.text.trim().is_empty() {
+            return self;
+        }
+        Self {
+            text: format!("{}\n\n{}", self.text, below.text),
+            pastes: [self.pastes, below.pastes].concat(),
+        }
+    }
+
     /// The blocks a client sends for this prompt: its text, then the
     /// pastes that go as files. The text of any other paste takes the
     /// place of its placeholder.

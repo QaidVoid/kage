@@ -147,6 +147,9 @@ pub struct OptionRow {
     /// Whether the value comes from a config file rather than the
     /// default.
     pub configured: bool,
+    /// [`Store::options_rev`], so a refused change draws the row again with
+    /// the value in effect.
+    pub rev: u64,
 }
 
 /// One tool rule listed on the Permissions settings page.
@@ -610,6 +613,7 @@ impl AppState {
                     min: option.min,
                     max: option.max,
                     configured: option.configured,
+                    rev: store.options_rev(),
                 })
                 .collect(),
         );

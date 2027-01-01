@@ -511,7 +511,7 @@ fn a_restore_that_needs_a_decision_names_the_changed_files() {
         desktop.notes(),
         [(
             NoticeTone::Error,
-            "there is no restore to take back".to_owned()
+            "The files were not put back: there is no restore to take back".to_owned()
         )]
     );
 }

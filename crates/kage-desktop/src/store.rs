@@ -419,6 +419,9 @@ pub struct Store {
     /// The `_kage/options/list` request in flight, until it answers or
     /// fails.
     options_request: Option<u64>,
+    /// Moves when a change was refused, so the control that made it shows
+    /// the value in effect again.
+    options_rev: u64,
     /// Whether [`Store::ask_at_boot`] asked on this connection.
     boot_asked: bool,
     /// Why the last options ask failed, until a fresh answer arrives.
@@ -454,6 +457,10 @@ pub struct Store {
     forked: HashMap<String, String>,
     /// The package UI in use, once the link is initialized.
     attachment: Option<Attachment>,
+    /// What to say when a request the user made fails, by request id. A
+    /// request that shows its own failure, such as the one of a form, is
+    /// not in here.
+    asked: HashMap<u64, &'static str>,
     /// The commands of the attached packages that still run. Only they
     /// open dialogs, so one that arrives without any comes from a session
     /// or project the user left.
@@ -466,8 +473,6 @@ pub struct Store {
     rewind_asks: bool,
     /// How many times the host said something new about [`Self::rewind`].
     rewind_rev: u64,
-    /// The file restores under way, by request id.
-    restores: HashSet<u64>,
     /// What package commands inserted, for the composer to take.
     inserted: String,
     /// Messages for the user the shell has not shown yet.
@@ -535,6 +540,7 @@ impl Store {
             engine_options: None,
             exported: None,
             options_request: None,
+            options_rev: 0,
             boot_asked: false,
             options_error: None,
             writes: HashMap::new(),
@@ -551,12 +557,12 @@ impl Store {
             forking: HashSet::new(),
             forked: HashMap::new(),
             attachment: None,
+            asked: HashMap::new(),
             package_runs: HashSet::new(),
             completion: Completion::default(),
             rewind: None,
             rewind_asks: false,
             rewind_rev: 0,
-            restores: HashSet::new(),
             inserted: String::new(),
             notes: Vec::new(),
             kept_notes: Vec::new(),
@@ -1025,7 +1031,9 @@ impl Store {
     /// Dismisses every open dialog and forgets the commands behind them, so
     /// what they still insert stays out of the next session's draft.
     fn leave_packages(&mut self) {
-        self.package_runs.clear();
+        for run in self.package_runs.drain() {
+            self.asked.remove(&run);
+        }
         let open: Vec<RequestId> = self
             .state()
             .dialogs
@@ -1118,6 +1126,7 @@ impl Store {
         let session = held.session.as_deref();
         let request = self.client.ui_command(&held.cwd, name, args, session);
         self.package_runs.insert(request);
+        self.expect(request, "The command failed");
     }
 
     /// The text package commands inserted since the last call.
@@ -1166,7 +1175,7 @@ impl Store {
             return false;
         };
         let request = self.client.restore_files(&id, redo, changed);
-        self.restores.insert(request);
+        self.expect(request, "The files were not put back");
         true
     }
 
@@ -1217,9 +1226,16 @@ impl Store {
             Frame::Failure { error, .. } => Some(error.message.clone()),
             _ => None,
         };
+        let refused = match &frame {
+            Frame::Failure { id, .. } => self.client.prompted(id).map(str::to_owned),
+            _ => None,
+        };
         let changes = self.client.handle(frame);
-        let asked =
-            answered.is_some_and(|id| self.package_runs.remove(&id) || self.restores.remove(&id));
+        if let (Some(id), Some(why)) = (refused, &failure) {
+            self.say_refused(&id, why);
+        }
+        let ran = answered.is_some_and(|id| self.package_runs.remove(&id));
+        let asked = answered.and_then(|id| self.asked.remove(&id));
         let failure = failure.or_else(|| {
             changes.iter().find_map(|change| match change {
                 Change::Failed { request, error } if Some(*request) == answered => {
@@ -1256,9 +1272,6 @@ impl Store {
             self.leave_host_prefs();
             self.gate = gate::check(self.client.state());
             self.gate_dismissed = false;
-            if self.state().external_sessions {
-                self.ask_config();
-            }
             if !self.booted {
                 self.booted = true;
                 if self.replay {
@@ -1427,8 +1440,9 @@ impl Store {
                             format!("The shortcut was not saved: {}", error.message),
                         );
                     }
-                    if asked {
-                        self.note(NoticeTone::Error, error.message.clone());
+                    if let Some(failed) = asked {
+                        self.note(NoticeTone::Error, format!("{failed}: {}", error.message));
+                        self.options_rev += 1;
                     }
                     if self.options_request == Some(*request) {
                         self.options_request = None;
@@ -1484,7 +1498,7 @@ impl Store {
                             ..Note::new(tone, output.text.clone())
                         });
                     }
-                    if asked {
+                    if ran {
                         self.inserted.push_str(&output.insert);
                     }
                 }
@@ -1636,7 +1650,8 @@ impl Store {
         let mut model = None;
         for (option, value) in options {
             if self.accepts(id, &option, &value, model.as_deref()) {
-                self.client.set_config_option(id, &option, &value);
+                let (request, _) = self.client.set_config_option(id, &option, &value);
+                self.expect(request, "A setting of the session was not changed");
                 if option == "model" {
                     model = Some(value);
                 }
@@ -1757,7 +1772,7 @@ impl Store {
             self.leave_host_prefs();
             self.attachment = None;
             self.completion = Completion::default();
-            self.restores.clear();
+            self.asked.clear();
         }
         self.connect = state;
     }
@@ -1852,6 +1867,7 @@ impl Store {
                 return;
             }
             let request = self.client.new_session_with_external_agent(&dir, &[], name);
+            self.expect(request, "The session did not start");
             self.opening = Some(Opening {
                 external: true,
                 ..Opening::new(request, prompt)
@@ -1862,6 +1878,7 @@ impl Store {
                 .filter_map(|id| Some((id.to_owned(), self.composer_option(id)?.current_value)))
                 .collect();
             let request = self.client.new_session(&dir, &[], None);
+            self.expect(request, "The session did not start");
             self.opening = Some(Opening {
                 shown,
                 ..Opening::new(request, prompt)
@@ -1964,7 +1981,8 @@ impl Store {
             .iter()
             .map(|id| (id.clone(), String::new()))
             .collect();
-        self.client.swarm_resume(&session, members);
+        let request = self.client.swarm_resume(&session, members);
+        self.expect(request, "The agents did not start again");
         true
     }
 
@@ -1991,7 +2009,8 @@ impl Store {
             return;
         };
         let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
-        self.client.image_save(&id, &sha256, None);
+        let request = self.client.image_save(&id, &sha256, None);
+        self.expect(request, "The image was not saved");
     }
 
     /// Plays the `nth` clip of transcript item `ix` of the active
@@ -2075,7 +2094,8 @@ impl Store {
         };
         let id = session.id.clone();
         self.forking.insert(id.clone());
-        self.client.fork_session(&id, before, None);
+        let request = self.client.fork_session(&id, before, None);
+        self.expect(request, "The session was not forked");
         true
     }
 
@@ -2090,7 +2110,8 @@ impl Store {
             .filter(|_| self.active_external_agent().is_none())
             .and_then(|session| Some((session.id.clone(), session.prompt_ref(prompt)?)));
         if let Some((session, before)) = asked {
-            self.client.session_prompts(&session);
+            let request = self.client.session_prompts(&session);
+            self.expect(request, "The messages could not be listed");
             self.rewind = Some(RewindAsk {
                 session,
                 before,
@@ -2168,9 +2189,7 @@ impl Store {
         let request = self
             .client
             .rewind_session(&id, Some(before), None, what, changed);
-        if what != RewindWhat::Conversation {
-            self.restores.insert(request);
-        }
+        self.expect(request, "The conversation did not go back");
         true
     }
 
@@ -2228,7 +2247,8 @@ impl Store {
         if self.refuse_external() {
             return false;
         }
-        self.client.rename_session(&id, title);
+        let request = self.client.rename_session(&id, title);
+        self.expect(request, "The session was not renamed");
         true
     }
 
@@ -2245,7 +2265,8 @@ impl Store {
             return false;
         }
         let id = session.id.clone();
-        self.client.compact_session(&id);
+        let request = self.client.compact_session(&id);
+        self.expect(request, "The conversation was not compacted");
         true
     }
 
@@ -2258,7 +2279,8 @@ impl Store {
         if self.refuse_external() {
             return false;
         }
-        self.client.export_session(&id);
+        let request = self.client.export_session(&id);
+        self.expect(request, "The conversation was not exported");
         true
     }
 
@@ -2274,7 +2296,8 @@ impl Store {
         let Some(id) = self.active.clone() else {
             return;
         };
-        self.client.close_session(&id);
+        let request = self.client.close_session(&id);
+        self.expect(request, "The session was not closed");
         self.client.list_sessions(None, None);
         self.show_welcome();
     }
@@ -2312,10 +2335,11 @@ impl Store {
     /// active session's directory; the answer replaces
     /// [`Store::config`].
     pub fn ask_config(&mut self) {
-        match self.active.clone() {
+        let request = match self.active.clone() {
             Some(id) => self.client.config_get_for(&id),
             None => self.client.config_get(),
         };
+        self.expect(request, "The settings could not be read");
     }
 
     /// Asks the engine for the models it can run; the answer lands in
@@ -2349,6 +2373,12 @@ impl Store {
         self.options_request = Some(request);
     }
 
+    /// Moves when kage refused to save an engine option.
+    #[must_use]
+    pub fn options_rev(&self) -> u64 {
+        self.options_rev
+    }
+
     /// Why the last engine-options ask failed, if it did. A fresh
     /// answer clears it.
     #[must_use]
@@ -2365,7 +2395,8 @@ impl Store {
     /// Stores engine option `name` in the user config; the answer
     /// refreshes [`Store::engine_options`], a refusal toasts.
     pub fn set_engine_option(&mut self, name: &str, value: serde_json::Value) {
-        self.client.set_engine_option(name, value);
+        let request = self.client.set_engine_option(name, value);
+        self.expect(request, "The setting was not saved");
     }
 
     /// Replaces the user config entry at `path` with `value`, or removes
@@ -2512,7 +2543,8 @@ impl Store {
     /// store, or removes it when `key` is `None`. The snapshot refreshes
     /// once the engine saved it.
     pub fn save_key(&mut self, provider: &str, key: Option<String>) {
-        self.client.auth_set(provider, key);
+        let request = self.client.auth_set(provider, key);
+        self.expect(request, "The key was not saved");
     }
 
     /// The last configuration snapshot the engine answered with.
@@ -2691,6 +2723,27 @@ impl Store {
                 self.client.add_notice(&id, note.tone, note.text);
             }
         }
+    }
+
+    /// Adds why the last prompt of session `id` was refused, unless the run
+    /// it started told already.
+    fn say_refused(&mut self, id: &str, why: &str) {
+        let told = self.state().session(id).is_some_and(|session| {
+            let since_prompt = session.items.iter().rev();
+            since_prompt
+                .take_while(|item| !matches!(item, TranscriptItem::User { .. }))
+                .any(|item| matches!(item, TranscriptItem::Notice { text, .. } if text.contains(why)))
+        });
+        if !told {
+            self.client
+                .add_notice(id, NoticeTone::Error, why.to_owned());
+        }
+    }
+
+    /// Has the failure of `request` say `failed`, the start of a sentence
+    /// that the reason ends.
+    fn expect(&mut self, request: u64, failed: &'static str) {
+        self.asked.insert(request, failed);
     }
 
     /// Queues a message for the user. An error and a long message stay in
@@ -2883,7 +2936,8 @@ impl Store {
         if id == "mode" && value != PLAN_MODE {
             self.permissions.insert(session.clone(), value.to_owned());
         }
-        self.client.set_config_option(&session, id, value);
+        let (request, _) = self.client.set_config_option(&session, id, value);
+        self.expect(request, "The setting was not changed");
         true
     }
 
@@ -3308,7 +3362,8 @@ impl Store {
     /// composer, once the host confirms that it still waits there.
     pub fn edit_steer(&mut self) {
         if let Some(session) = self.active.clone() {
-            self.client.withdraw_prompt(&session, PromptDelivery::Steer);
+            let request = self.client.withdraw_prompt(&session, PromptDelivery::Steer);
+            self.expect(request, "The message was not taken back");
         }
     }
 
@@ -5138,6 +5193,63 @@ mod tests {
             result: listed(&["c", "b"]),
         });
         assert_eq!(ids(&store), ["b", "c"]);
+    }
+
+    #[test]
+    fn what_kage_refuses_says_why() {
+        let mut store = welcome_store();
+        let broken = "/c/kage.config.stav:3:9: expected a value";
+        let refuse = |store: &mut Store, method: &str| {
+            let id = request_of(&store.take_outgoing(), method);
+            store.absorb(Frame::Failure {
+                id: RequestId::Number(id),
+                error: kage_client::RpcError::new(-32603, broken),
+            });
+            let notes = store.take_notes();
+            notes.into_iter().map(|note| note.text).collect::<Vec<_>>()
+        };
+        store.open_with_prompt("hello");
+        assert_eq!(
+            refuse(&mut store, "session/new"),
+            [format!("The session did not start: {broken}")]
+        );
+        let shown = store.options_rev();
+        store.set_engine_option("max_retries", serde_json::json!(5));
+        assert_eq!(
+            refuse(&mut store, "_kage/options/set"),
+            [format!("The setting was not saved: {broken}")]
+        );
+        assert_ne!(store.options_rev(), shown, "the control goes back");
+    }
+
+    #[test]
+    fn a_refused_prompt_says_why_once() {
+        let mut store = welcome_store();
+        store.new_session();
+        let id = request_of(&store.take_outgoing(), "session/new");
+        store.absorb(Frame::Success {
+            id: RequestId::Number(id),
+            result: serde_json::json!({ "sessionId": "s" }),
+        });
+        let refuse = |store: &mut Store, told: bool| {
+            let _ = store.submit("go");
+            let id = request_of(&store.take_outgoing(), "session/prompt");
+            if told {
+                let text = "The run failed: no model".to_owned();
+                store.client.add_notice("s", NoticeTone::Error, text);
+            }
+            store.absorb(Frame::Failure {
+                id: RequestId::Number(id),
+                error: kage_client::RpcError::new(-32603, "no model"),
+            });
+            let items = &store.state().session("s").unwrap().items;
+            let notices = items.iter().filter(
+                |item| matches!(item, TranscriptItem::Notice { text, .. } if text.contains("no model")),
+            );
+            notices.count()
+        };
+        assert_eq!(refuse(&mut store, false), 1);
+        assert_eq!(refuse(&mut store, true), 2, "the run told already");
     }
 
     #[test]

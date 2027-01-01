@@ -2450,6 +2450,20 @@ impl Client {
         changes
     }
 
+    /// The session whose run request `id` started, when that is a prompt
+    /// still to be answered.
+    #[must_use]
+    pub fn prompted(&self, id: &RequestId) -> Option<&str> {
+        match self.pending.get(id)? {
+            Pending::Prompt {
+                session_id,
+                owns_run: true,
+                ..
+            } => Some(session_id),
+            _ => None,
+        }
+    }
+
     /// Whether a prompt of this client that owns a run on `session_id`
     /// is still unanswered.
     fn owns_a_run(&self, session_id: &str) -> bool {

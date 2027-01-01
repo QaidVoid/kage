@@ -385,6 +385,7 @@ fn an_option_of_a_newer_engine_is_listed_when_the_page_can_change_it() {
             min: None,
             max: None,
             configured: false,
+            rev: 0,
         })
     };
     assert!(unlisted("brand_new_option", "true"));

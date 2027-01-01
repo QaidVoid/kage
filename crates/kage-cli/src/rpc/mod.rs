@@ -1489,8 +1489,10 @@ impl Agent for CliAcpAgent {
         let store =
             crate::auth::AuthStore::load().unwrap_or_else(|_| crate::auth::AuthStore::empty());
         let provider_keys = probe::provider_keys(&config, &store);
-        let installed_plugins = crate::plugins_dir()
-            .map(|dir| installed_plugins(&dir, &config.plugins))
+        let plugin_dir = crate::plugins_dir().ok();
+        let installed_plugins = plugin_dir
+            .as_deref()
+            .map(|dir| installed_plugins(dir, &config.plugins))
             .unwrap_or_default();
         Ok(ConfigGetResult {
             providers: config.providers,
@@ -1503,6 +1505,7 @@ impl Agent for CliAcpAgent {
             marks: crate::state::marks(),
             package_agents,
             installed_plugins,
+            plugin_dir: plugin_dir.map(|dir| dir.display().to_string()),
             provider_keys,
         })
     }

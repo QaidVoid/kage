@@ -299,7 +299,7 @@ fn fixed_tables(enter_sends: bool, vim: bool, keys: &Shortcuts) -> AnyElement {
             if vim {
                 "Vim mode (on)"
             } else {
-                "Vim mode (off; turn it on under General)"
+                "Vim mode (turn it on under General)"
             },
             fixed_rows(&VIM_ROWS),
         ))

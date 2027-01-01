@@ -4909,7 +4909,14 @@ fn config_get_serves_the_read_only_sections_without_writing_config() {
         .client
         .request("_kage/config/get", serde_json::json!({}))
         .unwrap();
-    for section in ["providers", "mcp", "permissions", "plugins", "ui"] {
+    for section in [
+        "providers",
+        "mcp",
+        "permissions",
+        "plugins",
+        "ui",
+        "pluginDir",
+    ] {
         assert!(result.get(section).is_some(), "missing {section}");
     }
     assert!(!dir.path().join("kage.config.stav").exists());

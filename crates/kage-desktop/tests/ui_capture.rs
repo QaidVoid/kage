@@ -315,7 +315,7 @@ fn answer_pending(store: &mut Store) {
                             "runs": {"default": "ask", "allow": ["kage:*"], "deny": ["rm -rf*"]},
                             "github__create_pull_request_review": {"default": "ask", "allow": [], "deny": []}
                         }, "mcp": {"docs": "allow"}},
-                        "plugins": {"dir": "~/.kage/plugins", "capabilities": {
+                        "pluginDir": "/home/kage/.config/kage/plugins", "plugins": {"capabilities": {
                             "web-archive": ["session_write"]
                         }},
                         "installedPlugins": [

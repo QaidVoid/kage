@@ -214,7 +214,7 @@ fn the_policy_grid_says_what_each_mode_does_with_each_kind_of_call() {
     assert!(words("an-agents-own-mode").is_empty());
     assert_eq!(
         POLICY_NOTE,
-        "Rules in kage.config.stav still apply on top, and a configured deny refuses in every mode."
+        "Your permission rules still apply on top, and a rule that denies refuses in every mode."
     );
 }
 

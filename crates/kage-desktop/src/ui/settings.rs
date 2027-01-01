@@ -394,6 +394,28 @@ pub fn is_unlisted_option(option: &OptionRow) -> bool {
         && !listed.any(|(name, _)| *name == option.name)
 }
 
+/// What the page says about the engine option named `name`, which the
+/// engine describes as `doc` for its own notation of the value. An option
+/// the page shows in another unit or with other words has its own text.
+#[must_use]
+pub fn option_hint(name: &str, doc: &str) -> String {
+    match name {
+        "thinking_level" => {
+            "Thinking level for new sessions. Auto is high, or the nearest level the model accepts."
+                .to_owned()
+        }
+        "agent_timeout" => {
+            "How long one agent run may take before it is stopped, such as 90 s or 5 min. 0 means no limit."
+                .to_owned()
+        }
+        "swarm_timeout_ms" => {
+            "How long one agent of a swarm may run before it is cancelled, such as 90 s or 5 min."
+                .to_owned()
+        }
+        _ => doc.replace('`', ""),
+    }
+}
+
 /// The label of the engine option named `name`: its entry in
 /// [`ENGINE_OPTION_GROUPS`], or the name in sentence case for an option
 /// the page does not list.
@@ -1941,7 +1963,7 @@ fn agents(
                 }
                 page.child(
                     note(
-                        "These live in the user kage.config.stav. A project config that sets the same key still wins. Changes apply to sessions started afterwards.",
+                        "These are saved in your own settings. A project that sets the same option still wins. Changes apply to sessions you start afterwards.",
                     )
                     .padding_edges(Edges {
                         top: 12.0,
@@ -2026,7 +2048,7 @@ fn option_row(
     let configured = move || reported().is_some_and(|option| option.configured);
     preference_row_badged(
         &option.label,
-        show(configured, || small_badge("set in config", Tone::plain())),
+        show(configured, || small_badge("Set in config", Tone::plain())),
         &option.doc,
         control,
     )
@@ -2964,7 +2986,7 @@ impl ProviderPanel {
                             .child(this.groups())
                             .child(this.empty_note())
                             .child(this.acp_section())
-                            .child(note("Providers kage registers itself become usable with a key; edits to them are saved as overrides. Custom providers are saved whole under providers.custom in kage.config.stav. Keys stay with the engine."))
+                            .child(note("The providers kage knows are ready once they have a key. What you change about them is saved on top of what kage knows, and a provider of your own is saved whole. Keys stay with the engine."))
                     }
                 },
             ))
@@ -3119,7 +3141,7 @@ impl ProviderPanel {
                         }))
                         .child(show(
                             move || custom,
-                            || small_badge("kage.config.stav".to_owned(), Tone::plain()),
+                            || small_badge("Custom", Tone::plain()),
                         )),
                     )
                     .child(show(
@@ -3381,7 +3403,14 @@ impl ProviderPanel {
                             settings_row(
                                 "API protocol",
                                 "How the endpoint speaks.",
-                                segments(&["openai", "anthropic", "gemini"], kind.clone()),
+                                segments(
+                                    &[
+                                        ("openai", "OpenAI"),
+                                        ("anthropic", "Anthropic"),
+                                        ("gemini", "Gemini"),
+                                    ],
+                                    kind.clone(),
+                                ),
                             )
                         }
                     }))
@@ -3393,7 +3422,14 @@ impl ProviderPanel {
                     .child(settings_row(
                         "Key source",
                         "An environment variable, a key typed once, or none.",
-                        segments(&["env", "paste", "none"], key_from),
+                        segments(
+                            &[
+                                ("env", "Variable"),
+                                ("paste", "Typed Key"),
+                                ("none", "No Key"),
+                            ],
+                            key_from,
+                        ),
                     ))
                     .child(show(
                         {
@@ -3604,7 +3640,7 @@ impl ProviderPanel {
                                         .max_lines(Some(1))
                                         .text_color(KAGE_INK),
                                 )
-                                .child(small_badge("acp".to_owned(), Tone::plain())),
+                                .child(small_badge("ACP", Tone::plain())),
                             )
                             .child(
                                 label(line)
@@ -3812,9 +3848,10 @@ impl ProviderPanel {
     }
 }
 
-/// A one-of-N segmented control over `values`: the picked value sits on
-/// a raised chip, and pressing another writes it into `selected`.
-fn segments(values: &[&'static str], selected: RwSignal<String>) -> Element<Panel> {
+/// A one-of-N segmented control over `values`, each with its label: the
+/// picked value sits on a raised chip, and pressing another writes it into
+/// `selected`.
+fn segments(values: &[(&'static str, &'static str)], selected: RwSignal<String>) -> Element<Panel> {
     let mut group = row()
         .height(px(OPTION_CONTROL_HEIGHT))
         .shrink(0.0)
@@ -3825,7 +3862,7 @@ fn segments(values: &[&'static str], selected: RwSignal<String>) -> Element<Pane
         })
         .background(KAGE_FILL)
         .corner_radius(8.0);
-    for &value in values {
+    for &(value, text) in values {
         let picked = selected.clone();
         let is_on = {
             let selected = selected.clone();
@@ -3851,12 +3888,12 @@ fn segments(values: &[&'static str], selected: RwSignal<String>) -> Element<Pane
                     }
                 })
                 .role(Role::RadioButton)
-                .accessible_label(value)
+                .accessible_label(text)
                 .accessible_selected(is_on)
                 .activate_on_keys()
                 .cursor(Cursor::Pointer)
                 .on_press(move || picked.set(value.to_owned()))
-                .child(label(value).font_size(12.0).text_color(move || {
+                .child(label(text).font_size(12.0).text_color(move || {
                     ColorValue::from(if ink() { KAGE_INK_STRONG } else { KAGE_MUTED })
                 })),
         );
@@ -3984,7 +4021,7 @@ fn mcp(
                 page.child(note(if sampling {
                     "Servers start with the session. Sampling is allowed: a server may run completions on your default model."
                 } else {
-                    "Servers start with the session. Header and environment values stay with the engine; only their names show here."
+                    "Servers start with the session. The values of headers and variables stay with the engine, and only their names show here."
                 }))
             }
         },
@@ -4361,7 +4398,10 @@ impl McpPanel {
                     .child(settings_row(
                         "Transport",
                         "How the client reaches the server.",
-                        segments(&["stdio", "http"], self.transport.clone()),
+                        segments(
+                            &[("stdio", "Command"), ("http", "HTTP")],
+                            self.transport.clone(),
+                        ),
                     ))
                     .child(show(
                         {
@@ -4536,7 +4576,7 @@ fn permissions(
             rebuild_on(table_key, move || rules_table(&table_store, &rules)),
         ))
         .child(note(
-            "Rules are saved to kage.config.stav under permissions and apply to sessions opened after. Deny beats ask, ask beats allow, and the mode decides what no rule matches.",
+            "Rules are saved in your own settings and apply to sessions you open afterwards. Deny beats Ask, Ask beats Allow, and the mode decides where no rule matches.",
         ))
         .into_any()
 }
@@ -4909,16 +4949,20 @@ fn action_chip(action: &'static str, on: bool, on_press: impl Fn() + 'static) ->
         })
         .corner_radius(9.0)
         .role(Role::RadioButton)
-        .accessible_label(action)
+        .accessible_label(choice_label(action))
         .accessible_checked(move || Checked::from(on))
         .activate_on_keys()
         .cursor(Cursor::Pointer)
         .on_press(on_press)
-        .child(label(action).font_size(12.0).text_color(if on {
-            ColorValue::from(tone.fg)
-        } else {
-            ColorValue::from(KAGE_FAINT)
-        }))
+        .child(
+            label(choice_label(action))
+                .font_size(12.0)
+                .text_color(if on {
+                    ColorValue::from(tone.fg)
+                } else {
+                    ColorValue::from(KAGE_FAINT)
+                }),
+        )
 }
 
 /// One pattern of a rule as a chip with its remove mark inside. Pressing it
@@ -5286,12 +5330,7 @@ fn plugins(store: &Rc<StoreCell>, engine_tick: &RwSignal<u64>) -> AnyElement {
 
 /// Where plugins are installed and which of them load.
 fn plugin_folder(snapshot: &super::settings_data::Snapshot) -> Element<Panel> {
-    let dir = snapshot.plugins.dir.clone().unwrap_or_else(|| {
-        std::path::Path::new(&crate::prefs::display_config_dir())
-            .join("plugins")
-            .to_string_lossy()
-            .into_owned()
-    });
+    let dir = snapshot.plugin_dir.clone().unwrap_or_default();
     let loaded = loaded_line(&snapshot.installed_plugins);
     settings_box()
         .child(
@@ -5772,13 +5811,13 @@ fn package_row(
         .and_then(|plugin| plugin.version.clone());
     let trail: AnyElement = match (&installed, &package.version) {
         (Some(have), Some(latest)) if have != latest => {
-            small_badge(format!("update {latest}"), Tone::warn()).into_any()
+            small_badge(format!("Update {latest}"), Tone::warn()).into_any()
         }
-        (Some(have), _) => small_badge(format!("installed {have}"), Tone::ok()).into_any(),
+        (Some(have), _) => small_badge(format!("Installed {have}"), Tone::ok()).into_any(),
         (None, Some(latest)) => mono_text(latest.clone(), 12.0)
             .text_color(KAGE_INK)
             .into_any(),
-        (None, None) => small_badge("unavailable".to_owned(), Tone::faint()).into_any(),
+        (None, None) => small_badge("Unavailable", Tone::faint()).into_any(),
     };
     let mut title = name_line(
         mono_text(package.name.clone(), 12.0)
@@ -6086,7 +6125,7 @@ fn archived(store: &Rc<StoreCell>) -> AnyElement {
         let store_ref = store.borrow();
         let title = store_ref
             .session_title(&id)
-            .unwrap_or("untitled session")
+            .unwrap_or("Untitled Session")
             .to_owned();
         let project = store_ref
             .state()
@@ -6149,7 +6188,7 @@ fn archived(store: &Rc<StoreCell>) -> AnyElement {
             height: 8.0,
         })
         .child(note(
-            "The archive is this client's mark; the session stays recorded on the engine.",
+            "An archived session is only hidden from the list. It stays recorded until you delete it.",
         ))
         .child(rows)
         .into_any()
@@ -6225,9 +6264,9 @@ fn about(store: &Rc<StoreCell>) -> AnyElement {
                 ))
                 .child(preference_row(
                     "Compatibility",
-                    "What the initialize answer passed.",
+                    "Whether this app and the engine work together",
                     label(if gate.is_empty() {
-                        "ok".to_owned()
+                        "OK".to_owned()
                     } else {
                         gate
                     }),
@@ -6338,18 +6377,18 @@ fn update_lines(store: &Rc<StoreCell>) -> Vec<(String, ColorToken)> {
     let mut lines = if nightly {
         let engine_line = match prefs.latest_nightly.as_ref() {
             Some(build) => format!(
-                "engine: nightly {} ({}) published",
+                "Engine: nightly {} ({}) published",
                 build.date,
                 &build.commit[..build.commit.len().min(7)]
             ),
-            None => "engine: no nightly seen yet".to_owned(),
+            None => "Engine: no nightly seen yet".to_owned(),
         };
         let desktop_line = match prefs.latest_nightly.as_ref() {
             Some(build) if option_env!("KAGE_BUILD_SHA").is_some_and(|sha| sha == build.commit) => {
-                format!("desktop {desktop}; on the {} nightly", build.date)
+                format!("Desktop {desktop}, on the {} nightly", build.date)
             }
-            Some(build) => format!("desktop {desktop}; nightly {} available", build.date),
-            None => "desktop: no nightly seen yet".to_owned(),
+            Some(build) => format!("Desktop {desktop}, nightly {} is available", build.date),
+            None => "Desktop: no nightly seen yet".to_owned(),
         };
         vec![
             (engine_line, ColorToken::TEXT),
@@ -6358,24 +6397,24 @@ fn update_lines(store: &Rc<StoreCell>) -> Vec<(String, ColorToken)> {
     } else {
         let engine_line = match (prefs.latest_version.as_deref(), engine.as_deref()) {
             (Some(latest), Some(now)) if kage_core::build::is_nightly(now) => {
-                format!("engine {now}; the newest release is {latest}")
+                format!("Engine {now}, the newest release is {latest}")
             }
             (Some(latest), Some(now)) if crate::update::reported_behind(latest, now) => {
-                format!("engine {now}; {latest} is available")
+                format!("Engine {now}, {latest} is available")
             }
-            (Some(latest), Some(now)) => format!("engine {now}; current with {latest}"),
-            (Some(latest), None) => format!("engine version unknown; {latest} is available"),
-            (None, _) => "engine: no check has run yet".to_owned(),
+            (Some(latest), Some(now)) => format!("Engine {now}, current with {latest}"),
+            (Some(latest), None) => format!("Engine version unknown, {latest} is available"),
+            (None, _) => "Engine: no check has run yet".to_owned(),
         };
         let desktop_line = match prefs.latest_version.as_deref() {
             Some(latest) if kage_core::build::is_nightly(desktop) => {
-                format!("desktop {desktop}; the newest release is {latest}")
+                format!("Desktop {desktop}, the newest release is {latest}")
             }
             Some(latest) if crate::update::reported_behind(latest, desktop) => {
-                format!("desktop {desktop}; {latest} is available")
+                format!("Desktop {desktop}, {latest} is available")
             }
-            Some(latest) => format!("desktop {desktop}; current with {latest}"),
-            None => "desktop: no check has run yet".to_owned(),
+            Some(latest) => format!("Desktop {desktop}, current with {latest}"),
+            None => "Desktop: no check has run yet".to_owned(),
         };
         vec![
             (engine_line, ColorToken::TEXT),

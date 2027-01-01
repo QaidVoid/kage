@@ -115,7 +115,7 @@ pub struct ProviderRow {
 pub struct McpRow {
     /// The configured name.
     pub name: String,
-    /// The transport the server uses: `stdio` or `http`.
+    /// How the client reaches the server: `Command` or `HTTP`.
     pub transport: String,
     /// The command or URL the server starts with.
     pub target: String,
@@ -603,7 +603,7 @@ impl AppState {
                     .map(|option| OptionRow {
                         name: option.name.clone(),
                         label: super::settings::option_label(&option.name),
-                        doc: option.doc.clone(),
+                        doc: super::settings::option_hint(&option.name, &option.doc),
                         value: option_value(&option.value),
                         choices: option.values.clone(),
                         min: option.min,
@@ -660,9 +660,9 @@ impl AppState {
                             .filter_map(|(name, entry)| {
                                 let entry = entry.as_object()?;
                                 let transport = if entry.contains_key("url") {
-                                    "http"
+                                    "HTTP"
                                 } else {
-                                    "stdio"
+                                    "Command"
                                 };
                                 Some(McpRow {
                                     name: name.clone(),

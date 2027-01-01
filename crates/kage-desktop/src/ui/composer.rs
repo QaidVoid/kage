@@ -1420,6 +1420,10 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     }
                 })
                 .accessible_label("Context")
+                .disabled({
+                    let fuel = fuel_store.clone();
+                    move || !fuel()
+                })
                 .activate_on_keys()
                 .child(icon("circle", ring_tint, 16.0))
                 .child(
@@ -1431,15 +1435,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .cursor(Cursor::Pointer)
                 .on_press({
                     let gauge = gauge_open.clone();
-                    let fuel = fuel_store.clone();
-                    move || {
-                        // The Context gauge preference decides whether the
-                        // ring opens the gauge at all, as in the egui shell.
-                        if !fuel() {
-                            return;
-                        }
-                        gauge.set(!gauge.get());
-                    }
+                    move || gauge.set(!gauge.get())
                 })
                 .overlay_in(
                     Layer::Popup,

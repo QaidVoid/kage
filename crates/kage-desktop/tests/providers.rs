@@ -65,6 +65,7 @@ thread_local! {
             "commands": {"echo": "deny"}
         },
         "plugins": {"capabilities": {"notes": ["tools"]}},
+        "pluginDir": "/srv/kage/plugins",
         "installedPlugins": [
             {"name": "notes", "enabled": true, "requests": ["tools", "net:notes.example"],
              "problem": "not loaded, because it needs net:notes.example. Run `kage plugin grant notes`"},
@@ -631,7 +632,7 @@ fn saving_an_mcp_server_keeps_what_its_form_does_not_show() {
     );
 
     click(&mut app, &state, "web");
-    click(&mut app, &state, "http");
+    click(&mut app, &state, "HTTP");
     type_over(&mut app, &state, "https://", "https://web/mcp");
     let writes = click(&mut app, &state, "Save");
     assert_eq!(
@@ -685,6 +686,12 @@ fn adding_a_rule_that_exists_keeps_it_and_says_so() {
         let said = format!("There is a rule for {rule} already. Change it in the list.");
         assert!(find(&app, &said).is_some(), "{add}");
     }
+}
+
+#[test]
+fn the_plugins_page_names_the_folder_of_the_host() {
+    let (app, _) = mount_at(5);
+    assert!(find(&app, "/srv/kage/plugins").is_some());
 }
 
 #[test]
@@ -753,7 +760,7 @@ fn an_mcp_server_that_cannot_start_is_not_saved_and_says_why() {
         match field {
             "KEY=value" => type_over(&mut app, &state, "command", "npx"),
             "https://" => {
-                click(&mut app, &state, "http");
+                click(&mut app, &state, "HTTP");
             }
             _ => {}
         }
@@ -771,9 +778,9 @@ fn an_mcp_server_that_cannot_start_is_not_saved_and_says_why() {
 fn a_key_is_used_only_while_it_is_the_picked_source() {
     let (mut app, state) = mount();
     click(&mut app, &state, "sun");
-    click(&mut app, &state, "paste");
+    click(&mut app, &state, "Typed Key");
     type_over(&mut app, &state, "Paste the key", "secret");
-    click(&mut app, &state, "none");
+    click(&mut app, &state, "No Key");
     let tested = click(&mut app, &state, "Test connection");
     assert_eq!(
         tested[0]["provider"]["apiKeyEnv"], "",

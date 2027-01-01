@@ -158,7 +158,7 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 | Page | What it holds |
 | --- | --- |
 | General | Theme, input, chat and session preferences, below |
-| Agent & Sessions | Thinking default, compaction and the subagent and swarm limits, written to the user `kage.config.stav` |
+| Agent & Sessions | Thinking default, compaction and the subagent and swarm limits |
 | Model Providers | The providers that are set up and the ACP agents, and adding one: a known provider given its key, an import from models.dev or an `api.json` directory, a local server, a custom endpoint or an ACP agent |
 | MCP Servers | The configured MCP servers with their live status, and editing them |
 | Permissions | The permission mode and the allow, ask and deny rules |
@@ -178,10 +178,11 @@ the same folder. For a previous ZIP download, follow the
 systems, replace the folder you extracted. The engine ships beside the
 app, so one download updates both.
 
-The pages that edit engine options write the user config, as
-[configuration](/guide/config) describes. A project config that sets
-the same key still wins, and changes apply to sessions started
-afterwards.
+The app saves what you change in `kage.managed.stav`, next to your own
+`kage.config.stav`, as [configuration](/guide/config) describes. A project
+config that sets the same key still wins, and changes of the engine's
+options apply to sessions started afterwards. An open page shows an edit of
+either file as soon as the host has read it.
 
 ## general
 
@@ -248,8 +249,9 @@ plain prompt, as external agents cannot be steered.
 ## where preferences live
 
 The host keeps your preferences, so every desktop and browser window of
-it shows the same. A change made in one window shows in another the next
-time that one connects.
+it shows the same. A setting changed in one window shows in the others
+within a few seconds, a pin, an archived session or a starred model the next
+time they connect.
 
 - The General page's preferences and the update channel are settings.
   Changing one saves it in `kage.managed.stav`, and you can also write

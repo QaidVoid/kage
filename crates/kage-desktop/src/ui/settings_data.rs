@@ -28,6 +28,9 @@ pub struct Snapshot {
     /// Plugins the engine found on disk.
     #[serde(rename = "installedPlugins")]
     pub installed_plugins: Vec<InstalledPlugin>,
+    /// The folder of the plugins on the engine's machine.
+    #[serde(rename = "pluginDir")]
+    pub plugin_dir: Option<String>,
     /// Where each provider's key comes from.
     #[serde(rename = "providerKeys")]
     pub provider_keys: BTreeMap<String, KeyState>,
@@ -191,8 +194,6 @@ pub struct ToolRules {
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
 pub struct Plugins {
-    /// The plugin directory.
-    pub dir: Option<String>,
     /// Plugins held off.
     pub disabled: Vec<String>,
     /// The deprecated allowlist.
@@ -279,12 +280,12 @@ impl ProviderRow {
     #[must_use]
     pub fn key_line(&self) -> String {
         match (self.key_source.as_deref(), self.key_env.as_deref()) {
-            (Some("env"), Some(env)) => format!("key from {env}"),
-            (Some("auth"), _) => "key in kage.auth.stav".to_owned(),
-            (Some("unneeded"), _) => "no key needed".to_owned(),
+            (Some("env"), Some(env)) => format!("Key from {env}"),
+            (Some("auth"), _) => "Key in kage.auth.stav".to_owned(),
+            (Some("unneeded"), _) => "No key needed".to_owned(),
             (Some("missing"), Some(env)) => format!("{env} not set"),
-            (Some(other), _) => format!("key source {other}"),
-            (None, _) => "key source unknown".to_owned(),
+            (Some(other), _) => format!("Key source: {other}"),
+            (None, _) => "Key source unknown".to_owned(),
         }
     }
 }

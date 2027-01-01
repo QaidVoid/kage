@@ -100,6 +100,9 @@ pub struct ConfigGetResult {
     /// The plugin files in the plugin directory, by name.
     #[serde(default)]
     pub installed_plugins: Vec<InstalledPlugin>,
+    /// The plugin directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_dir: Option<String>,
     /// Where each provider kage registers or the config defines finds
     /// its key, by provider id.
     #[serde(default)]

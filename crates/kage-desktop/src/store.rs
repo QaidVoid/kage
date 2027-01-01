@@ -1554,7 +1554,7 @@ impl Store {
                     if let Some(resend) = resend {
                         let _ = self.client.prompt(session_id, resend.prompt.blocks());
                     } else {
-                        self.settle_prompt(prompt);
+                        self.settle_prompt(session_id, prompt);
                     }
                 }
                 Change::Prompts {
@@ -1815,11 +1815,11 @@ impl Store {
         if reason.starts_with("unknown session") {
             let title = self.display_title(&session);
             let gone = self.client.forget_session(&session);
-            self.edits.remove(&session);
+            let edit = self.edits.remove(&session);
             if self.active.as_deref() == Some(session.as_str()) {
                 self.show_welcome();
             }
-            self.move_unsent(&session, gone);
+            self.move_unsent(&session, gone, edit.map(|edit| edit.draft));
             self.note(
                 NoticeTone::Warn,
                 format!("\"{title}\" does not exist any more. It was probably deleted."),
@@ -1850,8 +1850,9 @@ impl Store {
 
     /// Moves the prompts of `id` that were not sent, and the one being
     /// written, to the start screen. `gone` is what was held for the
-    /// session.
-    fn move_unsent(&mut self, id: &str, gone: Option<Session>) {
+    /// session, and `set_aside` what was written before an edit of an
+    /// earlier prompt began.
+    fn move_unsent(&mut self, id: &str, gone: Option<Session>, set_aside: Option<Draft>) {
         let Some(gone) = gone else {
             return;
         };
@@ -1866,6 +1867,7 @@ impl Store {
         } else {
             unsent.extend(gone.draft);
         }
+        unsent.extend(set_aside);
         unsent.retain(|draft| *draft != Draft::default());
         let moved = unsent
             .into_iter()
@@ -2721,9 +2723,9 @@ impl Store {
         ));
     }
 
-    /// Puts the prompt a rewind dropped back into the composer.
-    fn settle_prompt(&mut self, prompt: &[kage_client::wire::ContentBlock]) {
-        self.returned_prompt = Some(Draft::from_blocks(prompt));
+    /// Puts the prompt a rewind dropped back into the composer of `session`.
+    fn settle_prompt(&mut self, session: &str, prompt: &[kage_client::wire::ContentBlock]) {
+        self.put_above(session, Draft::from_blocks(prompt));
         self.notes
             .push(Note::new(NoticeTone::Success, "Rewound".to_owned()));
     }
@@ -6490,6 +6492,8 @@ mod tests {
         let _ = store.submit("go");
         let _ = store.submit("then this");
         store.keep_draft(Some("s2"), "for the other".into());
+        let prompt = store.active_session().unwrap().items.len() - 1;
+        store.edit_prompt(prompt, Draft::from("set aside")).unwrap();
 
         store.set_connect(State::Connecting);
         store.set_connect(State::Connected);
@@ -6506,7 +6510,7 @@ mod tests {
         let shown = || panic!("what the box shows stays there");
         assert!(store.follow_draft(shown).is_none());
         let moved = store.take_returned_prompt().expect("the box gets them");
-        for text in ["go", "then this", "for the other"] {
+        for text in ["go", "then this", "for the other", "set aside"] {
             assert!(moved.text.contains(text), "{text}: {}", moved.text);
         }
     }
@@ -7078,6 +7082,22 @@ mod tests {
             id,
             result: serde_json::json!({ "prompts": prompts }),
         });
+    }
+
+    #[test]
+    fn a_rewound_prompt_returns_to_its_own_session() {
+        let mut store = three_prompts();
+        let last = store.active_session().unwrap().items.len() - 1;
+        assert!(store.rewind(last, RewindWhat::Conversation, ChangedFiles::Ask));
+        let (id, ..) = requests(store.take_outgoing()).remove(0);
+        store.show_welcome();
+        let _ = store.follow_draft(Draft::default);
+        store.absorb(Frame::Success {
+            id,
+            result: serde_json::json!({"prompt": [{"type": "text", "text": "again"}]}),
+        });
+        assert!(store.take_returned_prompt().is_none());
+        assert_eq!(store.state().draft("s1").unwrap().text, "again");
     }
 
     /// Tells the store that the conversation of `s1` was replaced.

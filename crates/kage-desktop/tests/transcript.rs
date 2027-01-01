@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::Point;
 use smudge::core::input::{InputEvent, Pointer, PointerButton};
-use smudge::core::semantics::SemanticsNode;
+use smudge::core::semantics::{Role, SemanticsNode};
 use smudge::core::timer::{Clock, VirtualClock};
 use smudge::prelude::*;
 use web_time::Instant;
@@ -185,6 +185,38 @@ fn a_media_row_reports_invalid_base64_without_projecting_the_blob_as_text() {
     );
     node(&app, "image/png: invalid base64 data");
     assert_eq!(state.lines(), vec!["Media (image/png)"]);
+}
+
+#[test]
+fn a_small_image_keeps_its_size_at_the_side_of_who_sent_it() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGM4ISf3HxkzkC4AAEG4IDH7NXtmAAAAAElFTkSuQmCC";
+    let (mut app, state) = mount();
+    for from in ["user_message_chunk", "agent_message_chunk"] {
+        update(
+            &mut app,
+            &state,
+            json!({"sessionUpdate": from, "content": {"type": "image", "mimeType": "image/png", "data": PNG}}),
+        );
+    }
+    let images = |app: &App| -> Vec<SemanticsNode> {
+        let nodes = app.semantics_nodes();
+        let shown = nodes.into_iter().filter(|node| node.role == Role::Image);
+        shown.filter(|node| node.bounds.width() > 1.0).collect()
+    };
+    for _ in 0..400 {
+        if images(&app).len() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        app.frame();
+    }
+    let shown = images(&app);
+    assert_eq!(shown.len(), 2);
+    for image in &shown {
+        let size = image.bounds.size();
+        assert_eq!((size.width.round(), size.height.round()), (4.0, 4.0));
+    }
+    assert!(shown[0].bounds.x0 > 400.0 && shown[1].bounds.x0 < 400.0);
 }
 
 #[test]

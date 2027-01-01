@@ -17,7 +17,10 @@ use std::rc::Rc;
 
 use smudge::core::image::Image;
 use smudge::core::reactive::Owner;
+use smudge::core::semantics::Role;
 use smudge::image::{ImageSource, LoadState};
+use smudge::prelude::*;
+use smudge::widgets::ImageView;
 
 /// The longest side an SVG is rasterized at, in logical pixels.
 const SVG_RENDER_PX: f32 = 512.0;
@@ -25,6 +28,35 @@ const SVG_RENDER_PX: f32 = 512.0;
 /// The most bytes one URL fetch keeps.
 #[cfg(not(target_arch = "wasm32"))]
 const FETCH_CAP: usize = 8 * 1024 * 1024;
+
+/// The tallest an image is shown, in logical pixels.
+const IMAGE_MAX_H: f32 = 280.0;
+
+/// The image of `source` at its own size, scaled down to the width of its
+/// row and to [`IMAGE_MAX_H`]. It takes no room until its pixels are there.
+/// An animated image moves where `plays` is set and otherwise stays on its
+/// first frame.
+pub(crate) fn fitted(source: &ImageSource, plays: bool) -> Element<ImageView> {
+    let first = |source: &ImageSource| match source.state() {
+        LoadState::Ready(image) => Some(image),
+        _ => None,
+    };
+    let (shown, sized, awaited) = (source.clone(), source.clone(), source.clone());
+    let width = move || {
+        px(first(&sized).map_or(1.0, |image| {
+            let (width, height) = image.natural_size();
+            let scale = (IMAGE_MAX_H / height as f32).min(1.0);
+            (width as f32 * scale).max(1.0)
+        }))
+    };
+    image(move || if plays { shown.image() } else { first(&shown) })
+        .width(pct(100.0))
+        .max_width(width)
+        .min_height(px(1.0))
+        .max_height(px(IMAGE_MAX_H))
+        .hidden(move || first(&awaited).is_none())
+        .role(Role::Image)
+}
 
 /// Whether `bytes` open an SVG document.
 ///

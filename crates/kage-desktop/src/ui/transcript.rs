@@ -42,9 +42,6 @@ use super::reply::Reply;
 use super::tool_output::{self, ToolJumps};
 use crate::timing::SessionTimes;
 
-/// The width an image in the transcript is shown at, in logical pixels.
-const MEDIA_WIDTH: f32 = 320.0;
-
 /// The markdown options kage's transcript views share. A link to a file
 /// opens through `jumps`.
 ///
@@ -813,7 +810,7 @@ fn item_row(
         }
     }
     for (mime, data) in media {
-        body = body.child(media_view(mime, data));
+        body = body.child(media_view(mime, data, Justify::Start));
     }
     let marked = row()
         .width(pct(100.0))
@@ -1063,7 +1060,7 @@ fn row_body(
                                 height: 2.0,
                             })
                             .justify_content(Justify::End)
-                            .child(media_view(&image.mime_type, &image.data)),
+                            .child(media_view(&image.mime_type, &image.data, Justify::End)),
                     );
                 }
             }
@@ -2348,13 +2345,14 @@ fn media_entries(store: &crate::store::Store, index: usize) -> Vec<(&str, &str)>
 /// The base64 bytes are decoded here. A blob whose format this build does
 /// not decode reports its MIME type and the loader's reason in place of
 /// pixels, so a JPEG in a PNG build says so instead of showing nothing.
-fn media_view(mime: &str, data: &str) -> impl IntoElement {
+/// `justify` is the side of its row an image stands on.
+fn media_view(mime: &str, data: &str, justify: Justify) -> impl IntoElement {
     if !mime.starts_with("image/") {
         return column()
             .child(label(format!("audio clip ({mime})")).text_color(ColorToken::TEXT_MUTED));
     }
     match images::source_for_base64(data) {
-        Ok(source) => media_element(mime, source),
+        Ok(source) => media_element(mime, source, justify),
         Err(error) => {
             crate::warn(&format!(
                 "transcript {mime} could not be decoded from base64: {error}"
@@ -2367,20 +2365,22 @@ fn media_view(mime: &str, data: &str) -> impl IntoElement {
 }
 
 /// The image widget and its failure label for one decoded source.
-fn media_element(mime: &str, source: ImageSource) -> Element<Panel> {
-    let shown = source.clone();
-    let status_source = source.clone();
+fn media_element(mime: &str, source: ImageSource, justify: Justify) -> Element<Panel> {
+    let picture = images::fitted(&source, true).accessible_label("Image");
+    let status_source = source;
     let status_mime = mime.to_owned();
     let status_shown = status_source.clone();
     column()
+        .width(pct(100.0))
         .gap(Size {
             width: 0.0,
             height: 4.0,
         })
         .child(
-            image(move || shown.image())
-                .width(px(MEDIA_WIDTH))
-                .corner_radius(6.0),
+            row()
+                .width(pct(100.0))
+                .justify_content(justify)
+                .child(picture.corner_radius(6.0)),
         )
         .child(show(
             move || matches!(status_shown.state(), LoadState::Failed(_)),

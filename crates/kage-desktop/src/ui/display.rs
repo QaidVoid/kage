@@ -24,7 +24,6 @@ use kage_core::display::{
     Body, Display, Exit, Facts, FileDiff, KeyValue, LineChange, ListItem, Target, Tone, TreeRow,
 };
 use kage_core::image::{human_bytes, sniff_mime};
-use smudge::core::image::Image;
 use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::image::{ImageSource, LoadState};
@@ -100,8 +99,6 @@ const GRID_CELL_BYTES: usize = 400;
 const COLUMN_MIN: f32 = 64.0;
 /// The widest a grid column asks for.
 const COLUMN_MAX: f32 = 240.0;
-/// The tallest an image is shown.
-const IMAGE_MAX_H: f32 = 280.0;
 /// Most bytes of an image that is decoded.
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// Why an image past [`MAX_IMAGE_BYTES`] is not shown.
@@ -1232,38 +1229,14 @@ fn load(data: &str) -> Result<(ImageSource, String), &'static str> {
     Ok((images::source_for_bytes(bytes), facts))
 }
 
-/// The loaded image. It reads the state of the source, which leaves an
-/// animated image on its first frame.
-fn ready(source: &ImageSource) -> Option<Image> {
-    match source.state() {
-        LoadState::Ready(image) => Some(image),
-        _ => None,
-    }
-}
-
-/// The image at its own size, scaled down to the width there is and to
-/// [`IMAGE_MAX_H`].
+/// The image on a row of its own.
 fn image_row(source: &ImageSource, name: &str, facts: &str) -> Element<Panel> {
-    let (shown, sized, awaited) = (source.clone(), source.clone(), source.clone());
-    let width = move || {
-        px(ready(&sized).map_or(1.0, |image| {
-            let (width, height) = image.natural_size();
-            let scale = (IMAGE_MAX_H / height as f32).min(1.0);
-            (width as f32 * scale).max(1.0)
-        }))
-    };
     row()
         .width(pct(100.0))
         .padding_edges(sides(6.0))
         .align_items(Align::Start)
         .child(
-            image(move || ready(&shown))
-                .width(pct(100.0))
-                .max_width(width)
-                .min_height(px(1.0))
-                .max_height(px(IMAGE_MAX_H))
-                .hidden(move || ready(&awaited).is_none())
-                .role(Role::Image)
+            images::fitted(source, false)
                 .accessible_label(name)
                 .accessible_description(facts),
         )

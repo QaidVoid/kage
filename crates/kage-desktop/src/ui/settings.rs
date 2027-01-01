@@ -48,6 +48,7 @@ use super::images;
 use super::settings_data::{
     filled_lines, is_http_url, line_id, model_line, pairs, put, saved_entry, unless_empty,
 };
+use super::theme::FOCUS_INSIDE;
 
 /// One provider logo slot: loading, fetched, or known missing.
 #[derive(Clone)]
@@ -1001,6 +1002,7 @@ fn nav(section: &RwSignal<usize>, handles: &super::bridge::SettingsState) -> Ele
                 .cursor(Some(Cursor::Pointer))
                 .accessible_label(entry.label())
                 .accessible_selected(is_selected)
+                .class(FOCUS_INSIDE)
                 .activate_on_keys()
                 .cursor(Cursor::Pointer)
                 .on_press(move || {
@@ -1718,6 +1720,7 @@ fn preference_toggle(
     let checked = value.clone();
     let indicator = switch_track(value.clone());
     preference_row(spec.label, spec.description, indicator)
+        .class(FOCUS_INSIDE)
         .role(Role::Switch)
         .accessible_label(spec.label)
         .accessible_description(spec.description)
@@ -2246,6 +2249,7 @@ fn step_button(
         .justify_content(Justify::Center)
         .role(Role::Button)
         .accessible_label(label)
+        .class(FOCUS_INSIDE)
         .activate_on_keys()
         .keeps_focus()
         .cursor(Cursor::Pointer)
@@ -3049,6 +3053,7 @@ impl ProviderPanel {
             })
             .border_color(KAGE_SUBTLE)
             .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+            .class(FOCUS_INSIDE)
             .activate_on_keys()
             .accessible_label(label_text.clone())
             .cursor(Cursor::Pointer)
@@ -3543,6 +3548,7 @@ impl ProviderPanel {
                     })
                     .border_color(KAGE_SUBTLE)
                     .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+                    .class(FOCUS_INSIDE)
                     .activate_on_keys()
                     .accessible_label(format!("acp:{name}"))
                     .cursor(Cursor::Pointer)
@@ -3998,6 +4004,7 @@ fn server_row(handle: &McpPanel, server: McpRow) -> Element<Panel> {
         })
         .border_color(KAGE_SUBTLE)
         .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+        .class(FOCUS_INSIDE)
         .activate_on_keys()
         .role(Role::Button)
         .accessible_label(name.clone())
@@ -5413,6 +5420,7 @@ fn plugin_row(
         })
         .border_color(KAGE_SUBTLE)
         .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+        .class(FOCUS_INSIDE)
         .activate_on_keys()
         .role(Role::Button)
         .accessible_label(name.clone())
@@ -5791,6 +5799,7 @@ fn package_row(
         })
         .border_color(KAGE_SUBTLE)
         .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+        .class(FOCUS_INSIDE)
         .activate_on_keys()
         .role(Role::Button)
         .accessible_label(package.name.clone())

@@ -937,6 +937,39 @@ fn capture_settings_pages_at_their_sizes() {
 }
 
 #[test]
+#[ignore = "writes captures for a person to look at"]
+fn capture_keyboard_focus_in_settings() {
+    let size = Size::new(1100.0, 900.0);
+    for (dark, name) in [(true, "dark"), (false, "light")] {
+        for section in 0..=10 {
+            let (mut app, state) = shell_at(size, dark);
+            if section < 10 {
+                state.settings_open.set(true);
+                state.settings_section.set(section);
+                state.open_settings();
+                answer_pending(&mut state.store.borrow_mut());
+                state.refresh_all();
+            }
+            settle(&mut app);
+            for step in 0..28 {
+                app.handle_event(InputEvent::Key(KeyEvent {
+                    key: Key::Tab,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::default(),
+                    text: None,
+                }));
+                app.frame();
+                if step % 5 == 2 {
+                    settle(&mut app);
+                    snap_at(&mut app, size, &format!("focus-{name}-{section}-{step:02}"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore]
 fn capture_hover_cursors() {
     let (mut app, _state) = shell();

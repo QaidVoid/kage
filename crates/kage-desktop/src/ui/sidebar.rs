@@ -35,6 +35,7 @@ use super::kage_palette::{
     KAGE_SIDEBAR, KAGE_WARN,
 };
 use super::keyboard::live_cap;
+use super::theme::FOCUS_INSIDE;
 use crate::store::plan_review;
 
 /// The brand row's version, stamped from the package Cargo manifest.
@@ -673,6 +674,7 @@ fn session_row(
         )
         .child(kids)
         .child(row_trail(entry, now))
+        .class(FOCUS_INSIDE)
         .activate_on_keys()
         .role(Role::Button)
         .accessible_label(entry.title.clone())
@@ -854,6 +856,7 @@ fn group_header(
     let title_hovered = hovered.clone();
     row()
         .width(pct(100.0))
+        .class(FOCUS_INSIDE)
         .activate_on_keys()
         .role(Role::Button)
         .accessible_label(name.clone())

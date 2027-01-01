@@ -24,6 +24,7 @@ use super::settings::{
     KEY_CAP_RADIUS, Press, Section, SettingRow, VIM_ROWS, form_button, mono_text, rebuild_on,
     settings_box, settings_group,
 };
+use super::theme::FOCUS_INSIDE;
 use crate::shortcuts::{Shortcut, Shortcuts, key_label, key_of};
 
 /// A command whose new key the Keyboard page waits for.
@@ -412,6 +413,7 @@ fn shortcut_row(
     };
     let mut line = table_row()
         .hover(|patch| patch.background(KAGE_HOVER))
+        .class(FOCUS_INSIDE)
         .activate_on_keys()
         .role(Role::Button)
         .accessible_label(described)

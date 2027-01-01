@@ -15,6 +15,7 @@ use super::super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_DANGER, KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_INK,
     KAGE_INK_STRONG, KAGE_LINE, KAGE_MUTED, KAGE_SUBTLE,
 };
+use super::super::theme::FOCUS_INSIDE;
 use super::{Press, ProviderPanel, form_button, framed, note, settings_box, settings_row};
 
 /// The picker's state, shared by its closures.
@@ -462,6 +463,7 @@ impl ProviderPanel {
                                 .role(Role::Button)
                                 .accessible_label(listed.name.clone())
                                 .focusable()
+                                .class(FOCUS_INSIDE)
                                 .activate_on_keys()
                                 .cursor(Cursor::Pointer)
                                 .on_press(move || this.choose(Some(id.clone())))

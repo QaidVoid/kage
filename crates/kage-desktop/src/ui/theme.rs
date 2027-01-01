@@ -117,6 +117,7 @@ impl Palette {
             let _ = write!(css, " --{name}: #{r:02x}{g:02x}{b:02x}{a:02x};");
         }
         css.push_str(" }");
+        css.push_str(FOCUS_CSS);
         Stylesheet::parse("kage.css", &css)
     }
 
@@ -126,6 +127,23 @@ impl Palette {
         app.add_stylesheet(self.sheet());
     }
 }
+
+/// Draws a ring around what the keyboard moved the focus to, the lower
+/// shadow as its line and the upper one as its gap. A text field shows its
+/// caret and its border instead.
+const FOCUS_CSS: &str = "
+*:focus-visible {
+    box-shadow: 0 0 0 4px var(--focus-ring), 0 0 0 2px var(--kage_bg);
+}
+text-input:focus-visible, text-area:focus-visible { box-shadow: none; }
+.focus-inside:focus-visible {
+    box-shadow: 0 0 0 0 var(--focus-ring), 0 0 0 -2px var(--kage_bg);
+}
+";
+
+/// The class of a view that draws its focus ring inside its own edge,
+/// because the list around it clips what reaches over it.
+pub(super) const FOCUS_INSIDE: &str = "focus-inside";
 
 /// Inserts one color by name in `theme`.
 fn insert(theme: &mut Palette, name: &'static str, color: Color) {
@@ -242,7 +260,7 @@ fn theme_over(base: &str, own: &BTreeMap<String, String>) -> Palette {
     set(&mut theme, ColorToken::ACCENT_TEXT, role("bg"));
     set(&mut theme, ColorToken::BORDER, role("line"));
     set(&mut theme, ColorToken::LINK, role("info"));
-    set(&mut theme, ColorToken::FOCUS_RING, role("accent_bd"));
+    set(&mut theme, ColorToken::FOCUS_RING, role("accent"));
     set(&mut theme, ColorToken::BACKDROP, Color::rgba(0, 0, 0, 115));
     set(&mut theme, ColorToken::ERROR, role("danger"));
     set(&mut theme, ColorToken::SUCCESS, role("ok"));

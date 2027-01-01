@@ -48,6 +48,7 @@ fn spec() -> SessionSpec {
         shell: None,
         title: None,
         has_title: false,
+        swarm: false,
         agents: Some(agents(1)),
     }
 }

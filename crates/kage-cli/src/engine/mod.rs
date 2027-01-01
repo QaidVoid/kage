@@ -172,6 +172,8 @@ pub(crate) struct SessionSpec {
     /// The recording already carries a title entry, so generation would
     /// only duplicate it. A resumed session without one retries here.
     pub has_title: bool,
+    /// Swarm mode is on, as the resumed session left it.
+    pub swarm: bool,
     /// Agent definitions and limits. `None` means no `agent` tool.
     pub agents: Option<AgentSetup>,
 }
@@ -946,11 +948,14 @@ impl Dispatcher {
         model: &str,
         cx: &AgentContext,
         gate: &PermissionGate,
+        swarm: bool,
     ) -> SessionState {
         let mut state = SessionState {
             model: kage_core::canonical_model(model),
             thinking: cx.thinking_level,
             permission_mode: Some(gate.mode()),
+            plan: gate.plan(),
+            swarm,
             ..SessionState::default()
         };
         fit_to_model(&mut state, &self.registry);
@@ -984,6 +989,7 @@ impl Dispatcher {
             interactive,
             title,
             has_title,
+            swarm,
             agents,
             shell,
             checkpoints,
@@ -991,7 +997,7 @@ impl Dispatcher {
         let mut usage = initial_usage.unwrap_or_else(|| usage_of(&cx));
         usage.context_window = cx.context_window;
         let output_cap = pinned_output_cap(&cx, &self.registry, &model);
-        let state = self.opening_state(id, &model, &cx, &gate);
+        let state = self.opening_state(id, &model, &cx, &gate, swarm);
         self.bus.publish(id, HostEvent::UsageUpdated { usage });
         if link.is_none() {
             let servers = mcp.as_ref().map(McpManager::catalog).unwrap_or_default();
@@ -1000,7 +1006,6 @@ impl Dispatcher {
         let path = recorder.as_ref().map(|r| r.path().to_path_buf());
         let unsaved = recorder.as_ref().map(Recorder::failure).unwrap_or_default();
         let workdir = cx.workdir.clone();
-        let confine_paths = cx.confine_paths;
         let env = cx.env.clone();
         let model_instructions = Arc::clone(&cx.model_instructions);
         let title_pending = title.is_some() && !has_title;
@@ -1014,6 +1019,7 @@ impl Dispatcher {
         self.sessions.insert(
             id,
             Session {
+                confine_paths: cx.confine_paths,
                 idle: Some(Idle { cx, recorder }),
                 state,
                 thinking_changed: false,
@@ -1055,11 +1061,10 @@ impl Dispatcher {
                 spend,
                 limit: None,
                 note: None,
-                confine_paths,
                 env,
                 model_instructions,
                 instance,
-                swarm_mode: false,
+                swarm_mode: swarm,
                 packages: session_effects::PackageState::default(),
                 output_cap,
             },
@@ -2791,13 +2796,14 @@ fn clone_shallow(cx: &AgentContext) -> AgentContext {
 
 /// Restores the conversation, token totals and thinking level a replay
 /// saved, and returns the plan mode the session ended in, or `None` when it
-/// kept the one it started with. Both resume paths use this so they keep the
-/// same saved state.
+/// kept the one it started with. A session that never changed its thinking
+/// level keeps the one of `cx`. Every way to open a saved session uses this,
+/// so each restores the same. The conversation moves out of `replay`.
 pub(crate) fn restore_replay(
     cx: &mut AgentContext,
-    replay: &kage_session::ReplayResult,
+    replay: &mut kage_session::ReplayResult,
 ) -> Option<bool> {
-    cx.history.clone_from(&replay.history);
+    cx.history = std::mem::take(&mut replay.history);
     cx.budget = kage_loop::TokenBudget {
         used_input: replay.usage_total.input,
         used_output: replay.usage_total.output,
@@ -2805,10 +2811,9 @@ pub(crate) fn restore_replay(
         used_cache_write: replay.usage_total.cache_write,
         current_context: replay.usage_total.last_context,
     };
-    cx.thinking_level = replay
-        .thinking_level
-        .as_deref()
-        .and_then(ThinkingLevel::parse);
+    if let Some(level) = &replay.thinking_level {
+        cx.thinking_level = ThinkingLevel::parse(level);
+    }
     replay.plan_mode
 }
 

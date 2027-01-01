@@ -211,6 +211,7 @@ impl Harness {
             interactive: true,
             title: None,
             has_title: false,
+            swarm: false,
             agents: None,
             shell: None,
         }
@@ -2610,6 +2611,7 @@ fn first_exchange_records_a_title() {
         interactive: true,
         title: Some(crate::title::Style::default()),
         has_title: false,
+        swarm: false,
         agents: None,
         shell: None,
     });
@@ -2661,6 +2663,7 @@ fn a_resumed_session_without_a_title_generates_one_on_the_next_run() {
         cx,
         title: Some(crate::title::Style::default()),
         has_title: false,
+        swarm: false,
         ..h.spec(id)
     });
     prompt(&h.engine, id, "go on", Delivery::Steer);
@@ -2706,6 +2709,7 @@ fn a_resumed_session_with_a_recorded_title_does_not_generate_another() {
         cx,
         title: Some(crate::title::Style::default()),
         has_title: true,
+        swarm: false,
         ..h.spec(id)
     });
     prompt(&h.engine, id, "go on", Delivery::Steer);
@@ -2735,6 +2739,7 @@ fn a_headless_run_records_its_title_before_the_run_ends() {
         interactive: false,
         title: Some(crate::title::Style::default()),
         has_title: false,
+        swarm: false,
         ..h.spec(id)
     });
     prompt(&h.engine, id, "hi", Delivery::Steer);
@@ -2908,6 +2913,7 @@ fn plugin_turn_end_entries_land_in_the_session_file() {
         shell: None,
         title: None,
         has_title: false,
+        swarm: false,
         agents: None,
     });
     prompt(&h.engine, id, "hi", Delivery::Steer);

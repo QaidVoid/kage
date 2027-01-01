@@ -126,6 +126,7 @@ impl Settings {
             model: spec.model.clone(),
             thinking: spec.cx.thinking_level,
             permission_mode: Some(spec.gate.mode()),
+            swarm: spec.swarm,
             ..SessionState::default()
         };
         crate::engine::fit_to_model(&mut state, registry);
@@ -137,6 +138,7 @@ impl Settings {
         Self::fitted(
             SessionState {
                 model: providers.default_model.clone(),
+                thinking: providers.thinking,
                 permission_mode: Some(providers.mode),
                 ..SessionState::default()
             },

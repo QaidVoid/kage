@@ -1344,6 +1344,7 @@ fn child_spec(
         interactive: parent.interactive,
         title: None,
         has_title: false,
+        swarm: false,
         agents: Some(setup.clone()),
         shell: parent.shell.clone(),
         checkpoints: None,

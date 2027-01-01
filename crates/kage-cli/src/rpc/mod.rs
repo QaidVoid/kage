@@ -234,12 +234,30 @@ impl SessionSettings {
             if let Some(retries) = opt.max_provider_retries {
                 spec.loop_cfg.max_provider_retries = u32::try_from(retries).unwrap_or(0);
             }
-            if let Some(level) = opt.thinking_level.as_deref().and_then(ThinkingLevel::parse) {
-                spec.cx.thinking_level = Some(level);
-            }
+        }
+        if let Some(level) = self.thinking() {
+            spec.cx.thinking_level = Some(level);
         }
         if let Some(tokens) = self.max_output_tokens {
             spec.cx.max_output_tokens = Some(tokens);
+        }
+    }
+
+    /// The thinking level the client asked for.
+    fn thinking(&self) -> Option<ThinkingLevel> {
+        let level = self.opt.as_ref()?.thinking_level.as_deref()?;
+        ThinkingLevel::parse(level)
+    }
+
+    /// Settles `spec` after a saved session was restored into it: the
+    /// plan mode is the `saved` one, and a mode or a thinking level the
+    /// client asked for wins over what was saved.
+    fn restore(&self, spec: &mut SessionSpec, saved: Option<bool>) {
+        if self.mode.is_none() {
+            spec.gate.resume_plan(saved);
+        }
+        if let Some(level) = self.thinking() {
+            spec.cx.thinking_level = Some(level);
         }
     }
 }

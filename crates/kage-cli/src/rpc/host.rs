@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use kage_acp::acp::SessionConfigSelectOption;
 use kage_acp::agent::{AgentPeer, serve_agent};
+use kage_core::ThinkingLevel;
 use kage_core::config::files::with_imports;
 use kage_core::config::{Config, McpServer as McpSpec};
 use kage_core::environment::Environment;
@@ -123,6 +124,9 @@ pub(crate) struct ProviderSnapshot {
     /// The permission mode new sessions start in, without a project's
     /// own.
     pub(crate) mode: PermissionMode,
+    /// The thinking level new sessions start with, without a project's
+    /// own.
+    pub(crate) thinking: Option<ThinkingLevel>,
 }
 
 /// One engine with the shared setup of [`CliAcpAgent`], behind every
@@ -437,6 +441,7 @@ impl Host {
                 models: Arc::clone(&models),
                 default_model,
                 mode: PermissionMode::default(),
+                thinking: None,
             })),
             model_override: Mutex::default(),
             mode_override: Mutex::default(),
@@ -558,6 +563,9 @@ impl Host {
             models: Arc::clone(&models),
             default_model,
             mode: crate::permissions::starting_mode(*lock(&self.mode_override)),
+            thinking: Config::load_default()
+                .ok()
+                .and_then(|config| startup_options(&config).1),
         });
         *self
             .providers
@@ -942,15 +950,17 @@ fn model_choices(registry: &ProviderRegistry) -> Arc<[SessionConfigSelectOption]
         .collect()
 }
 
-/// The loop settings `config` gives a session, through the option store's
-/// validation, so an out-of-range one keeps its default.
-fn loop_config(config: &Config) -> LoopConfig {
+/// The loop settings and the thinking level `config` gives a session,
+/// through the option store's validation, so an out-of-range one keeps its
+/// default.
+fn startup_options(config: &Config) -> (LoopConfig, Option<ThinkingLevel>) {
     let (store, _) = kage_core::options::OptionStore::from_config(config);
-    let (loop_cfg, _) = crate::tui::startup_options(&Arc::new(Mutex::new(store)));
-    LoopConfig {
+    let (loop_cfg, thinking) = crate::tui::startup_options(&Arc::new(Mutex::new(store)));
+    let loop_cfg = LoopConfig {
         parallel_tools: false,
         ..loop_cfg
-    }
+    };
+    (loop_cfg, thinking)
 }
 
 /// Everything an engine session for `cwd` on `model` runs with, including
@@ -1020,7 +1030,8 @@ fn session_spec(
     let mut cx = AgentContext::new(model.clone(), &system_prompt).with_workdir(&workdir);
     cx.env = env.clone();
     cx.model_instructions = Arc::new(config.models.instructions.clone());
-    let loop_cfg = loop_config(&config);
+    let (loop_cfg, thinking) = startup_options(&config);
+    cx.thinking_level = thinking;
     if let Some(window) = crate::runtime_env::context_window_for(registry, &model) {
         cx = cx.with_context_window(window);
     }
@@ -1041,6 +1052,7 @@ fn session_spec(
         interactive: true,
         title: Some(crate::title::Style::of(&config.sessions)),
         has_title: false,
+        swarm: false,
         agents: Some(agents),
         checkpoints: crate::checkpoints_dir(&config.sessions),
         shell: config.shell.program.clone(),
@@ -1218,14 +1230,22 @@ mod tests {
     fn an_out_of_range_loop_config_keeps_its_default_without_a_runtime() {
         let mut config = Config::default();
         config.loop_settings.max_provider_retries = 1_000_000;
-        assert_eq!(loop_config(&config).max_provider_retries, 4);
+        assert_eq!(startup_options(&config).0.max_provider_retries, 4);
+    }
+
+    #[test]
+    fn a_session_starts_at_the_configured_thinking_level() {
+        let mut config = Config::default();
+        assert_eq!(startup_options(&config).1, None);
+        config.ui.thinking_level = Some("low".to_owned());
+        assert_eq!(startup_options(&config).1, Some(ThinkingLevel::Low));
     }
 
     #[test]
     fn an_in_range_loop_config_reaches_the_session_without_a_runtime() {
         let mut config = Config::default();
         config.loop_settings.max_provider_retries = 7;
-        assert_eq!(loop_config(&config).max_provider_retries, 7);
+        assert_eq!(startup_options(&config).0.max_provider_retries, 7);
     }
 
     #[test]
@@ -1233,7 +1253,10 @@ mod tests {
         for reserve in [0, 24_000, u32::MAX] {
             let mut config = Config::default();
             config.loop_settings.compaction_reserve_tokens = reserve;
-            assert_eq!(loop_config(&config).compaction_reserve_tokens, reserve);
+            assert_eq!(
+                startup_options(&config).0.compaction_reserve_tokens,
+                reserve
+            );
         }
     }
 
@@ -1258,6 +1281,7 @@ mod tests {
                     interactive: true,
                     title: Some(crate::title::Style::default()),
                     has_title: false,
+                    swarm: false,
                     agents: None,
                     shell: None,
                 },

@@ -29,7 +29,6 @@ use kage_core::{
     ToolOutput,
 };
 use kage_jsonrpc::RpcError;
-use kage_loop::TokenBudget;
 use kage_session::{
     EntryId, Outline, RecordedTimeline, ReplayResult, SessionEntry, SessionError, SessionReader,
     SessionWriter,
@@ -150,7 +149,10 @@ impl super::CliAcpAgent {
                 .ok_or_else(|| RpcError::internal("the session closed while it was opening"))?;
             return self.attach_live(id, client_id, &path, &settings, replay_file, ctx);
         };
-        let Outline { replay, timeline } = outline;
+        let Outline {
+            mut replay,
+            timeline,
+        } = outline;
         let providers = self.host.providers();
         let initial_usage = crate::engine::usage_from_replay(&replay, &providers.registry);
         let replay_has_title = replay.title.is_some();
@@ -169,7 +171,7 @@ impl super::CliAcpAgent {
             for update in orphaned_agents(&path, id, &replay.history, &providers.registry) {
                 let _ = ctx.update(SessionUpdate::SubagentUpdate(update));
             }
-            if let Some(title) = replay.title {
+            if let Some(title) = replay.title.take() {
                 let _ = ctx.update(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
                     title: Some(title),
                     updated_at: None,
@@ -179,7 +181,7 @@ impl super::CliAcpAgent {
             }
         }
         let model = if providers.registry.resolve(&replay.model).is_ok() {
-            replay.model
+            replay.model.clone()
         } else {
             let warning = format!(
                 "rpc: session model {} unavailable; using {} instead",
@@ -194,22 +196,9 @@ impl super::CliAcpAgent {
         // next completed run.
         spec.has_title = replay_has_title;
         spec.initial_usage = Some(initial_usage);
-        spec.cx.history = replay.history;
-        spec.cx.budget = TokenBudget {
-            used_input: replay.usage_total.input,
-            used_output: replay.usage_total.output,
-            used_cache_read: replay.usage_total.cache_read,
-            used_cache_write: replay.usage_total.cache_write,
-            current_context: replay.usage_total.last_context,
-        };
-        // A thinking level the client asked for wins over the one the
-        // session recorded.
-        if spec.cx.thinking_level.is_none() {
-            spec.cx.thinking_level = replay
-                .thinking_level
-                .as_deref()
-                .and_then(kage_core::ThinkingLevel::parse);
-        }
+        let plan = crate::engine::restore_replay(&mut spec.cx, &mut replay);
+        settings.restore(&mut spec, plan);
+        spec.swarm = replay.swarm_mode.unwrap_or(false);
         if let Some(writer) = writer {
             spec.recorder = Some(Recorder::new(writer, spec.plugins.clone()));
         }

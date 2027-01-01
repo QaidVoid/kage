@@ -549,7 +549,7 @@ impl super::Dispatcher {
         if self.sessions[&id].path.as_deref() == Some(path.as_path()) {
             return Err(self.already_open(id));
         }
-        let (writer, replay) = match SessionWriter::open_native_replay(&path) {
+        let (writer, mut replay) = match SessionWriter::open_native_replay(&path) {
             Ok(Some(opened)) => opened,
             Ok(None) => {
                 let reason =
@@ -588,7 +588,7 @@ impl super::Dispatcher {
                 replay.model, session.state.model
             ));
         }
-        let plan = super::restore_replay(&mut cx, &replay);
+        let plan = super::restore_replay(&mut cx, &mut replay);
         session.swarm_mode = replay.swarm_mode.unwrap_or(false);
         session.gate.resume_plan(plan);
         let new_id = replay.header.session;
@@ -934,7 +934,7 @@ impl super::Dispatcher {
             }
             // The session is idle and this engine its only writer, so the
             // tree read before the marker is the file, marker aside.
-            let replay = match tree
+            let mut replay = match tree
                 .branch_to(&path, at)
                 .and_then(|()| kage_session::replay_tree(&path, tree))
             {
@@ -956,7 +956,7 @@ impl super::Dispatcher {
                 ));
             }
             let mut cx = super::clone_shallow(&idle.cx);
-            let plan = super::restore_replay(&mut cx, &replay);
+            let plan = super::restore_replay(&mut cx, &mut replay);
             session.swarm_mode = replay.swarm_mode.unwrap_or(false);
             session.packages = super::session_effects::PackageState::default();
             session.gate.resume_plan(plan);

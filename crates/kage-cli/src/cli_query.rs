@@ -52,7 +52,7 @@ pub(crate) fn run_resume(
         );
     };
 
-    let (writer, replay) = match open_resume(&path, flags.no_session) {
+    let (writer, mut replay) = match open_resume(&path, flags.no_session) {
         Ok(result) => result,
         Err(e) => {
             eprintln!("kage: {e}");
@@ -90,7 +90,8 @@ pub(crate) fn run_resume(
     };
     let mut cx = AgentContext::new(resolved.model.clone(), &replay.header.system_prompt)
         .with_workdir(&workdir);
-    let plan = crate::engine::restore_replay(&mut cx, &replay).unwrap_or(false);
+    let initial_usage = crate::engine::usage_from_replay(&replay, &registry);
+    let plan = crate::engine::restore_replay(&mut cx, &mut replay).unwrap_or(false);
     cx = crate::print_context(
         cx,
         &registry,
@@ -98,7 +99,6 @@ pub(crate) fn run_resume(
         &layered,
         replay.thinking_level.as_deref(),
     );
-    let initial_usage = crate::engine::usage_from_replay(&replay, &registry);
     let exit = execute_print_run(
         Arc::new(registry),
         &model,

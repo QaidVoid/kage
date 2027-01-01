@@ -124,6 +124,7 @@ pub(crate) fn execute_print_run(
         // whether its replay already carries one.
         title: Some(crate::title::Style::of(&layered.sessions)),
         has_title,
+        swarm: false,
         agents: Some(agents),
         checkpoints: crate::checkpoints_dir(&layered.sessions),
         shell: layered.shell.program.clone(),

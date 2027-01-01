@@ -538,6 +538,7 @@ fn test_host_with_plugins(
                     interactive: true,
                     title: Some(crate::title::Style::default()),
                     has_title: !titled,
+                    swarm: false,
                     shell: None,
                     agents: Some((*agents).clone()),
                 },
@@ -3453,6 +3454,44 @@ fn set_option(
 ) -> Result<serde_json::Value, kage_jsonrpc::RpcError> {
     let params = serde_json::json!({"sessionId": h.session, "configId": id, "value": value});
     h.client.request("session/set_config_option", params)
+}
+
+#[test]
+fn a_session_opened_again_keeps_its_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve_agents(
+        vec![text_turn("hi")],
+        dir.path(),
+        dir.path(),
+        default_agents(),
+    );
+    set_option(&h, "mode", "plan").unwrap();
+    set_option(&h, "swarm", "on").unwrap();
+    prompt(&h.client, &h.session, "hello");
+    h.client
+        .request("session/close", serde_json::json!({"sessionId": h.session}))
+        .unwrap();
+
+    let again = serve_agents(Vec::new(), dir.path(), dir.path(), default_agents());
+    let params = serde_json::json!({
+        "sessionId": h.session, "cwd": dir.path(), "mcpServers": [],
+    });
+    let opened = again
+        .client
+        .request("session/load", params.clone())
+        .unwrap();
+    assert_eq!(current_values(&opened)[2..4], ["plan", "on"]);
+
+    let mut asked = params;
+    asked["_meta"] = serde_json::json!({"kage": {"permissionMode": "bypass"}});
+    let close = serde_json::json!({"sessionId": h.session});
+    again.client.request("session/close", close).unwrap();
+    let opened = again.client.request("session/load", asked).unwrap();
+    assert_eq!(
+        current_values(&opened)[2],
+        "bypass",
+        "a mode asked for wins"
+    );
 }
 
 #[test]
@@ -10452,6 +10491,7 @@ fn default_spec() -> SessionSpec {
         interactive: true,
         title: Some(crate::title::Style::default()),
         has_title: false,
+        swarm: false,
         agents: Some(AgentSetup::from_options(
             AgentDefs::default(),
             &kage_core::options::OptionStore::default(),

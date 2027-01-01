@@ -70,14 +70,9 @@ tool:shell = Shell {
         scrub_env = ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"]
     }
 }
-tool:grep = GrepTool {
-    enabled = true
-    description = none
-    max_matches = 1000
-    max_line_chars = 300
-}
-tool:find = ListingTool { enabled = true, description = none, max_entries = 5000 }
-tool:ls = ListingTool { enabled = true, description = none, max_entries = 5000 }
+tool:grep = GrepTool { enabled = true, description = none, max_matches = 200, max_line_chars = 300 }
+tool:find = ListingTool { enabled = true, description = none, max_entries = 1000 }
+tool:ls = ListingTool { enabled = true, description = none, max_entries = 1000 }
 tool:web_fetch = WebFetchTool {
     enabled = true
     description = none

@@ -49,7 +49,7 @@ impl FindTool {
                 "Find paths matching a glob pattern. Honors `.gitignore` \
                  and `.kageignore`; skips dotfiles. `*` and `?` stay within one \
                  path segment, `**` crosses them. Optional `type` filters by `f` \
-                 (files) or `d` (directories). Output is capped at {} entries.",
+                 (files) or `d` (directories). Output stops at {} entries.",
                 cfg.max_entries
             ),
         }
@@ -151,7 +151,7 @@ impl Tool for FindTool {
             if truncated {
                 let _ = write!(
                     text,
-                    "\n[... truncated at {} entries ...]",
+                    "\n[Stopped at {} entries, and there are more. Narrow the pattern or the path.]",
                     self.max_entries
                 );
             }
@@ -175,7 +175,7 @@ impl Tool for FindTool {
 #[cfg(test)]
 mod tests {
     /// The default `tools.find.max_entries`.
-    const MAX_ENTRIES: usize = 5_000;
+    const MAX_ENTRIES: usize = 1_000;
     use std::fs;
 
     use kage_core::CancelFlag;
@@ -302,7 +302,10 @@ mod tests {
             fs::write(dir.path().join(format!("f{i}.txt")), "x").unwrap();
         }
         let out = run(dir.path(), serde_json::json!({"pattern":"*.txt"})).unwrap();
-        assert!(out.text.contains("[... truncated at 5000 entries ...]"));
+        assert!(
+            out.text
+                .contains("\n[Stopped at 1000 entries, and there are more. ")
+        );
         let structured = out.structured.unwrap();
         assert_eq!(structured["truncated"], true);
         assert_eq!(structured["matches"], MAX_ENTRIES);

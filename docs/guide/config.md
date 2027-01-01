@@ -367,10 +367,10 @@ a Brave search is clamped to 20 whatever the config says.
 | Table | Key | Default | What it bounds |
 | --- | --- | --- | --- |
 | `tools.edit` | `max_bytes` | 2000000 | largest file the tool will edit |
-| `tools.grep` | `max_matches` | 1000 | matches when the call sets no `max_matches` |
+| `tools.grep` | `max_matches` | 200 | matches when the call sets no `max_matches` |
 | | `max_line_chars` | 300 | characters kept of one matching line |
-| `tools.find` | `max_entries` | 5000 | paths listed before the output is cut |
-| `tools.ls` | `max_entries` | 5000 | entries listed before the output is cut |
+| `tools.find` | `max_entries` | 1000 | paths listed before the search stops |
+| `tools.ls` | `max_entries` | 1000 | entries listed before the list stops |
 | `tools.shell` | `timeout_ms` | 120000 | timeout when the call sets no `timeout_ms` |
 | `tools.web_fetch` | `max_bytes` | 2000000 | body bytes when the call sets no `max_bytes` |
 | | `max_bytes_limit` | 5000000 | the most a call may ask for |

@@ -46,7 +46,7 @@ impl LsTool {
                 "List directory contents. With `recursive: true`, walks subdirectories. \
                  Both modes honor `.gitignore` and `.kageignore` and skip dotfiles. \
                  Entries are prefixed with `f` (file), `d` (directory), or `l` (symlink). \
-                 Output is capped at {} entries.",
+                 Output stops at {} entries.",
                 cfg.max_entries
             ),
         }
@@ -118,7 +118,7 @@ impl Tool for LsTool {
             if truncated {
                 let _ = write!(
                     text,
-                    "\n[... truncated at {} entries ...]",
+                    "\n[Stopped at {} entries, and there are more. List a folder below this one.]",
                     self.max_entries
                 );
             }
@@ -150,7 +150,7 @@ fn entry_prefix(file_type: Option<std::fs::FileType>) -> char {
 #[cfg(test)]
 mod tests {
     /// The default `tools.ls.max_entries`.
-    const MAX_ENTRIES: usize = 5_000;
+    const MAX_ENTRIES: usize = 1_000;
     use std::fs;
 
     use kage_core::CancelFlag;
@@ -280,7 +280,10 @@ mod tests {
             fs::write(dir.path().join(format!("f{i}.txt")), "x").unwrap();
         }
         let out = run(dir.path(), serde_json::json!({})).unwrap();
-        assert!(out.text.contains("[... truncated at 5000 entries ...]"));
+        assert!(
+            out.text
+                .contains("\n[Stopped at 1000 entries, and there are more. ")
+        );
         let structured = out.structured.unwrap();
         assert_eq!(structured["truncated"], true);
         assert_eq!(structured["count"], MAX_ENTRIES);

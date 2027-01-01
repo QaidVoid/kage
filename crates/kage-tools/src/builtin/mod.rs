@@ -298,17 +298,17 @@ mod tests {
         assert!(
             spec(&r, "grep")
                 .description
-                .contains("Capped at 1000 matches by default.")
+                .contains("Stops at 200 matches unless `max_matches` says otherwise.")
         );
         assert!(
             spec(&r, "find")
                 .description
-                .contains("capped at 5000 entries.")
+                .contains("stops at 1000 entries.")
         );
         assert!(
             spec(&r, "ls")
                 .description
-                .contains("capped at 5000 entries.")
+                .contains("stops at 1000 entries.")
         );
         assert!(
             spec(&r, "web_fetch")
@@ -342,7 +342,7 @@ mod tests {
             (
                 "grep",
                 "max_matches",
-                "Cap on total matches across all files. Defaults to 1000.",
+                "Cap on total matches across all files. Defaults to 200.",
             ),
             (
                 "web_search",
@@ -431,18 +431,14 @@ mod tests {
                 .contains("2,000 lines or 30KB.")
         );
         let grep = spec(&r, "grep");
-        assert!(grep.description.contains("Capped at 50 matches"));
+        assert!(grep.description.contains("Stops at 50 matches"));
         assert!(
             grep.schema["properties"]["max_matches"]["description"]
                 .as_str()
                 .unwrap()
                 .contains("Defaults to 50.")
         );
-        assert!(
-            spec(&r, "find")
-                .description
-                .contains("capped at 10 entries")
-        );
+        assert!(spec(&r, "find").description.contains("stops at 10 entries"));
         let fetch = spec(&r, "web_fetch");
         assert!(
             fetch

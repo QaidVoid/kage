@@ -301,7 +301,7 @@ fn remove_oldest(dir: &Path, newest: &Path) {
 
 /// `n` with a comma between every three digits, as in `3,210`.
 #[must_use]
-pub fn grouped(n: usize) -> String {
+pub fn grouped(n: impl std::fmt::Display) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, digit) in digits.chars().enumerate() {

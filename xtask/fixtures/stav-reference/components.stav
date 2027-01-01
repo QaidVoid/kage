@@ -589,20 +589,20 @@ struct Components {
     tool_grep: GrepTool as "tool:grep" = GrepTool {
         enabled = true
         description = none
-        max_matches = 1000
+        max_matches = 200
         max_line_chars = 300
     }
     ## Finds files by name.
     tool_find: ListingTool as "tool:find" = ListingTool {
         enabled = true
         description = none
-        max_entries = 5000
+        max_entries = 1000
     }
     ## Lists a directory.
     tool_ls: ListingTool as "tool:ls" = ListingTool {
         enabled = true
         description = none
-        max_entries = 5000
+        max_entries = 1000
     }
     ## Fetches a URL.
     tool_web_fetch: WebFetchTool as "tool:web_fetch" = WebFetchTool {

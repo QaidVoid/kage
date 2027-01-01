@@ -29,7 +29,7 @@ struct GrepInput {
     /// Match case-insensitively.
     #[serde(default)]
     ignore_case: bool,
-    /// Cap on total matches across all files. Defaults to 1000.
+    /// Cap on total matches across all files. Defaults to 200.
     #[serde(default)]
     max_matches: Option<u64>,
 }
@@ -61,7 +61,8 @@ impl GrepTool {
                 "Recursively search files for a regex pattern. Honors \
                  `.gitignore` and `.kageignore`; skips dotfiles and binary \
                  files (a file stops at its first NUL byte). Returns lines as \
-                 `path:line:text`. Capped at {} matches by default.",
+                 `path:line:text`. Stops at {} matches unless `max_matches` \
+                 says otherwise.",
                 cfg.max_matches
             ),
         }
@@ -164,7 +165,7 @@ impl Tool for GrepTool {
             }
         }
 
-        let text = format_hits(&hits, hit_cap, max, total);
+        let text = format_hits(&hits, hit_cap, total);
         Ok(ToolOutput {
             is_error: false,
             text,
@@ -264,7 +265,7 @@ fn clip_line(bytes: &[u8], at: usize, max_chars: usize) -> String {
     format!("{before}{window}{after}")
 }
 
-fn format_hits(hits: &[Hit], truncated: bool, max: u64, total: u64) -> String {
+fn format_hits(hits: &[Hit], truncated: bool, total: u64) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     if hits.is_empty() {
@@ -274,7 +275,11 @@ fn format_hits(hits: &[Hit], truncated: bool, max: u64, total: u64) -> String {
         let _ = writeln!(out, "{}:{}:{}", h.rel_path, h.line, h.text);
     }
     if truncated {
-        let _ = writeln!(out, "[... truncated at {max} matches; total {total}+ ...]");
+        let _ = writeln!(
+            out,
+            "[Stopped at {total} matches, and there are more. Narrow the pattern or the path, \
+             or set a higher max_matches.]"
+        );
     } else {
         let _ = writeln!(out, "({total} matches)");
     }
@@ -446,7 +451,7 @@ mod tests {
             serde_json::json!({"pattern":"x","max_matches":5}),
         )
         .unwrap();
-        assert!(out.text.contains("truncated"));
+        assert!(out.text.contains("[Stopped at "));
         assert_eq!(out.structured.unwrap()["truncated"], true);
     }
 
@@ -463,7 +468,11 @@ mod tests {
         .unwrap();
         let lines: Vec<&str> = out.text.lines().collect();
         assert_eq!(lines.len(), 2, "one hit plus the truncation marker");
-        assert!(lines[1].contains("truncated at 1 matches"), "{}", out.text);
+        assert!(
+            lines[1].starts_with("[Stopped at 1 matches, and there are more. "),
+            "{}",
+            out.text
+        );
         let structured = out.structured.unwrap();
         assert_eq!(structured["matches"], 1);
         assert_eq!(structured["truncated"], true);

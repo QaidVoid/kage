@@ -208,8 +208,8 @@ tool_config! {
     /// `tools.grep`.
     GrepToolConfig {
         /// Matches returned when the call sets no `max_matches`.
-        /// Default 1000.
-        max_matches: u64 = 1_000,
+        /// Default 200.
+        max_matches: u64 = 200,
         /// Characters kept of one matching line; a longer line is cut
         /// around the match. Minified bundles put a whole file on one
         /// line, so a single hit could otherwise carry megabytes.
@@ -222,8 +222,8 @@ tool_config! {
     /// `tools.find` and `tools.ls`.
     ListingToolConfig {
         /// Entries listed before the output is cut; keeps a huge tree
-        /// from flooding the model's context. Default 5000.
-        max_entries: usize = 5_000,
+        /// from flooding the model's context. Default 1000.
+        max_entries: usize = 1_000,
     }
 }
 

@@ -880,9 +880,45 @@ fn a_match_that_reads_in_two_ways_stays_whole_and_names_no_place() {
     }
 }
 
+/// The tools write the last line of a list that stopped early, and it is
+/// read back here as the badge, never as one of the results.
+#[test]
+fn a_search_that_stopped_early_lists_what_it_found() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), "one\none\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "one\n").unwrap();
+    let config =
+        "tools.grep.max_matches = 1\ntools.find.max_entries = 1\ntools.ls.max_entries = 1\n";
+    let config = kage_core::Config::parse(config).unwrap();
+    let registry = kage_tools::configured_registry(&config.tools, &config.shell);
+    let cancel = kage_core::CancelFlag::new();
+    let cx = kage_tools::ToolContext::new(dir.path(), &cancel);
+    for (name, rows) in [("grep", "items"), ("find", "items"), ("ls", "rows")] {
+        let input = json!({"pattern": if name == "grep" { "one" } else { "*.rs" }});
+        let output = registry
+            .get(name)
+            .unwrap()
+            .execute(input.clone(), &cx)
+            .unwrap();
+        for structured in [output.structured.clone(), None] {
+            if name == "find" && structured.is_none() {
+                continue;
+            }
+            let output = ToolOutput {
+                structured,
+                ..output.clone()
+            };
+            let shown = details(name, &input, &output);
+            let listed = shown["body"][rows].as_array().unwrap();
+            assert_eq!(listed.len(), 1, "{name}: {shown}");
+            assert_eq!(shown["facts"]["badges"][0]["label"], "truncated", "{name}");
+        }
+    }
+}
+
 #[test]
 fn a_file_named_like_a_marker_is_still_a_file() {
-    let note = "[... truncated at 1 entries ...]";
+    let note = "[Stopped at 1 entries, and there are more. Narrow the pattern or the path.]";
     let cut = format!("a.rs\n{note}");
     let named = |name: &str| json!([{"text": name, "target": {"kind": "path", "path": name}}]);
     let whole = |count: u64| json!({"matches": count, "count": count, "truncated": false});

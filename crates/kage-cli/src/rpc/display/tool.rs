@@ -225,9 +225,9 @@ fn grep(input: &Value, output: &ToolOutput) -> Option<Details> {
     }
     let (hits, footer) = text.strip_suffix('\n')?.rsplit_once('\n')?;
     let capped = footer
-        .strip_prefix("[... truncated at ")
-        .and_then(|rest| rest.split_once(" matches; total "))
-        .and_then(|(_, total)| total.strip_suffix("+ ...]"));
+        .strip_prefix("[Stopped at ")
+        .and_then(|rest| rest.split_once(" matches, and there are more. "))
+        .map(|(total, _)| total);
     let total = match capped {
         Some(total) => total,
         None => footer.strip_prefix('(')?.strip_suffix(" matches)")?,
@@ -557,7 +557,7 @@ fn entries<'a>(
     let made = output.structured.as_ref();
     let mut lines: Vec<&str> = text.split('\n').collect();
     let noted = lines.last().is_some_and(|last| {
-        last.starts_with("[... truncated at ") && last.ends_with(" entries ...]")
+        last.starts_with("[Stopped at ") && last.contains(" entries, and there are more. ")
     });
     if made.is_none() && !marked && (noted || text == none) {
         return None;

@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::time::Duration;
 
+use kage_core::tool_output::grouped;
 use kage_core::tools_config::MAX_TOOL_BYTES;
 use kage_core::{CancelFlag, Risk, ToolOutput};
 use schemars::JsonSchema;
@@ -77,19 +78,6 @@ impl WebFetchTool {
             ),
         }
     }
-}
-
-/// `n` with thousands separators, as the schema doc writes it.
-fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 impl Tool for WebFetchTool {

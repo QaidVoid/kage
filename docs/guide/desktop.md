@@ -83,6 +83,10 @@ screen. Text you type while a new session opens stays in the prompt, and
 nothing sends it but you. Ctrl+Z brings back text you cleared, or that a
 suggestion took the place of, until you switch to another session.
 
+The up arrow on the first line of the prompt shows the earlier prompts of
+the session, the latest first, and the down arrow goes back to what you
+had typed.
+
 **Edit and resend** under one of your messages puts it into the prompt box
 again. Sending it replaces the earlier message and what came after it, and
 leaves files as they are. **Cancel** over the prompt box leaves the

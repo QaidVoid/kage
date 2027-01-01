@@ -1040,6 +1040,40 @@ fn a_long_prompt_scrolls_and_leaves_the_send_button_in_view() {
 }
 
 #[test]
+fn the_up_key_walks_back_through_the_prompts_of_the_session() {
+    let (mut app, state) = shell();
+    let shown = || state.composer_text.get().to_string();
+    for (kind, text) in [
+        ("agent_message_chunk", "Done."),
+        ("user_message_chunk", "/plan the move"),
+        ("agent_message_chunk", "Done."),
+        ("user_message_chunk", "line one\nline two"),
+    ] {
+        state.apply_event(&Event::Frame(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: json!({"sessionId": "first", "update": {
+                "sessionUpdate": kind, "content": {"type": "text", "text": text},
+            }}),
+        }));
+    }
+    app.frame();
+    type_text(&mut app, "half");
+    key(&mut app, Key::ArrowUp);
+    assert_eq!(shown(), "line one\nline two");
+    key(&mut app, Key::ArrowUp);
+    assert_eq!(shown(), "line one\nline two", "the caret moves up first");
+    key(&mut app, Key::ArrowUp);
+    assert_eq!(shown(), "/plan the move");
+    key(&mut app, Key::ArrowUp);
+    key(&mut app, Key::ArrowUp);
+    assert_eq!(shown(), FIRST_PROMPT, "the oldest one stays");
+    for _ in 0..4 {
+        key(&mut app, Key::ArrowDown);
+    }
+    assert_eq!(shown(), "half", "the draft comes back after the newest");
+}
+
+#[test]
 fn undo_brings_back_the_prompt_a_suggestion_took_the_place_of() {
     let (mut app, state) = shell();
     click_at(&mut app, 56.0, 48.0);

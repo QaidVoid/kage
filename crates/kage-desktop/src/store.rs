@@ -2180,6 +2180,25 @@ impl Store {
         Some(text)
     }
 
+    /// The prompts of the active session, each once and the newest first.
+    #[must_use]
+    pub fn sent_prompts(&self) -> Vec<Draft> {
+        let mut sent: Vec<Draft> = Vec::new();
+        let items = self
+            .active_session()
+            .map_or(&[][..], |session| &session.items);
+        for item in items.iter().rev() {
+            if let TranscriptItem::User { content, .. } = item {
+                let prompt = Draft::from_blocks(content);
+                let known = sent.iter().any(|earlier| earlier.text == prompt.text);
+                if !known && !prompt.text.trim().is_empty() {
+                    sent.push(prompt);
+                }
+            }
+        }
+        sent
+    }
+
     /// Whether the next prompt sent to the active session takes the place
     /// of an earlier one.
     #[must_use]

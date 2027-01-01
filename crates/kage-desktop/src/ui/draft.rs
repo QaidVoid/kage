@@ -31,6 +31,18 @@ pub struct ComposerDraft {
     /// The drafts [`Self::replace`] took off the screen, the last one at
     /// the end.
     replaced: Rc<RefCell<Vec<Draft>>>,
+    /// The earlier prompt on screen, while the user walks through them.
+    recalled: Rc<RefCell<Option<Recalled>>>,
+}
+
+/// An earlier prompt shown by [`ComposerDraft::recall`].
+struct Recalled {
+    /// How many prompts are newer.
+    at: usize,
+    /// Its text. Once the user edits it, it is a draft of its own.
+    text: String,
+    /// What the composer held before the walk.
+    draft: Draft,
 }
 
 impl ComposerDraft {
@@ -43,6 +55,7 @@ impl ComposerDraft {
             pastes: RwSignal::new(Vec::new()),
             settled: Rc::default(),
             replaced: Rc::default(),
+            recalled: Rc::default(),
         }
     }
 
@@ -87,6 +100,36 @@ impl ComposerDraft {
         draft.text.replace_range(range, with);
         self.replaced.borrow_mut().push(self.get());
         self.show(draft, caret);
+    }
+
+    /// Shows the prompt sent before the one on screen, or the one after it.
+    /// After the newest comes what the composer held at the start. `sent`
+    /// has the prompts with the newest first. Reports whether it took a step.
+    pub(super) fn recall(&self, sent: &[Draft], before: bool) -> bool {
+        let now = self.get();
+        let walk = self.recalled.take().filter(|walk| walk.text == now.text);
+        let (at, draft) = match (walk, before) {
+            (Some(walk), true) => (walk.at + 1, walk.draft),
+            (None, true) => (0, now),
+            (Some(walk), false) if walk.at > 0 => (walk.at - 1, walk.draft),
+            (Some(walk), false) => {
+                self.set(walk.draft);
+                return true;
+            }
+            (None, false) => return false,
+        };
+        let at = at.min(sent.len().saturating_sub(1));
+        let Some(next) = sent.get(at) else {
+            return false;
+        };
+        self.recalled.replace(Some(Recalled {
+            at,
+            text: next.text.clone(),
+            draft,
+        }));
+        let end = next.text.len();
+        self.show(next.clone(), end);
+        true
     }
 
     /// Adds `text` to the end of the draft, apart from the word before it.

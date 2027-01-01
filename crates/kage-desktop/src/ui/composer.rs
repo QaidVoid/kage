@@ -12,14 +12,14 @@ use kage_client::Draft;
 use kage_client::wire::{ChangedFiles, NoticeTone, UiCommand};
 use kage_client::{Session, TranscriptItem};
 use smudge::core::element::{Layer, Placement, Value};
-use smudge::core::input::{Handled, Key};
+use smudge::core::input::{Handled, Key, Modifiers};
 use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::image::ImageSource;
 use smudge::prelude::*;
-use smudge::text::{TextAreaExt, text_area_document};
+use smudge::text::{Editor, TextAreaExt, text_area_document};
 
 use super::StoreCell;
 use super::brand;
@@ -717,6 +717,23 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     }
 }
 
+/// Moves the caret a line up, or down, and reports whether there was none to
+/// move to, which leaves the caret where it was.
+fn on_last_line(editor: &Editor, up: bool) -> bool {
+    let line = || editor.cursor_geometry(1.0).map(|caret| caret.y0);
+    let (caret, before) = (editor.caret_range(), line());
+    if up {
+        editor.move_up();
+    } else {
+        editor.move_down();
+    }
+    let stays = line() == before;
+    if stays {
+        editor.set_caret_range(caret);
+    }
+    stays
+}
+
 /// Builds the composer: a progress chip, the bordered prompt box with its
 /// toolbar, and the key hint strip. The column is centered in the chat pane
 /// and never wider than [`COMPOSER_MAX_WIDTH`].
@@ -774,6 +791,18 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 return Handled::Yes;
             }
             let modifiers = event.modifiers;
+            let up = event.key == Key::ArrowUp;
+            if modifiers == Modifiers::default() && (up || event.key == Key::ArrowDown) {
+                if !on_last_line(editor, up) {
+                    return Handled::Yes;
+                }
+                let sent = input_store.borrow().sent_prompts();
+                let recalled = draft.recall(&sent, up);
+                if recalled {
+                    menu.close();
+                }
+                return if recalled { Handled::Yes } else { Handled::No };
+            }
             let secondary = modifiers.control || modifiers.meta;
             let undo = matches!(&event.key, Key::Character(key) if key.eq_ignore_ascii_case("z"));
             if undo && secondary && !modifiers.shift && !modifiers.alt {

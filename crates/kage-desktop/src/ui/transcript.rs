@@ -1502,6 +1502,10 @@ pub fn tool_title_parts(call: &ToolCallItem) -> (String, String) {
         "todo_list" => return ("Updated todos".to_owned(), String::new()),
         "ask_user_question" => return asked_parts(call, open),
         "" => return ("Tool call".to_owned(), String::new()),
+        other if other.contains('.') && !other.contains(' ') => {
+            let verb = if open { "Calling" } else { "Called" };
+            return (format!("{verb} {other}"), target);
+        }
         other => return (capitalize(other), target),
     };
     (verb.to_owned(), target)
@@ -1582,15 +1586,19 @@ pub fn meta_chips(call: &ToolCallItem, took: Option<Duration>) -> Vec<Meta> {
                 .count();
             chips.push(Meta::Chip(format!("{done}/{}", todos.len())));
         }
-    } else if call.title == "read"
-        && let Some(lines) = call_line_count(call)
-    {
-        chips.push(Meta::Chip(format!(
-            "{lines} line{}",
-            if lines == 1 { "" } else { "s" }
-        )));
+    } else if call.title == "read" {
+        let lines = || {
+            let lines = call_line_count(call)?;
+            Some(format!("{lines} line{}", if lines == 1 { "" } else { "s" }))
+        };
+        chips.extend(part_read(&call.text()).or_else(lines).map(Meta::Chip));
     }
-    let took = took.or_else(|| call.took_ms.map(Duration::from_millis));
+    let over = matches!(
+        call.status,
+        ToolCallStatus::Completed | ToolCallStatus::Failed
+    );
+    let told = call.took_ms.filter(|_| over).map(Duration::from_millis);
+    let took = took.or(told);
     if let Some(took) = took {
         chips.push(Meta::Faint(crate::clock::span(took)));
     }
@@ -2184,6 +2192,15 @@ fn thinking_duration(
         .map(Duration::from_millis)
         .or_else(|| times.and_then(|times| times.thinking(index)))
         .unwrap_or(Duration::from_secs(1))
+}
+
+/// Which part of a file `output` holds, as the note says that a read ends
+/// with when it stopped early.
+fn part_read(output: &str) -> Option<String> {
+    let note = output.trim_end().lines().last()?;
+    let note = note.strip_prefix('[')?.strip_suffix(']')?;
+    let (part, _) = note.split_once(". ")?;
+    part.starts_with("Line").then(|| part.to_owned())
 }
 
 /// The number of lines a tool call carries, when its content has text.

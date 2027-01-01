@@ -126,6 +126,10 @@ fn tool_card_titles_name_the_verb_and_target() {
 
     let custom = call("custom", None, Vec::new(), None);
     assert_eq!(tool_card_title(&custom), "Custom");
+    let of_server = call("demo.echo", None, Vec::new(), None);
+    assert_eq!(tool_card_title(&of_server), "Called demo.echo");
+    let in_words = call("read main.rs", None, Vec::new(), None);
+    assert_eq!(tool_card_title(&in_words), "Read main.rs");
 }
 
 #[test]
@@ -143,6 +147,18 @@ fn metadata_chips_count_lines_and_duration() {
             Meta::Faint("1s".to_owned())
         ]
     );
+    let part = "one\ntwo\n[Lines 1 to 2 of a file of 64.0 MB. Read on with start_line 3.]";
+    let part = call("read", None, vec![text_chunk(part)], None);
+    assert_eq!(
+        meta_chips(&part, None),
+        [Meta::Chip("Lines 1 to 2 of a file of 64.0 MB".to_owned())]
+    );
+
+    let mut running = call("shell", None, Vec::new(), None);
+    running.took_ms = Some(14_000);
+    assert_eq!(meta_chips(&running, None), [Meta::Faint("14s".to_owned())]);
+    running.status = ToolCallStatus::InProgress;
+    assert_eq!(meta_chips(&running, None), [], "it is not over yet");
 
     let edit = call(
         "edit",

@@ -323,7 +323,7 @@ impl App {
 
     /// The working row text while another session opens, or while a
     /// run of the session on screen is in flight: what it is doing, the
-    /// run's elapsed time and, in the
+    /// run's elapsed time, the tokens it received so far and, in the
     /// main view when the next key would reach the editor with an empty
     /// draft, the key that interrupts the run. At `width` columns what
     /// it is doing is cut first, so the time and the key stay.
@@ -361,17 +361,21 @@ impl App {
         } else {
             view::tool_view::format_elapsed(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
         };
+        let received = buffer.received().map_or_else(String::new, |tokens| {
+            format!(", \u{2193} {} tokens", crate::usage::format_tokens(tokens))
+        });
+        let spent = format!("{elapsed}{received}");
         let tail = if self.focus.is_some() || approving || !self.input.text().is_empty() {
-            format!(" ({elapsed})")
+            format!(" ({spent})")
         } else {
             let key = if self.input.is_modeless() {
                 "esc"
             } else {
                 "ctrl+c"
             };
-            format!(" ({elapsed}, {key} to interrupt)")
+            format!(" ({spent}, {key} to interrupt)")
         };
-        let room = usize::from(width).saturating_sub(ACTIVITY_CHROME + tail.len());
+        let room = usize::from(width).saturating_sub(ACTIVITY_CHROME + tail.chars().count());
         let doing = view::truncate_to_width(&doing, room, "...");
         Some(format!("{doing}{tail}"))
     }

@@ -212,7 +212,7 @@ or ending a run moves nothing. One footer row sits below the box.
 | --- | --- |
 | header, left | the session title once there is one. In an agent view, the path to the agent and its task, then its state, time, tokens and tool count |
 | header, right | the match count while a search is active, such as `match 2/5` |
-| upper edge, left | `NORMAL`, `INSERT` or `VISUAL` in vim mode, or `shell` while shell mode is armed. Then what the run is doing and for how long, such as `Running cargo test (14s, esc to interrupt)` |
+| upper edge, left | `NORMAL`, `INSERT` or `VISUAL` in vim mode, or `shell` while shell mode is armed. Then what the run is doing, for how long and the tokens it has received, such as `Running cargo test (14s, ↓ 1.2k tokens, esc to interrupt)` |
 | upper edge, right | the answer to what you just did, for five seconds |
 | lower edge, left | the permission mode, `swarm` while that mode is on, the live agents, such as `3 agents (2 bg)`, and the `!` commands still running, such as `1 shell` |
 | lower edge, middle | a meter that fills as the context window does |

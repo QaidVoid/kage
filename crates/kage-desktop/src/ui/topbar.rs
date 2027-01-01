@@ -440,7 +440,8 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
             )
         })
         .child({
-            // The working pill: the run's verb and how long it has gone.
+            // The working pill: the run's verb, how long it has gone and
+            // the tokens it received.
             let pill_store = Rc::clone(&state.store);
             let pill_rows = state.transcript_rows.clone();
             let running = move || {
@@ -453,7 +454,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                             .timings(&session.id)
                             .and_then(|times| times.running_for())
                             .unwrap_or_default();
-                        (session.compacting, elapsed)
+                        (session.compacting, elapsed, session.received())
                     })
             };
             let running_body = running.clone();
@@ -464,12 +465,17 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                     let beat = super::every_second();
                     let text = move || {
                         beat.get();
-                        let (compacting, elapsed) = running().unwrap_or_default();
+                        let (compacting, elapsed, received) = running().unwrap_or_default();
                         format!(
                             "{} {}",
                             if compacting { "Compacting" } else { "Working" },
                             crate::clock::duration(elapsed.as_secs() as i64)
-                        )
+                        ) + &received.map_or_else(String::new, |tokens| {
+                            format!(
+                                " \u{b7} \u{2193} {} tokens",
+                                super::agent_card::short_tokens(tokens)
+                            )
+                        })
                     };
                     row()
                         .gap(Size {

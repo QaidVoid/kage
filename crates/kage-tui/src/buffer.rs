@@ -568,6 +568,8 @@ pub struct Buffer {
     /// full 30 Hz target. Wraps at `u64::MAX`, which won't happen in
     /// any realistic session lifetime.
     version: u64,
+    /// The tokens the run in flight received so far, if any.
+    received: Option<u64>,
     /// Map of "what block currently sits under each screen row in
     /// the buffer area": `(block_idx, screen_top, screen_bottom)` in
     /// absolute terminal coordinates. The renderer rewrites this

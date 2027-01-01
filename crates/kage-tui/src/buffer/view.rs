@@ -607,6 +607,21 @@ impl Buffer {
         self.version
     }
 
+    /// The tokens the run in flight received from the model so far.
+    /// `None` between runs and before the first one arrives.
+    #[must_use]
+    pub fn received(&self) -> Option<u64> {
+        self.received
+    }
+
+    /// Set what [`Self::received`] tells.
+    pub fn set_received(&mut self, tokens: Option<u64>) {
+        if self.received != tokens {
+            self.received = tokens;
+            self.bump_version();
+        }
+    }
+
     pub(crate) fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
     }

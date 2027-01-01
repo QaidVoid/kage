@@ -112,3 +112,49 @@ fn child_updates_preserve_their_own_cost_status() {
     );
     assert_eq!(session.usage.cost_status(), CostStatus::Recorded);
 }
+
+/// The count a working row shows: an estimate while text and tool
+/// arguments stream, the provider's own count once it reports one, and
+/// nothing of the turns before.
+#[test]
+fn a_run_counts_what_it_received_and_settles_on_the_reported_tokens() {
+    let mut client = Client::new();
+    let output = |tokens: u64| {
+        let mut value = usage_update(None);
+        value["_meta"]["kage"]["output"] = json!(tokens);
+        value
+    };
+    let run = |phase: &str| json!({"sessionUpdate": "_kage/run", "phase": phase});
+    let text = |kind: &str, text: String| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    let mut after = |value: &Value| {
+        client.handle(update(value));
+        client.state().session("s1").unwrap().received()
+    };
+
+    assert_eq!(after(&output(500)), None);
+    assert_eq!(after(&run("start")), None);
+    assert_eq!(
+        after(&text("agent_thought_chunk", "a".repeat(40))),
+        Some(10)
+    );
+    assert_eq!(
+        after(&text("agent_message_chunk", "a".repeat(40))),
+        Some(20)
+    );
+    let call = |kind: &str, length: usize| {
+        json!({
+            "sessionUpdate": kind, "toolCallId": "c", "title": "Write",
+            "rawInput": {"path": "a".repeat(length)}
+        })
+    };
+    assert_eq!(after(&call("tool_call", 36)), Some(30));
+    assert_eq!(after(&call("tool_call_update", 76)), Some(40));
+    assert_eq!(after(&output(533)), Some(33), "the provider counted 33");
+    assert_eq!(
+        after(&call("tool_call_update", 76)),
+        Some(33),
+        "a call that runs is not counted again"
+    );
+    assert_eq!(after(&run("end")), None);
+    assert_eq!(after(&run("start")), None, "the next run starts at zero");
+}

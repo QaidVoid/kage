@@ -189,10 +189,12 @@ with `up`, edit it if needed, then press `ctrl+x` to stop the current
 run and send the edited prompt next.
 
 While kage works, the working row above the input shows what it is
-doing and for how long, such as
-`Running cargo test (14s, esc to interrupt)`. While agents run it
-counts them instead, such as `Waiting for 3 agents (41s, esc to
-interrupt)`.
+doing, for how long and how many tokens it has received from the model,
+thinking included, such as
+`Thinking (31s, ↓ 3.3k tokens, esc to interrupt)`. The count is an
+estimate while a reply streams, and becomes exact when the provider
+reports it at the end of the reply. While agents run the row counts
+them instead, such as `Waiting for 3 agents (41s, esc to interrupt)`.
 
 In an agent view, `enter` and `tab` send to that agent instead of the
 main session.

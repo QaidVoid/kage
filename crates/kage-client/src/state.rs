@@ -251,6 +251,9 @@ pub struct Session {
     /// Whether a `_kage/run` started and has not ended yet, whichever
     /// client prompted it. A run spans every turn it takes.
     pub in_run: bool,
+    /// What the run in flight received from the model so far, which
+    /// [`Self::received`] counts in tokens.
+    pub incoming: Option<Received>,
     /// Whether the agent is summarizing older turns right now: a
     /// `_kage/compaction_started` opened and no `_kage/compaction`
     /// has closed it yet.
@@ -288,6 +291,38 @@ impl Session {
     #[must_use]
     pub fn in_flight(&self) -> bool {
         self.running || self.in_run || self.in_turn
+    }
+
+    /// The tokens the run in flight received from the model so far, its
+    /// thinking included, or `None` between runs and before the first one
+    /// arrives. What still streams is estimated from its length until the
+    /// provider reports the exact count.
+    #[must_use]
+    pub fn received(&self) -> Option<u64> {
+        let output = self.usage.tokens.map(|tokens| tokens.output);
+        let tokens = self.incoming.as_ref()?.tokens(output);
+        (tokens > 0).then_some(tokens)
+    }
+
+    /// Takes a usage report. New output tokens settle the estimate of
+    /// what the run in flight received.
+    pub(crate) fn report_usage(&mut self, usage: Usage) {
+        let output = |usage: &Usage| usage.tokens.map(|tokens| tokens.output);
+        let before = output(&self.usage);
+        self.usage = usage;
+        if let (Some(incoming), Some(after)) = (&mut self.incoming, output(&self.usage))
+            && before != Some(after)
+        {
+            incoming.count(after);
+        }
+    }
+
+    /// Marks a `_kage/run` started or ended, which starts the count of
+    /// what it received anew.
+    pub(crate) fn mark_run(&mut self, started: bool) {
+        self.in_run = started;
+        let output = self.usage.tokens.map(|tokens| tokens.output);
+        self.incoming = started.then(|| Received::since(output));
     }
 
     /// An empty session record for `id`.
@@ -354,6 +389,13 @@ impl Session {
         })
     }
 
+    /// Counts a streamed chunk toward what the run in flight received.
+    pub(crate) fn receive_text(&mut self, chunk: &ContentBlock) {
+        if let (Some(received), Some(text)) = (&mut self.incoming, chunk.as_text()) {
+            received.text(text);
+        }
+    }
+
     /// Appends a streamed message or thought chunk, merging it into
     /// the trailing item when `merge` permits it and the kind matches.
     pub(crate) fn append_chunk(&mut self, chunk: &ContentBlock, assistant: bool, merge: bool) {
@@ -392,6 +434,88 @@ impl Session {
                 }
             });
         }
+    }
+}
+
+/// What a run received from the model: the tokens the provider counted,
+/// and the length of what streamed since its last count.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Received {
+    /// The session's output tokens when the run started, or the first
+    /// total reported since when none was known.
+    before: Option<u64>,
+    /// Bytes of reply and thinking text.
+    text: u64,
+    /// Bytes of each tool call's arguments, by call id.
+    calls: Vec<(String, u64)>,
+}
+
+impl Received {
+    /// A run that starts when the session has `output` tokens.
+    fn since(output: Option<u64>) -> Self {
+        Self {
+            before: output,
+            ..Self::default()
+        }
+    }
+
+    /// Counts a piece of reply or thinking text.
+    fn text(&mut self, text: &str) {
+        self.text += text.len() as u64;
+    }
+
+    /// Counts the arguments of a call the model began to write.
+    pub(crate) fn call(&mut self, id: &str, input: Option<&Value>) {
+        self.calls
+            .push((id.to_owned(), input.map_or(0, text_bytes)));
+    }
+
+    /// Counts the arguments of call `id` again as more of them arrive.
+    /// One the provider already counted stays out.
+    pub(crate) fn grow_call(&mut self, id: &str, input: &Value) {
+        if let Some((_, bytes)) = self.calls.iter_mut().find(|(call, _)| call == id) {
+            *bytes = text_bytes(input);
+        }
+    }
+
+    /// Drops what streamed since the last count: a failed attempt.
+    pub(crate) fn discard(&mut self) {
+        self.text = 0;
+        self.calls.clear();
+    }
+
+    /// Takes the provider's count, a session total of `output` tokens, in
+    /// place of the estimate.
+    fn count(&mut self, output: u64) {
+        if self.before.is_some() {
+            self.discard();
+        } else {
+            self.before = Some(output);
+        }
+    }
+
+    fn tokens(&self, output: Option<u64>) -> u64 {
+        const BYTES_PER_TOKEN: u64 = 4;
+        let counted = match (output, self.before) {
+            (Some(output), Some(before)) => output.saturating_sub(before),
+            _ => 0,
+        };
+        let streamed = self.text + self.calls.iter().map(|(_, bytes)| bytes).sum::<u64>();
+        counted + streamed / BYTES_PER_TOKEN
+    }
+}
+
+/// The length of the keys and text in `value`, without the punctuation
+/// around them.
+fn text_bytes(value: &Value) -> u64 {
+    match value {
+        Value::String(text) => text.len() as u64,
+        Value::Array(items) => items.iter().map(text_bytes).sum(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| key.len() as u64 + text_bytes(value))
+            .sum(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => 1,
     }
 }
 

@@ -2557,12 +2557,12 @@ impl Client {
                 }]
             }
             SessionUpdate::UsageUpdate(update) => {
-                self.session_mut(session_id).usage = Usage {
+                self.session_mut(session_id).report_usage(Usage {
                     used: update.used,
                     size: update.size,
                     cost: update.cost,
                     tokens: update.meta.and_then(|meta| meta.kage),
-                };
+                });
                 vec![Change::Session {
                     id: session_id.into(),
                 }]
@@ -2608,7 +2608,8 @@ impl Client {
             }
             SessionUpdate::SessionReplaced(replaced) => self.replace_session(session_id, replaced),
             SessionUpdate::Run(run) => {
-                self.session_mut(session_id).in_run = run.phase == kage_acp_wire::RunPhase::Start;
+                self.session_mut(session_id)
+                    .mark_run(run.phase == kage_acp_wire::RunPhase::Start);
                 vec![Change::Session {
                     id: session_id.into(),
                 }]
@@ -2727,6 +2728,9 @@ impl Client {
         retry: &kage_acp_wire::ProviderRetryUpdate,
     ) -> Vec<Change> {
         let mut changes = Vec::new();
+        if let Some(received) = &mut self.session_mut(session_id).incoming {
+            received.discard();
+        }
         if self
             .attempts
             .get(session_id)
@@ -2984,10 +2988,12 @@ fn apply_item(session: &mut Session, update: SessionUpdate, merge: bool) -> bool
             true
         }
         SessionUpdate::AgentMessageChunk(chunk) => {
+            session.receive_text(&chunk.content);
             session.append_chunk(&chunk.content, true, merge);
             true
         }
         SessionUpdate::AgentThoughtChunk(chunk) => {
+            session.receive_text(&chunk.content);
             session.append_chunk(&chunk.content, false, merge);
             if let Some(ms) = chunk.meta.and_then(|meta| meta.kage.duration_ms)
                 && let Some(TranscriptItem::Thinking { took_ms, .. }) = session.items.last_mut()
@@ -2998,6 +3004,9 @@ fn apply_item(session: &mut Session, update: SessionUpdate, merge: bool) -> bool
         }
         SessionUpdate::ToolCall(call) => {
             let kage = call.meta.map(|meta| meta.kage).unwrap_or_default();
+            if let Some(received) = &mut session.incoming {
+                received.call(&call.tool_call_id, call.raw_input.as_ref());
+            }
             session.items.push(TranscriptItem::ToolCall(ToolCallItem {
                 tool_call_id: call.tool_call_id,
                 title: call.title,
@@ -3015,6 +3024,9 @@ fn apply_item(session: &mut Session, update: SessionUpdate, merge: bool) -> bool
         }
         SessionUpdate::ToolCallUpdate(update) => {
             let call_id = update.tool_call_id.clone();
+            if let (Some(received), Some(input)) = (&mut session.incoming, &update.raw_input) {
+                received.grow_call(&call_id, input);
+            }
             session
                 .items
                 .iter_mut()

@@ -150,6 +150,13 @@ impl Store {
                     &note.update,
                 );
             }
+            let changes = self.client.handle(frame);
+            let received = self
+                .state()
+                .session(&note.session_id)
+                .and_then(kage_client::Session::received);
+            lock(&self.shared_buffer(&note.session_id)).set_received(received);
+            return changes;
         }
         self.client.handle(frame)
     }

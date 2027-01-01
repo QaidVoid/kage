@@ -35,8 +35,8 @@ pub use client::{Client, PermissionDecision, PromptOutcome, SteerError};
 pub use frame::{Frame, RequestId, RpcError};
 pub use kage_core::fsutil::unquote_and_trim;
 pub use state::{
-    DialogAsk, Draft, PermissionAsk, PluginUi, QueuedPrompt, SUBJECT_KEYS, Session, State,
-    Subagent, ToolCallItem, TranscriptItem, Usage,
+    DialogAsk, Draft, PermissionAsk, PluginUi, QueuedPrompt, Received, SUBJECT_KEYS, Session,
+    State, Subagent, ToolCallItem, TranscriptItem, Usage,
 };
 
 pub use kage_acp_wire as wire;

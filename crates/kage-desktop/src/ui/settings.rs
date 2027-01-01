@@ -1555,19 +1555,17 @@ fn settings_row(
 }
 
 /// The Plugins page's summary of which installed plugins load.
-fn loaded_line(snapshot: &super::settings_data::Snapshot) -> String {
-    if !snapshot.plugins.enabled.is_empty() {
-        format!(
-            "Only these load: {} (a deprecated allowlist; switching a plugin moves the rest to the disabled list)",
-            snapshot.plugins.enabled.join(", ")
-        )
-    } else if snapshot.plugins.disabled.is_empty() {
-        "Every plugin in the directory loads".to_owned()
-    } else {
-        format!(
-            "Every plugin loads but {}",
-            snapshot.plugins.disabled.join(", ")
-        )
+fn loaded_line(plugins: &[super::settings_data::InstalledPlugin]) -> String {
+    let all = plugins.len();
+    let loaded = plugins
+        .iter()
+        .filter(|plugin| plugin.enabled && plugin.problem.is_none())
+        .count();
+    match (loaded, all) {
+        (_, 0) => "No plugin is installed yet.".to_owned(),
+        (1, 1) => "The one installed plugin loads.".to_owned(),
+        _ if loaded == all => format!("All {all} installed plugins load."),
+        _ => format!("{loaded} of {all} installed plugins load."),
     }
 }
 
@@ -5384,7 +5382,7 @@ fn plugin_folder(snapshot: &super::settings_data::Snapshot) -> Element<Panel> {
             .to_string_lossy()
             .into_owned()
     });
-    let loaded = loaded_line(snapshot);
+    let loaded = loaded_line(&snapshot.installed_plugins);
     settings_box()
         .child(
             row()
@@ -5475,10 +5473,23 @@ fn plugin_row(
     let toggle_name = name.clone();
     let switch_value = RwSignal::new(enabled);
     let expanded = open.get().as_deref() == Some(name.as_str());
-    let mut detail = vec![if enabled {
-        "loads".to_owned()
-    } else {
-        "disabled".to_owned()
+    let missing: Vec<String> = plugin
+        .requests
+        .iter()
+        .filter(|request| !grants.contains(request))
+        .cloned()
+        .collect();
+    let trouble = match &plugin.problem {
+        Some(_) if !missing.is_empty() => {
+            Some(format!("Not loaded. It needs {}", missing.join(", ")))
+        }
+        Some(problem) => Some(format!("Not loaded. {problem}")),
+        None => None,
+    };
+    let mut detail = vec![match (enabled, &trouble) {
+        (false, _) => "Disabled".to_owned(),
+        (true, Some(trouble)) => trouble.clone(),
+        (true, None) => "Loads".to_owned(),
     }];
     if !version.is_empty() {
         detail.push(version.clone());
@@ -5546,8 +5557,12 @@ fn plugin_row(
                 .child(
                     label(detail.join(" \u{b7} "))
                         .font_size(12.0)
-                        .max_lines(Some(1))
-                        .text_color(KAGE_MUTED),
+                        .max_lines(Some(if expanded { 12 } else { 1 }))
+                        .text_color(if trouble.is_some() {
+                            KAGE_WARN
+                        } else {
+                            KAGE_MUTED
+                        }),
                 ),
         )
         .child(toggle_switch(&format!("Load {name}"), switch_value.clone()));
@@ -5559,9 +5574,9 @@ fn plugin_row(
                 height: 6.0,
             })
             .align_items(Align::Center);
-        let plain = super::settings_data::CAPABILITIES.map(str::to_owned);
-        let scoped = grants.iter().filter(|have| !plain.contains(have)).cloned();
-        for cap in plain.iter().cloned().chain(scoped) {
+        let asked = plugin.requests.iter();
+        let extra = grants.iter().filter(|have| !plugin.requests.contains(have));
+        for cap in asked.chain(extra).cloned() {
             let granted = grants.contains(&cap);
             let write_store = Rc::clone(&toggle_store);
             let write_name = name.clone();
@@ -5582,6 +5597,9 @@ fn plugin_row(
                     .config_set(&["plugins", "capabilities", &write_name], value);
             }));
         }
+        let several = missing.len() > 1;
+        let (all_store, all_name) = (Rc::clone(&toggle_store), name.clone());
+        let all_grants: Vec<String> = grants.iter().chain(&missing).cloned().collect();
         let remove_store = Rc::clone(&toggle_store);
         let remove_name = name.clone();
         let (question, yes) = if plugin.linked {
@@ -5600,36 +5618,45 @@ fn plugin_row(
                 "Delete folder",
             )
         };
-        plugin_row = column()
-                    .width(pct(100.0))
-                    .child(plugin_row)
-                    .child(
-                        column()
-                            .padding_edges(Edges {
-                                top: 0.0,
-                                right: 16.0,
-                                bottom: 12.0,
-                                left: 42.0,
-                            })
-                            .gap(Size {
-                                width: 0.0,
-                                height: 8.0,
-                            })
-                            .child(
-                                label("Capabilities granted in kage.config.stav. A plugin still asks for each one before it gets it.")
-                                    .font_size(12.0)
-                                    .text_color(KAGE_MUTED),
-                            )
-                            .child(chips)
-                            .child(ask_first(
-                                "Remove plugin",
-                                question,
-                                yes,
-                                move || {
-                                    remove_store.borrow_mut().remove_plugin(&remove_name);
-                                },
-                            )),
-                    );
+        plugin_row = column().width(pct(100.0)).child(plugin_row).child(
+            column()
+                .padding_edges(Edges {
+                    top: 0.0,
+                    right: 16.0,
+                    bottom: 12.0,
+                    left: 42.0,
+                })
+                .gap(Size {
+                    width: 0.0,
+                    height: 8.0,
+                })
+                .child(
+                    label(if plugin.requests.is_empty() && grants.is_empty() {
+                        "This plugin asks for no capabilities."
+                    } else {
+                        "The capabilities this plugin asks for. It loads once it has them all."
+                    })
+                    .font_size(12.0)
+                    .text_color(KAGE_MUTED),
+                )
+                .child(chips)
+                .child(show(
+                    move || several,
+                    move || {
+                        let (store, name) = (Rc::clone(&all_store), all_name.clone());
+                        let all = all_grants.clone();
+                        row().child(form_button("Grant all", Press::Plain, move || {
+                            store.borrow_mut().config_set(
+                                &["plugins", "capabilities", &name],
+                                Some(serde_json::json!(all)),
+                            );
+                        }))
+                    },
+                ))
+                .child(ask_first("Remove plugin", question, yes, move || {
+                    remove_store.borrow_mut().remove_plugin(&remove_name);
+                })),
+        );
     }
     // The switch writes the disabled list, and drops the deprecated
     // allowlist once it is touched, as the egui page did.

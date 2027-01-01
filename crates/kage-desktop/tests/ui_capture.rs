@@ -308,10 +308,13 @@ fn answer_pending(store: &mut Store) {
                             "github__create_pull_request_review": {"default": "ask", "allow": [], "deny": []}
                         }, "mcp": {"docs": "allow"}},
                         "plugins": {"dir": "~/.kage/plugins", "capabilities": {
-                            "web-archive": ["fetch", "store"]
+                            "web-archive": ["session_write"]
                         }},
                         "installedPlugins": [
-                            {"name": "web-archive", "version": "1.2.0", "enabled": true, "fromRegistry": true}
+                            {"name": "notes", "version": "0.3.0", "enabled": true},
+                            {"name": "web-archive", "version": "1.2.0", "enabled": true, "fromRegistry": true,
+                             "requests": ["session_write", "net:web.archive.org", "env:ARCHIVE_TOKEN"],
+                             "problem": "not loaded, because it needs net:web.archive.org"}
                         ]
                     }),
                 }),

@@ -153,6 +153,13 @@ pub struct InstalledPlugin {
     /// Whether `plugins.disabled` (and the deprecated `enabled`
     /// allowlist) let it load.
     pub enabled: bool,
+    /// The capabilities it asks for. It loads once it has them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<String>,
+    /// Why an enabled plugin does not load, such as a missing capability
+    /// or a mistake in its files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// One MCP server's reachability, as the kage engine reports it,

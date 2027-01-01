@@ -215,6 +215,10 @@ pub struct InstalledPlugin {
     pub from_registry: bool,
     /// Whether its folder is a link to one elsewhere.
     pub linked: bool,
+    /// The capabilities it asks for. It loads once it has them all.
+    pub requests: Vec<String>,
+    /// Why it does not load although it is not disabled.
+    pub problem: Option<String>,
 }
 
 /// The ACP section.
@@ -236,20 +240,6 @@ pub struct AcpAgent {
     /// Extra environment variables.
     pub env: BTreeMap<String, String>,
 }
-
-/// The capabilities `plugins.capabilities` may grant to any plugin, as
-/// kage-plugin names them. Others name what they reach, such as
-/// `net:example.com`.
-pub const CAPABILITIES: [&str; 8] = [
-    "draft_insert",
-    "session_status",
-    "hook_events",
-    "context",
-    "session_write",
-    "tools",
-    "mcp",
-    "fs_write",
-];
 
 /// The default actions a tool rule chooses between.
 pub const RULE_ACTIONS: [&str; 3] = ["allow", "ask", "deny"];

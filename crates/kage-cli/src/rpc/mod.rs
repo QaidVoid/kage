@@ -298,10 +298,18 @@ fn validate_opt(opt: &SessionOpt) -> Result<(), RpcError> {
 }
 
 /// The packages in `dir`, by name, each marked
-/// with whether `plugins` lets it load, its version and whether it came
-/// from a registry. A missing or unreadable directory has none, and an
-/// entry that cannot load is left out (the load reports it).
+/// with whether `plugins` lets it load, what stops it then, its version
+/// and whether it came from a registry. A missing or unreadable directory
+/// has none.
 fn installed_plugins(dir: &Path, plugins: &PluginsConfig) -> Vec<InstalledPlugin> {
+    let mut problems: BTreeMap<String, String> =
+        crate::packages::sources(dir, plugins, &kage_plugin::default_host_log())
+            .iter()
+            .filter_map(|package| {
+                let problem = kage_plugin::host::check(package).err()?;
+                Some((package.name.clone(), problem))
+            })
+            .collect();
     let mut installed: Vec<InstalledPlugin> = kage_kura::status(dir, None)
         .unwrap_or_default()
         .into_iter()
@@ -310,6 +318,16 @@ fn installed_plugins(dir: &Path, plugins: &PluginsConfig) -> Vec<InstalledPlugin
             version: status.version.map(|v| v.to_string()),
             from_registry: status.locked.is_some(),
             linked: dir.join(&status.name).is_symlink(),
+            requests: kage_plugin::package::describe(&dir.join(&status.name))
+                .map(|found| {
+                    found
+                        .requests
+                        .iter()
+                        .map(kage_plugin::Capability::name)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            problem: problems.remove(&status.name),
             name: status.name,
         })
         .collect();

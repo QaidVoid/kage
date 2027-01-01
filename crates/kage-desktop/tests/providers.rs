@@ -65,7 +65,8 @@ thread_local! {
         },
         "plugins": {"capabilities": {"notes": ["tools"]}},
         "installedPlugins": [
-            {"name": "notes", "enabled": true},
+            {"name": "notes", "enabled": true, "requests": ["tools", "net:notes.example"],
+             "problem": "not loaded, because it needs net:notes.example. Run `kage plugin grant notes`"},
             {"name": "web", "enabled": true, "version": "1.0.0", "fromRegistry": true}
         ]
     }));
@@ -811,6 +812,29 @@ fn a_provider_form_says_what_it_cannot_save_until_it_is_corrected() {
     assert!(
         find(&app, "Write each header as Name: value, not as X-Team.").is_some(),
         "the line is not dropped"
+    );
+}
+
+#[test]
+fn a_plugin_that_does_not_load_shows_what_it_asks_for() {
+    let (mut app, state) = mount_at(5);
+    assert!(find(&app, "1 of 2 installed plugins load.").is_some());
+    assert!(
+        find(&app, "Not loaded. It needs net:notes.example").is_some(),
+        "the switch is on, but it has no grant"
+    );
+    click(&mut app, &state, "notes");
+    assert!(
+        find(&app, "fs_write").is_none(),
+        "what it never asks for is not offered"
+    );
+    let writes = click(&mut app, &state, "net:notes.example");
+    assert_eq!(
+        writes,
+        [json!({
+            "path": ["plugins", "capabilities", "notes"],
+            "value": ["tools", "net:notes.example"]
+        })]
     );
 }
 

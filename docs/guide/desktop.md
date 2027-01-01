@@ -94,7 +94,7 @@ its own:
 | --- | --- |
 | `/swarm on`, `/swarm off`, `/swarm <task>` | Turns swarm mode on or off, or runs one task as a swarm |
 | `/plan on`, `/plan off` | Turns plan mode on or off |
-| `/goal <text>`, `/goal clear` | Sets or clears the session's goal |
+| `/goal <text>`, `/goal clear` | Sets or clears the session's goal. While one is set, it shows over the composer, and a press on it opens it to change or clear |
 | `/new` | Opens the new session screen |
 | `/restore`, `/redo` | [Restores files](/guide/commands#restoring-files) and takes the last restore back. Both take `keep` or `overwrite` for files that changed since. |
 

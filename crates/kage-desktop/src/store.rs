@@ -3114,6 +3114,32 @@ impl Store {
             .is_some_and(|option| option.current_value == "on")
     }
 
+    /// The goal of the active session, or the one the welcome screen holds
+    /// for the next session.
+    #[must_use]
+    pub fn goal(&self) -> Option<String> {
+        let goal = self.composer_option("goal")?.current_value;
+        (!goal.trim().is_empty()).then_some(goal)
+    }
+
+    /// Has the composer's session work toward `goal`, or toward none, and
+    /// says so.
+    pub fn set_goal(&mut self, goal: Option<&str>) {
+        let goal = goal.map(str::trim).unwrap_or_default();
+        let had = self.goal().is_some();
+        if !self.set_option("goal", goal) {
+            return;
+        }
+        let said = match (goal.is_empty(), had) {
+            (false, _) => {
+                "Goal set. kage checks it after each turn and keeps going until it is met."
+            }
+            (true, true) => "Goal cleared",
+            (true, false) => "No goal is set",
+        };
+        self.note(NoticeTone::Info, said);
+    }
+
     /// The permission mode of the active session, or the one the welcome
     /// screen holds for the next session.
     #[must_use]

@@ -325,31 +325,21 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
     let open = state.goal_dialog_open.clone();
     let close = open.clone();
     let store = Rc::clone(&state.store);
-    let text = RwSignal::new(
-        store
-            .borrow()
-            .active_session()
-            .and_then(|session| {
-                session
-                    .config_options
-                    .iter()
-                    .find(|option| option.id == "goal")
-                    .map(|option| option.current_value.clone())
-            })
-            .unwrap_or_default(),
-    );
 
     modal(open, move || {
         let close = close.clone();
-        let text = text.clone();
         let store = Rc::clone(&store);
+        let goal = store.borrow().goal();
+        let set = goal.is_some();
+        let (clear_store, clear_close) = (Rc::clone(&store), close.clone());
+        let text = RwSignal::new(goal.unwrap_or_default());
         let commit = {
             let close = close.clone();
             let store = Rc::clone(&store);
             let text = text.clone();
             move || {
                 let value = text.get().to_string();
-                store.borrow_mut().set_option("goal", &value);
+                store.borrow_mut().set_goal(Some(&value));
                 close.set(false);
             }
         };
@@ -402,6 +392,17 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
                     bottom: 0.0,
                     left: 0.0,
                 })
+                .child(show(
+                    move || set,
+                    move || {
+                        let store = Rc::clone(&clear_store);
+                        let close = clear_close.clone();
+                        foot_button("Clear goal".to_owned(), false, move || {
+                            store.borrow_mut().set_goal(None);
+                            close.set(false);
+                        })
+                    },
+                ))
                 .child(foot_button("Cancel".to_owned(), false, move || {
                     close.set(false)
                 }))

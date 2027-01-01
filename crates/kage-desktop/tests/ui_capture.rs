@@ -1119,6 +1119,25 @@ fn capture_what_kage_told_the_model() {
             }}),
         });
     }
+    let mut options = {
+        let store = state.store.borrow();
+        let session = store.active_session().expect("no session is open");
+        json!(session.config_options)
+    };
+    options
+        .as_array_mut()
+        .expect("options are a list")
+        .push(json!({
+            "id": "goal", "name": "Goal", "type": "text", "options": [],
+            "currentValue": "every test passes and the guide says how to run them on a \
+                             machine without a network",
+        }));
+    state.store.borrow_mut().absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "drive", "update": {
+            "sessionUpdate": "config_option_update", "configOptions": options,
+        }}),
+    });
     state.refresh();
     settle(&mut app);
     let row = app

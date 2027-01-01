@@ -911,12 +911,8 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
                         }
                     }
                     ("goal", "") => goal_open.set(true),
-                    ("goal", "clear") => {
-                        store.set_option("goal", "");
-                    }
-                    ("goal", goal) => {
-                        store.set_option("goal", goal);
-                    }
+                    ("goal", "clear") => store.set_goal(None),
+                    ("goal", goal) => store.set_goal(Some(goal)),
                     ("swarm", "off") => {
                         store.set_option("swarm", "off");
                     }
@@ -1065,6 +1061,12 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         progress_chip_text(done, total)
     };
     let progress_when = progress_text.clone();
+    let goal_store = Rc::clone(&store);
+    let goal_rows = rows.clone();
+    let goal_text = move || {
+        let _ = goal_rows.get();
+        goal_store.borrow().goal()
+    };
     let progress_open = RwSignal::new(false);
     let checklist_store = Rc::clone(&store);
     let checklist_rows = rows.clone();
@@ -1553,17 +1555,47 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     &state.composer_focus,
                 ))
                 .child(state.draft.files_view())
-                .child(show(move || progress_when().is_some(), {
-                    let progress_text = progress_text.clone();
-                    let open = progress_open.clone();
-                    move || {
-                        above_card(progress_chip(
-                            progress_text.clone(),
-                            open.clone(),
-                            checklist_todos.clone(),
-                        ))
-                    }
-                }))
+                .child(show(
+                    {
+                        let goal = goal_text.clone();
+                        move || progress_when().is_some() || goal().is_some()
+                    },
+                    {
+                        let progress_text = progress_text.clone();
+                        let open = progress_open.clone();
+                        let goal_open = state.goal_dialog_open.clone();
+                        move || {
+                            let progress_when = progress_text.clone();
+                            let goal_when = goal_text.clone();
+                            let progress_text = progress_text.clone();
+                            let open = open.clone();
+                            let checklist_todos = checklist_todos.clone();
+                            let goal_text = goal_text.clone();
+                            let goal_open = goal_open.clone();
+                            above_card(
+                                row()
+                                    .gap(Size {
+                                        width: 6.0,
+                                        height: 0.0,
+                                    })
+                                    .child(show(
+                                        move || progress_when().is_some(),
+                                        move || {
+                                            progress_chip(
+                                                progress_text.clone(),
+                                                open.clone(),
+                                                checklist_todos.clone(),
+                                            )
+                                        },
+                                    ))
+                                    .child(show(
+                                        move || goal_when().is_some(),
+                                        move || goal_chip(goal_text.clone(), goal_open.clone()),
+                                    )),
+                            )
+                        }
+                    },
+                ))
                 .child(
                     panel()
                         .column()
@@ -1805,6 +1837,9 @@ fn todo_counts(todos: &[TodoRow]) -> (usize, usize) {
 /// The width of the progress chip's mini bar.
 const TODO_BAR_W: f32 = 36.0;
 
+/// The most width the goal pill takes.
+const GOAL_CHIP_W: f32 = 420.0;
+
 /// The progress pill over the composer: the count, a mini bar of the done
 /// share, and a press that opens the checklist of `todos` in a popup above
 /// it, over the transcript rather than pushing it up. The checklist closes
@@ -1882,6 +1917,41 @@ fn progress_chip(
                     ),
             ),
     )
+}
+
+/// The goal pill beside the progress pill: what the session works toward,
+/// on one line. A press opens it to read, change or clear.
+fn goal_chip(goal: impl Fn() -> Option<String> + 'static, open: RwSignal<bool>) -> Element<Panel> {
+    panel()
+        .row()
+        .gap(Size {
+            width: 6.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .padding_xy(Size {
+            width: 10.0,
+            height: 4.0,
+        })
+        .max_width(px(GOAL_CHIP_W))
+        .background(ColorToken::SURFACE)
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .corner_radius(12.0)
+        .hover(|patch| patch.background(KAGE_HOVER))
+        .role(Role::Button)
+        .accessible_label("Show the goal")
+        .activate_on_keys()
+        .cursor(Cursor::Pointer)
+        .on_press(move || open.set(true))
+        .child(icon("target", ColorToken::ACCENT, 14.0))
+        .child(
+            label(move || format!("Goal: {}", goal().unwrap_or_default()))
+                .font_size(12.0)
+                .max_lines(Some(1))
+                .min_width(px(0.0))
+                .shrink(1.0),
+        )
 }
 
 /// The checklist the progress chip opens: the session's newest todos in a

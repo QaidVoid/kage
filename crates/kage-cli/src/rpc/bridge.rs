@@ -26,6 +26,7 @@ use kage_core::protocol::{
     TurnEnd, TurnField, Usage, with_canonical_tool_names,
 };
 use kage_core::sync::lock;
+use kage_core::user_text::{self, Injected, UserText};
 use kage_core::{
     CancelFlag, Content, LoopError, LoopEvent, Message, MessageId, Role, SessionId,
     StopReason as CoreStopReason, TokenUsage, ToolCallId, ToolOutput,
@@ -1514,13 +1515,16 @@ impl Bridge {
     }
 }
 
-/// The agent reports and messages `text` carries after the words a
-/// user typed, if any. Prose interleaved between the elements stays
+/// The mode or goal note `text` is, or the agent reports and messages it
+/// carries after the words a user typed, if any. Prose interleaved between the elements stays
 /// in what comes back, so the reports and the words between them
 /// reach the clients that did not send the message. A burst whose
 /// element does not parse falls back to the raw text from its first
 /// element.
 pub(super) fn agent_part(text: &str) -> Option<&str> {
+    if let [UserText::Injected(Injected::Note { .. })] = user_text::split(text).as_slice() {
+        return Some(text);
+    }
     if let Some(burst) = kage_core::agent_report::split_agent_text(text) {
         return if burst.words.is_empty() {
             Some(text.trim())

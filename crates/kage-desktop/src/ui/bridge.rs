@@ -1770,9 +1770,7 @@ impl VimHandles {
                 }
             }
             Command::Goal(text) => {
-                self.store
-                    .borrow_mut()
-                    .set_option("goal", text.as_deref().unwrap_or(""));
+                self.store.borrow_mut().set_goal(text.as_deref());
             }
             Command::New => {
                 self.store.borrow_mut().show_welcome();

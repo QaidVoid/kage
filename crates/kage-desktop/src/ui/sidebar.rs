@@ -419,12 +419,21 @@ fn last_used(store: &crate::store::Store, session: &Session) -> Option<String> {
     Some(chrono::DateTime::from_timestamp(at, 0)?.to_rfc3339())
 }
 
-/// The rows the sidebar lists: every root session and every recorded one,
-/// archived sessions left out, pinned first and then newest first.
+/// The rows the sidebar lists: the [`session_entries`] that are not
+/// archived.
+#[must_use]
+pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
+    let mut entries = session_entries(store);
+    entries.retain(|entry| !store.prefs().archived.contains(&entry.id));
+    entries
+}
+
+/// Every root session and every recorded one, pinned first and then newest
+/// first.
 ///
 /// A session at work, or one never used, counts as the newest.
 #[must_use]
-pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
+pub fn session_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
     let state = store.state();
     let prefs = store.prefs();
     let mut items: Vec<SessionEntry> = Vec::new();
@@ -467,8 +476,6 @@ pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
             pinned: prefs.pinned.contains(&info.session_id),
         });
     }
-    // Archived sessions leave the list until restored.
-    items.retain(|item| !prefs.archived.contains(&item.id));
     items.sort_by_key(|item| {
         (
             !item.pinned,

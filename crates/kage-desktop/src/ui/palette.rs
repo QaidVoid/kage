@@ -26,6 +26,7 @@ use smudge::prelude::*;
 use super::brand;
 use super::bridge::{AppState, PaletteAction, PaletteCommand, palette_commands};
 use super::composer::{CommandOrigin, SlashCommand, slash_commands};
+use super::sidebar::{ago, session_entries};
 use crate::shortcuts::Shortcuts;
 use crate::store::Store;
 
@@ -63,10 +64,6 @@ pub const FOOTER_HINTS: [(&str, &str); 3] = [
 ];
 /// The kind word a slash command row carries.
 pub const COMMAND_BADGE: &str = "command";
-/// The kind word a session row the connection holds open carries.
-pub const OPEN_BADGE: &str = "Open";
-/// The kind word a session row known only from the directory carries.
-pub const RECORDED_BADGE: &str = "Recorded";
 /// The kind word of a session that is not in the sidebar.
 pub const ARCHIVED_BADGE: &str = "Archived";
 
@@ -94,12 +91,21 @@ pub enum PaletteRow {
         /// What the command does.
         description: String,
     },
-    /// A session row: its id, the text shown for it and its kind word.
-    Session {
-        id: String,
-        label: String,
-        kind: &'static str,
-    },
+    /// A session to open.
+    Session(PaletteSession),
+}
+
+/// A session the palette offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteSession {
+    /// Its id.
+    pub id: String,
+    /// Its display title.
+    pub title: String,
+    /// Its project and when it was last used.
+    pub place: String,
+    /// Whether it left the sidebar.
+    pub archived: bool,
 }
 
 impl PaletteRow {
@@ -109,7 +115,7 @@ impl PaletteRow {
         match self {
             Self::Command(command) => command.label.to_owned(),
             Self::Slash { name, .. } => format!("/{name}"),
-            Self::Session { label, .. } => label.clone(),
+            Self::Session(session) => session.title.clone(),
         }
     }
 
@@ -119,18 +125,18 @@ impl PaletteRow {
         match self {
             Self::Command(command) => keys.label(command.action.binding()),
             Self::Slash { name, .. } => keys.label(name),
-            Self::Session { .. } => None,
+            Self::Session(_) => None,
         }
     }
 
-    /// The kind word the row carries when it has no keycap. App commands
-    /// carry nothing: the reference leaves those rows bare.
+    /// The kind word the row carries when it has no keycap: that it is a
+    /// slash command, or an archived session.
     #[must_use]
     pub fn badge(&self) -> Option<&'static str> {
         match self {
             Self::Command(_) => None,
             Self::Slash { .. } => Some(COMMAND_BADGE),
-            Self::Session { kind, .. } => Some(kind),
+            Self::Session(session) => session.archived.then_some(ARCHIVED_BADGE),
         }
     }
 
@@ -140,7 +146,7 @@ impl PaletteRow {
         match self {
             Self::Command(_) => String::new(),
             Self::Slash { description, .. } => description.clone(),
-            Self::Session { id, .. } => id.clone(),
+            Self::Session(session) => session.place.clone(),
         }
     }
 
@@ -161,7 +167,7 @@ impl PaletteRow {
                 PaletteAction::Theme => "moon",
             },
             Self::Slash { .. } => "slash",
-            Self::Session { .. } => "message-square",
+            Self::Session(_) => "message-square",
         }
     }
 
@@ -171,7 +177,7 @@ impl PaletteRow {
         match self {
             Self::Command(command) => format!("command:{}", command.label),
             Self::Slash { name, .. } => format!("agent:{name}"),
-            Self::Session { id, .. } => format!("session:{id}"),
+            Self::Session(session) => format!("session:{}", session.id),
         }
     }
 }
@@ -194,13 +200,13 @@ impl PaletteItem {
 }
 
 /// The rows for the palette's state, in display order: the app commands,
-/// the slash commands, then the sessions whose label or id matches
-/// `query`.
+/// the slash commands, then the sessions whose title, project or id
+/// matches `query`.
 #[must_use]
 pub fn palette_rows(
     commands: &[PaletteCommand],
     slash_commands: &[SlashCommand],
-    sessions: &[(String, String, &'static str)],
+    sessions: &[PaletteSession],
     query: &str,
 ) -> Vec<PaletteRow> {
     let needle = query.trim().to_lowercase();
@@ -220,18 +226,11 @@ pub fn palette_rows(
             });
         }
     }
-    for (id, label, kind) in sessions {
-        if needle.is_empty()
-            || label.to_lowercase().contains(&needle)
-            || id.to_lowercase().contains(&needle)
-        {
-            rows.push(PaletteRow::Session {
-                id: id.clone(),
-                label: label.clone(),
-                kind,
-            });
-        }
-    }
+    let matches = |text: &str| text.to_lowercase().contains(&needle);
+    let found = sessions.iter().filter(|session| {
+        matches(&session.title) || matches(&session.place) || matches(&session.id)
+    });
+    rows.extend(found.cloned().map(PaletteRow::Session));
     rows
 }
 
@@ -277,38 +276,28 @@ pub fn highlighted(current: usize, total: usize) -> Option<usize> {
     (total > 0).then(|| current.min(total - 1))
 }
 
-/// The sessions the palette offers, oldest first: id, display title and
-/// kind word.
+/// The sessions the palette offers at `now`, in the order of the sidebar,
+/// and then the archived ones.
 #[must_use]
-pub fn session_rows(store: &Store) -> Vec<(String, String, &'static str)> {
-    let state = store.state();
-    let kind = |id: &str, kind| {
-        if store.prefs().archived.contains(id) {
-            ARCHIVED_BADGE
-        } else {
-            kind
-        }
-    };
-    let mut rows: Vec<(String, String, &'static str)> = state
-        .sessions
-        .values()
-        .filter(|session| session.parent.is_none())
-        .map(|session| {
-            let id = session.id.clone();
-            let (title, kind) = (store.display_title(&id), kind(&id, OPEN_BADGE));
-            (id, title, kind)
+pub fn session_rows(store: &Store, now: i64) -> Vec<PaletteSession> {
+    let archived = &store.prefs().archived;
+    let (mut rows, hidden): (Vec<_>, Vec<_>) = session_entries(store)
+        .into_iter()
+        .map(|entry| {
+            let used = ago(entry.updated_at.as_deref(), now);
+            PaletteSession {
+                place: [Some(entry.project), used]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" \u{b7} "),
+                archived: archived.contains(&entry.id),
+                id: entry.id,
+                title: entry.title,
+            }
         })
-        .collect();
-    for info in &state.directory {
-        if !state.sessions.contains_key(&info.session_id) {
-            let label = info
-                .title
-                .clone()
-                .unwrap_or_else(|| "untitled session".to_owned());
-            let kind = kind(&info.session_id, RECORDED_BADGE);
-            rows.push((info.session_id.clone(), label, kind));
-        }
-    }
+        .partition(|session| !session.archived);
+    rows.extend(hidden);
     rows
 }
 
@@ -366,22 +355,16 @@ pub(super) fn run_action(state: &Rc<AppState>, action: PaletteAction) {
 }
 
 /// Runs one palette row against `state`, closing the palette first.
-fn run_row(
-    state: &Rc<AppState>,
-    row: &PaletteRow,
-    session_rows: &[(String, String, &'static str)],
-) {
+fn run_row(state: &Rc<AppState>, row: &PaletteRow) {
     state.palette_open.set(false);
     match row {
         PaletteRow::Command(command) => run_action(state, command.action),
         PaletteRow::Slash { name, .. } => {
             state.draft.replace(format!("/{name} ").as_str().into());
         }
-        PaletteRow::Session { id, .. } => {
-            if session_rows.iter().any(|(known, _, _)| known == id) {
-                state.store.borrow_mut().set_active(id.clone());
-                state.refresh();
-            }
+        PaletteRow::Session(session) => {
+            state.store.borrow_mut().set_active(session.id.clone());
+            state.refresh();
         }
     }
 }
@@ -454,7 +437,6 @@ fn palette_row(
     highlight: &RwSignal<usize>,
     index: usize,
     entry_row: PaletteRow,
-    sessions: &[(String, String, &'static str)],
 ) -> AnyElement {
     let detail = entry_row.detail();
     let height = if detail.is_empty() { 35.0 } else { 47.5 };
@@ -512,12 +494,11 @@ fn palette_row(
         entry = entry.child(badge(kind));
     }
     let run_app = Rc::clone(app);
-    let run_sessions = sessions.to_vec();
     entry
         .background(fill)
         .reveal(reveal)
         .cursor(Cursor::Pointer)
-        .on_press(move || run_row(&run_app, &entry_row, &run_sessions))
+        .on_press(move || run_row(&run_app, &entry_row))
         .into_any()
 }
 
@@ -549,7 +530,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                     .iter()
                     .any(|slash| Some(slash.name.as_str()) == command.action.slash_name())
             });
-            let sessions = session_rows(&store);
+            let sessions = session_rows(&store, crate::clock::unix_seconds());
             (commands, offered, sessions)
         };
 
@@ -564,7 +545,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                     let rows = palette_rows(&commands, &slashes, &sessions, &typed);
                     let session_start = rows
                         .iter()
-                        .position(|row| matches!(row, PaletteRow::Session { .. }));
+                        .position(|row| matches!(row, PaletteRow::Session(_)));
                     let mut items = Vec::new();
                     for (index, row) in rows.into_iter().enumerate() {
                         if let Some(title) = section_title(index, session_start, &typed) {
@@ -582,7 +563,6 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
             {
                 let app = Rc::clone(&app);
                 let highlight = highlight.clone();
-                let sessions = sessions.clone();
                 move |item| match item {
                     PaletteItem::Section { title, .. } => column()
                         .width(pct(100.0))
@@ -599,9 +579,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                                 .text_color(super::kage_palette::KAGE_FAINT),
                         )
                         .into_any(),
-                    PaletteItem::Row { index, row } => {
-                        palette_row(&app, &highlight, index, row, &sessions)
-                    }
+                    PaletteItem::Row { index, row } => palette_row(&app, &highlight, index, row),
                 }
             },
         )
@@ -661,7 +639,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                     }
                     Key::Enter => {
                         if let Some(at) = highlighted(highlight.get(), rows.len()) {
-                            run_row(&app, &rows[at], &key_sessions);
+                            run_row(&app, &rows[at]);
                         }
                         Handled::Yes
                     }

@@ -2,18 +2,31 @@
 //! highlight stepping, session labels and the footer.
 //! None of these need a window or a reactive runtime.
 
+use kage_client::{Frame, RequestId};
 use kage_desktop::shortcuts::Shortcuts;
 use kage_desktop::store::{Modes, Store};
+use kage_desktop::transport::State;
 use kage_desktop::ui::bridge::{AppState, PaletteAction, palette_commands};
 use kage_desktop::ui::composer::{CommandOrigin, SlashCommand};
 use kage_desktop::ui::palette::palette;
 use kage_desktop::ui::palette::{
-    COMMANDS_TITLE, FOOTER_HINTS, PaletteRow, RECENT_TITLE, SEARCH_PLACEHOLDER, SESSIONS_TITLE,
-    footer_text, highlighted, palette_rows, section_title, step_highlight,
+    COMMANDS_TITLE, FOOTER_HINTS, PaletteRow, PaletteSession, RECENT_TITLE, SEARCH_PLACEHOLDER,
+    SESSIONS_TITLE, footer_text, highlighted, palette_rows, section_title, session_rows,
+    step_highlight,
 };
 use kage_desktop::ui::theme::theme_for;
+use serde_json::json;
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::prelude::{Color, IntoElement, Set, Size, TextSystem};
+
+fn session(id: &str, title: &str, place: &str) -> PaletteSession {
+    PaletteSession {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        place: place.to_owned(),
+        archived: false,
+    }
+}
 
 /// The modes of a session kage runs itself, none of them on.
 const KAGE: Modes = Modes {
@@ -73,13 +86,9 @@ fn session_commands_disappear_without_a_session() {
 #[test]
 fn a_query_narrows_commands_and_sessions_case_insensitively() {
     let commands = palette_commands(true, KAGE);
-    let sessions = vec![
-        (
-            "s1".to_owned(),
-            "Fix the null dereference".to_owned(),
-            "Open",
-        ),
-        ("s2".to_owned(), "Design review".to_owned(), "Recorded"),
+    let sessions = [
+        session("s1", "Fix the null dereference", "web \u{b7} 2m"),
+        session("s2", "Design review", "docs \u{b7} 3h"),
     ];
     let all = palette_rows(&commands, &[], &sessions, "");
     assert_eq!(all.len(), 12);
@@ -90,16 +99,10 @@ fn a_query_narrows_commands_and_sessions_case_insensitively() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].label(), "Turn swarm mode on");
 
-    let by_id = palette_rows(&commands, &[], &sessions, "s2");
-    assert_eq!(by_id.len(), 1);
-    assert_eq!(
-        by_id[0],
-        PaletteRow::Session {
-            id: "s2".to_owned(),
-            label: "Design review".to_owned(),
-            kind: "Recorded",
-        }
-    );
+    for query in ["s2", "docs"] {
+        let found = palette_rows(&commands, &[], &sessions, query);
+        assert_eq!(found, [PaletteRow::Session(sessions[1].clone())]);
+    }
     assert!(palette_rows(&commands, &[], &sessions, "nothing").is_empty());
 }
 
@@ -125,13 +128,9 @@ fn highlight_steps_wrap_in_both_directions() {
 
 #[test]
 fn session_rows_follow_the_display_title() {
-    let sessions = vec![
-        (
-            "s1".to_owned(),
-            "Fix the null dereference".to_owned(),
-            "Open",
-        ),
-        ("s2".to_owned(), "untitled session".to_owned(), "Recorded"),
+    let sessions = [
+        session("s1", "Fix the null dereference", "web"),
+        session("s2", "untitled session", "web"),
     ];
     let rows = palette_rows(&palette_commands(false, KAGE), &[], &sessions, "");
     assert_eq!(rows[5].label(), "Fix the null dereference");
@@ -200,6 +199,54 @@ fn the_palette_mounts_and_narrows_a_query_in_a_headless_frame() {
     }
 }
 
+/// The palette lists the newest session first, whether it is open here or
+/// not, and the archived ones at the end.
+#[test]
+fn recent_sessions_start_with_the_newest() {
+    let mut store = Store::new("/home/web", false);
+    store.set_connect(State::Connected);
+    store.handshake(false);
+    store.absorb(Frame::Success {
+        id: RequestId::Number(1),
+        result: json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {"listSessions": true},
+            "agentInfo": {"name": "kage", "version": "0.1.0"},
+        }),
+    });
+    let asked = store
+        .take_outgoing()
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "session/list" => Some(id),
+            _ => None,
+        });
+    let listed = |id: &str, hour: u32| {
+        let used = format!("2026-12-30T{hour:02}:00:00Z");
+        json!({"sessionId": id, "title": id, "cwd": "/home/web", "updatedAt": used})
+    };
+    store.absorb(Frame::Success {
+        id: asked.expect("the list is asked for"),
+        result: json!({"sessions": [listed("put away", 12), listed("new", 11), listed("old", 9)]}),
+    });
+    store.set_active("old".to_owned());
+    store.archive("put away");
+    let noon = 1_798_632_000;
+    let rows = session_rows(&store, noon);
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|row| (row.title.as_str(), row.place.as_str(), row.archived))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("new", "web \u{b7} 1h", false),
+            ("old", "web \u{b7} 3h", false),
+            ("put away", "web \u{b7} now", true),
+        ]
+    );
+}
+
 #[test]
 fn agent_commands_join_before_sessions_and_rows_carry_their_kind() {
     let commands = palette_commands(false, KAGE);
@@ -209,19 +256,14 @@ fn agent_commands_join_before_sessions_and_rows_carry_their_kind() {
         detail: "Compact the context".to_owned(),
         origin: CommandOrigin::Agent,
     }];
-    let sessions = vec![
-        (
-            "s1".to_owned(),
-            "Fix the null dereference".to_owned(),
-            "Open",
-        ),
-        ("s9".to_owned(), "Old recording".to_owned(), "Recorded"),
-    ];
+    let mut old = session("s9", "Old recording", "web \u{b7} 4d");
+    old.archived = true;
+    let sessions = [session("s1", "Fix the null dereference", "web"), old];
     let rows = palette_rows(&commands, &agents, &sessions, "");
     assert_eq!(rows[5].label(), "/compact");
     assert_eq!(rows[5].detail(), "Compact the context");
     assert_eq!(rows[5].badge(), Some("command"));
-    assert_eq!(rows[6].badge(), Some("Open"));
-    assert_eq!(rows[7].badge(), Some("Recorded"));
-    assert_eq!(rows[7].detail(), "s9");
+    assert_eq!(rows[6].badge(), None);
+    assert_eq!(rows[7].badge(), Some("Archived"));
+    assert_eq!(rows[7].detail(), "web \u{b7} 4d");
 }

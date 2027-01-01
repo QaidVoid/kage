@@ -61,7 +61,7 @@ mod unix {
     use std::process::{Command, Stdio};
 
     use super::lifecycle::{Lifecycles, Slot};
-    use super::recorder::{Recorder, Target, bounded, event_size, presentation};
+    use super::recorder::{Recorder, Target, bounded, event_size, presentation, title};
     use super::{Launch, Recording, Restore};
     use kage_core::reaper::spawn_protected;
     use kage_session::entry::{ExternalAcpPresentation, PresentationText, PresentationTurnOutcome};
@@ -250,6 +250,8 @@ mod unix {
         writers: Arc<AtomicUsize>,
         asks: Vec<Arc<Ask>>,
         recorder: Option<Recorder>,
+        // The title recorded last.
+        title: Option<String>,
         // The newest display history, sent to an attachment opened by a load.
         history: std::collections::VecDeque<(ExternalAcpPresentation, usize)>,
         history_bytes: usize,
@@ -368,6 +370,7 @@ mod unix {
             writers,
             asks: Vec::new(),
             recorder: None,
+            title: None,
             history: std::collections::VecDeque::new(),
             history_bytes: 0,
             history_cut: false,
@@ -2580,6 +2583,12 @@ mod unix {
         let item = format!("{}-{}", state.run, state.turn);
         for event in presentation(&params, &item) {
             state.record(event);
+        }
+        if let Some(title) = title(&params).filter(|title| state.title.as_ref() != Some(title)) {
+            if let Some(recorder) = &state.recorder {
+                recorder.record_title(&title);
+            }
+            state.title = Some(title);
         }
         let Some(object) = params.as_object_mut() else {
             return;
@@ -6237,6 +6246,7 @@ for line in sys.stdin:
                 writers: Arc::new(AtomicUsize::new(0)),
                 asks: Vec::new(),
                 recorder: None,
+                title: None,
                 history: std::collections::VecDeque::new(),
                 history_bytes: 0,
                 history_cut: false,
@@ -6347,6 +6357,7 @@ for line in sys.stdin:
                 writers: Arc::new(AtomicUsize::new(0)),
                 asks: Vec::new(),
                 recorder: None,
+                title: None,
                 history: std::collections::VecDeque::new(),
                 history_bytes: 0,
                 history_cut: false,
@@ -6438,6 +6449,7 @@ for line in sys.stdin:
                 writers: Arc::new(AtomicUsize::new(0)),
                 asks: Vec::new(),
                 recorder: None,
+                title: None,
                 history: std::collections::VecDeque::new(),
                 history_bytes: 0,
                 history_cut: false,
@@ -6488,6 +6500,7 @@ for line in sys.stdin:
                 writers: Arc::new(AtomicUsize::new(0)),
                 asks: Vec::new(),
                 recorder: None,
+                title: None,
                 history: std::collections::VecDeque::new(),
                 history_bytes: 0,
                 history_cut: false,

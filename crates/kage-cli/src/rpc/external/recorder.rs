@@ -17,7 +17,7 @@ use kage_jsonrpc::RpcError;
 use kage_session::SessionWriter;
 use kage_session::entry::{
     EXTERNAL_ACP_TEXT_LIMIT, EntryId, ExternalAcpPresentation, Header, PresentationText,
-    PresentationToolStatus,
+    PresentationToolStatus, SessionEntry, SessionTitle,
 };
 use serde_json::Value;
 
@@ -25,6 +25,7 @@ use super::lifecycle::Slot;
 
 const MAX_ITEMS: usize = 1024;
 const MAX_BYTES: usize = 1024 * 1024;
+const MAX_TITLE: usize = 200;
 // Items written with one fsync.
 const BATCH: usize = 64;
 
@@ -34,8 +35,8 @@ const STOPPED: u8 = 2;
 
 /// What the recording worker takes from its queue, in order.
 enum Item {
-    /// An event to write, with its admission cost.
-    Event(ExternalAcpPresentation, usize),
+    /// An entry to write, with its admission cost.
+    Entry(Box<SessionEntry>, usize),
     /// Recording stopped for an overflow: the gap is marked after the
     /// events queued before it.
     Gap,
@@ -120,10 +121,25 @@ impl Recorder {
     /// Queue `event` without blocking. Call only under the session lock, so
     /// records keep the order in which the session observed them.
     pub(crate) fn record(&self, event: ExternalAcpPresentation) {
+        let size = event_size(&event);
+        self.queue(entry(event), size);
+    }
+
+    /// Queue the title the agent gave the session, which names it in lists
+    /// once the agent is gone. Call as [`Self::record`].
+    pub(crate) fn record_title(&self, title: &str) {
+        let entry = SessionEntry::Title(SessionTitle {
+            id: EntryId::new(),
+            ts: chrono::Utc::now(),
+            title: title.to_owned(),
+        });
+        self.queue(entry, title.len());
+    }
+
+    fn queue(&self, entry: SessionEntry, size: usize) {
         if self.state.load(Ordering::SeqCst) != RECORDING {
             return;
         }
-        let size = event_size(&event);
         let admitted = self
             .bytes
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
@@ -134,7 +150,11 @@ impl Recorder {
             self.stop_with_gap();
             return;
         }
-        if self.sender.try_send(Item::Event(event, size)).is_err() {
+        if self
+            .sender
+            .try_send(Item::Entry(Box::new(entry), size))
+            .is_err()
+        {
             self.bytes.fetch_sub(size, Ordering::AcqRel);
             self.stop_with_gap();
         }
@@ -184,18 +204,18 @@ fn write_all(
     let mut broken = false;
     let mut marked = false;
     while let Ok(first) = items.recv() {
-        let mut events = Vec::new();
+        let mut entries = Vec::new();
         let mut size = 0;
         let mut acks = Vec::new();
         let mut next = Some(first);
         while let Some(item) = next.take() {
             match item {
-                Item::Event(event, cost) => {
-                    events.push(event);
+                Item::Entry(entry, cost) => {
+                    entries.push(*entry);
                     size += cost;
                 }
                 Item::Gap if !marked => {
-                    events.push(ExternalAcpPresentation::Gap);
+                    entries.push(entry(ExternalAcpPresentation::Gap));
                     marked = true;
                 }
                 Item::Gap => {}
@@ -204,12 +224,12 @@ fn write_all(
                     break;
                 }
             }
-            if events.len() >= BATCH {
+            if entries.len() >= BATCH {
                 break;
             }
             next = items.try_recv().ok();
         }
-        if !broken && !events.is_empty() && !append(&mut writer, events) {
+        if !broken && !entries.is_empty() && !append(&mut writer, &entries) {
             broken = true;
             state.store(STOPPED, Ordering::SeqCst);
         }
@@ -219,15 +239,18 @@ fn write_all(
         }
     }
     if !broken && !marked && state.load(Ordering::SeqCst) == GAP {
-        append(&mut writer, vec![ExternalAcpPresentation::Gap]);
+        append(&mut writer, &[entry(ExternalAcpPresentation::Gap)]);
     }
 }
 
-fn append(writer: &mut SessionWriter, events: Vec<ExternalAcpPresentation>) -> bool {
+fn entry(event: ExternalAcpPresentation) -> SessionEntry {
+    event.into_entry(EntryId::new(), chrono::Utc::now())
+}
+
+fn append(writer: &mut SessionWriter, entries: &[SessionEntry]) -> bool {
     let mut lines = Vec::new();
-    for event in events {
-        let entry = event.into_entry(EntryId::new(), chrono::Utc::now());
-        if serde_json::to_writer(&mut lines, &entry).is_err() {
+    for entry in entries {
+        if serde_json::to_writer(&mut lines, entry).is_err() {
             return false;
         }
         lines.push(b'\n');
@@ -296,6 +319,17 @@ fn content_text(content: &Value) -> Option<&str> {
     (content.get("type")?.as_str()? == "text")
         .then(|| content.get("text")?.as_str())
         .flatten()
+}
+
+/// The title one upstream `session/update` gives the session, as one line
+/// of at most [`MAX_TITLE`] characters.
+pub(crate) fn title(params: &Value) -> Option<String> {
+    let update = params.get("update")?;
+    if update.get("sessionUpdate")?.as_str()? != "session_info_update" {
+        return None;
+    }
+    let line = update.get("title")?.as_str()?.trim().lines().next()?;
+    Some(line.chars().take(MAX_TITLE).collect())
 }
 
 /// The display events of one upstream `session/update`. Message and thought
@@ -419,6 +453,34 @@ mod tests {
             replay.events.last(),
             Some(ExternalAcpPresentation::TurnEnd { .. })
         ));
+    }
+
+    #[test]
+    fn a_title_of_the_agent_names_the_session_in_lists() {
+        let update = |title: &str| {
+            json!({"sessionId": "up", "update": {
+                "sessionUpdate": "session_info_update", "title": title
+            }})
+        };
+        assert_eq!(title(&update("  ")), None);
+        let named = title(&update("Fix the login\nand more")).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let slot = Lifecycles::new(1).reserve().unwrap().commit();
+        let target = Target::Create(Box::new(header(dir.path())));
+        let recorder = Recorder::start(&slot, path.clone(), target, WAIT).unwrap();
+        recorder.record(ExternalAcpPresentation::Prompt {
+            text: bounded("hi"),
+        });
+        recorder.record_title(&named);
+        drop(recorder);
+        slot.terminate();
+        assert!(slot.wait_finished(WAIT));
+        let listed = kage_session::list::list(dir.path()).unwrap();
+        assert_eq!(listed[0].label(), Some("Fix the login"));
+        let replay = kage_session::external_replay::replay_external(&path).unwrap();
+        assert_eq!(replay.events.len(), 1);
     }
 
     /// A flush is acknowledged only once the events before it are in

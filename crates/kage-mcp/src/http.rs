@@ -667,9 +667,10 @@ impl Drop for HttpPoster {
 ///
 /// A server may end the stream at any time, and so does [`SilenceLimit`]
 /// on a quiet one, so a stream that was open is opened again until the
-/// connection closes or the server turns it down. A refused or non-SSE
-/// first answer (the spec allows a plain 405, and a 401 is not retried
-/// here) ends the pump silently.
+/// connection closes or the server says that it has none, with a 405 or,
+/// for a session it forgot, a 404. Any other refusal may pass, such as a
+/// login that is being renewed or too many requests. A first answer that
+/// is no stream ends the pump silently.
 fn spawn_get_pump(endpoint: Endpoint, shared: SharedState, out: OutSlot) {
     std::thread::spawn(move || {
         let (lock, cv) = &*shared;
@@ -717,9 +718,9 @@ const REOPEN_LAST: Duration = Duration::from_secs(60);
 
 /// Why a GET opened no notification stream.
 enum Unstreamed {
-    /// The server answered with something else, so it offers none.
+    /// The server offers none.
     Refused,
-    /// The server was not reached or had an error of its own.
+    /// The server was not reached or did not answer with a stream.
     Failed,
 }
 
@@ -744,7 +745,7 @@ fn open_stream(
         req = req.header(key.as_str(), value.as_str());
     }
     let response = req.call().map_err(|err| match err {
-        ureq::Error::StatusCode(status) if status < 500 => Unstreamed::Refused,
+        ureq::Error::StatusCode(404 | 405) => Unstreamed::Refused,
         _ => Unstreamed::Failed,
     })?;
     let streams = response
@@ -755,7 +756,7 @@ fn open_stream(
     if streams {
         Ok(response.into_body().into_reader())
     } else {
-        Err(Unstreamed::Refused)
+        Err(Unstreamed::Failed)
     }
 }
 
@@ -1145,6 +1146,9 @@ mod tests {
                     };
                 }
                 let nth = count.fetch_add(1, Ordering::SeqCst);
+                if nth == 1 {
+                    return response_bytes("HTTP/1.1 429 Too Many Requests", None, &[], "");
+                }
                 let note = format!("data: {{\"jsonrpc\":\"2.0\",\"method\":\"note/{nth}\"}}\n\n");
                 response_bytes("HTTP/1.1 200 OK", Some("text/event-stream"), &[], &note)
             });
@@ -1161,7 +1165,7 @@ mod tests {
                     Inbound::Request { method, .. } => panic!("got a request for {method}"),
                 })
                 .collect();
-            assert_eq!(notes, ["note/0", "note/1"]);
+            assert_eq!(notes, ["note/0", "note/2"]);
 
             drop(peer);
             within(move || reader.join())

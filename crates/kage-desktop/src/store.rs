@@ -3367,15 +3367,15 @@ impl Store {
     /// Adds why the last prompt of session `id` was refused, unless the run
     /// it started told already.
     fn say_refused(&mut self, id: &str, why: &str) {
+        let why = kage_client::wire::sentence(why);
         let told = self.state().session(id).is_some_and(|session| {
             let since_prompt = session.items.iter().rev();
             since_prompt
                 .take_while(|item| !matches!(item, TranscriptItem::User { .. }))
-                .any(|item| matches!(item, TranscriptItem::Notice { text, .. } if text.contains(why)))
+                .any(|item| matches!(item, TranscriptItem::Notice { text, .. } if *text == why))
         });
         if !told {
-            self.client
-                .add_notice(id, NoticeTone::Error, why.to_owned());
+            self.client.add_notice(id, NoticeTone::Error, why);
         }
     }
 
@@ -6197,16 +6197,16 @@ mod tests {
             let _ = store.submit("go");
             let id = request_of(&store.take_outgoing(), "session/prompt");
             if told {
-                let text = "The run failed: no model".to_owned();
+                let text = "No model is set".to_owned();
                 store.client.add_notice("s", NoticeTone::Error, text);
             }
             store.absorb(Frame::Failure {
                 id: RequestId::Number(id),
-                error: kage_client::RpcError::new(-32603, "no model"),
+                error: kage_client::RpcError::new(-32603, "no model is set"),
             });
             let items = &store.state().session("s").unwrap().items;
             let notices = items.iter().filter(
-                |item| matches!(item, TranscriptItem::Notice { text, .. } if text.contains("no model")),
+                |item| matches!(item, TranscriptItem::Notice { text, .. } if text == "No model is set"),
             );
             notices.count()
         };

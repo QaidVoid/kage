@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
+use kage_client::wire::{ProviderRetryUpdate, sentence};
 use kage_core::protocol::{CompactionCounts, TimelineItem};
 use kage_core::resource_block::{self, ResourceRef};
 use kage_core::user_text::{self, Injected, UserText};
@@ -117,45 +118,19 @@ pub fn apply_loop_event(buf: &mut Buffer, event: &LoopEvent) {
             error,
         } => {
             buf.discard_attempt(None);
-            buf.replace_or_push_custom(
-                "kage:retry",
-                provider_retry_text(
-                    *attempt,
-                    *max_attempts,
-                    *wait_secs,
-                    *wait_ms,
-                    *requested_secs,
-                    error,
-                ),
-            );
+            let retry = ProviderRetryUpdate {
+                message_id: None,
+                attempt: *attempt,
+                max_attempts: *max_attempts,
+                wait_secs: *wait_secs,
+                wait_ms: *wait_ms,
+                requested_secs: *requested_secs,
+                error: error.clone(),
+            };
+            buf.replace_or_push_custom("kage:retry", retry.text());
         }
         LoopEvent::Error { kind } => push_error(buf, kind),
     }
-}
-
-/// The retry status shared by direct engine and ACP provider updates.
-pub(crate) fn provider_retry_text(
-    attempt: u32,
-    max_attempts: u32,
-    wait_secs: u64,
-    wait_ms: u64,
-    requested_secs: Option<u64>,
-    error: &str,
-) -> String {
-    let wait_text = if wait_ms < 1000 {
-        format!("{wait_ms}ms")
-    } else {
-        format!("{wait_secs}s")
-    };
-    let mut msg =
-        format!("provider error ({error}); retrying {attempt}/{max_attempts} in {wait_text}");
-    if let Some(req) = requested_secs
-        && req > wait_secs
-    {
-        use std::fmt::Write as _;
-        let _ = write!(msg, " (server asked for {req}s)");
-    }
-    msg
 }
 
 /// Surface a loop error in `buf`: finalize the live assistant bubble,
@@ -167,14 +142,14 @@ fn push_error(buf: &mut Buffer, kind: &LoopError) {
         LoopError::Auth { message } => buf.push_custom(
             "kage:error",
             format!(
-                "authentication failed: {}. Run /login to re-authenticate.",
+                "Authentication failed: {}. Run /login to re-authenticate.",
                 message.trim_end_matches('.')
             ),
             false,
         ),
         // The block's `error` chrome already names the severity;
         // the payload adds nothing but the message.
-        other => buf.push_custom("kage:error", other.to_string(), false),
+        other => buf.push_custom("kage:error", sentence(&other.to_string()), false),
     }
 }
 
@@ -1464,7 +1439,7 @@ mod tests {
         assert_eq!(buf.blocks().len(), 1);
         assert!(matches!(
             buf.blocks()[0].as_ref(),
-            Block::Custom { text, .. } if text.contains("retrying 3/5")
+            Block::Custom { text, .. } if text.contains("Retry 3 of 5")
         ));
     }
 
@@ -1694,7 +1669,7 @@ mod tests {
                 assert_eq!(kind, "kage:error");
                 assert_eq!(
                     text,
-                    "authentication failed: token expired. Run /login to re-authenticate."
+                    "Authentication failed: token expired. Run /login to re-authenticate."
                 );
             }
             other => panic!("expected Custom, got {other:?}"),

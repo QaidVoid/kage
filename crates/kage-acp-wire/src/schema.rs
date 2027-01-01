@@ -2585,6 +2585,35 @@ pub struct ProviderRetryUpdate {
     pub error: String,
 }
 
+impl ProviderRetryUpdate {
+    /// The retry in words, for the row that tells the user about it.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let error = sentence(&self.error);
+        let error = error.trim_end_matches('.');
+        let wait = if self.wait_ms < 1000 {
+            format!("{}ms", self.wait_ms)
+        } else {
+            format!("{}s", self.wait_secs)
+        };
+        let asked = match self.requested_secs {
+            Some(asked) if asked > self.wait_secs => format!(" (the server asked for {asked}s)"),
+            _ => String::new(),
+        };
+        let (attempt, max) = (self.attempt, self.max_attempts);
+        format!("{error}. Retry {attempt} of {max} in {wait}{asked}.")
+    }
+}
+
+/// `text` with its first letter in upper case, as a line of its own starts.
+#[must_use]
+pub fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
 /// A message/thought chunk payload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageChunk {

@@ -6580,7 +6580,7 @@ mod tests {
             matches!(displayed.blocks()[0].as_ref(), kage_tui::Block::Assistant { text, .. } if text == "complete")
         );
         assert!(
-            matches!(displayed.blocks()[1].as_ref(), kage_tui::Block::Custom { text, .. } if text.contains("retrying"))
+            matches!(displayed.blocks()[1].as_ref(), kage_tui::Block::Custom { text, .. } if text.contains("Retry 1 of"))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1121,7 +1121,7 @@ fn row_body(
                     .padding_edges(smudge::core::style::Edges {
                         top: 4.0,
                         right: 0.0,
-                        bottom: 8.0,
+                        bottom: 0.0,
                         left: 0.0,
                     })
                     .into_any(),
@@ -1214,6 +1214,10 @@ pub fn user_bubble_align() -> Align {
     Align::End
 }
 
+/// The room above a user turn, which sets it apart from the row that ended
+/// the turn before, whatever that is.
+const USER_GAP: f32 = 8.0;
+
 /// A user turn as a right-aligned rounded bubble on a tint.
 fn user_bubble(text: String, steered: bool) -> AnyElement {
     let mut bubble = panel()
@@ -1234,6 +1238,12 @@ fn user_bubble(text: String, steered: bool) -> AnyElement {
     }
     row()
         .width(pct(100.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: USER_GAP,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
         .justify_content(Justify::End)
         .child(bubble)
         .into_any()

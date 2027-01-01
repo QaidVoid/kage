@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kage_core::CancelFlag;
 
 use crate::ProviderError;
-use crate::error::nonempty;
+use crate::error::{message_in, nonempty, server_says};
 
 /// The largest answer read. A 1.5 MB PNG is about 2 MB of base64, so
 /// this leaves room for a large image and still refuses a runaway body.
@@ -158,16 +158,6 @@ pub(crate) fn names_field(error: &MediaError, field: &str) -> bool {
         || message_in(&json).is_some_and(|message| message.contains(field))
 }
 
-/// The server's own message in an error body: the `OpenAI` shape
-/// `error.message`, a top-level `message`, or `errors.message`, which
-/// some image servers send.
-fn message_in(json: &serde_json::Value) -> Option<&str> {
-    json.pointer("/error/message")
-        .or_else(|| json.get("message"))
-        .or_else(|| json.pointer("/errors/message"))
-        .and_then(serde_json::Value::as_str)
-}
-
 /// A transport failure once `deadline` has passed, said as such: the
 /// cap surfaces from the HTTP client as a bare timeout.
 fn over_time(error: ProviderError, deadline: Instant, timeout: Duration) -> ProviderError {
@@ -273,23 +263,21 @@ pub(crate) fn read_capped(
     Ok(body)
 }
 
-/// `error` with the server's own message (see [`message_in`]) in place
-/// of an error body. A body in none of those shapes is kept as sent.
+/// `error` with what the server says (see [`server_says`]) in place of an
+/// error body.
 pub(crate) fn server_message(error: ProviderError) -> ProviderError {
-    let message = |body: &str| {
-        let json = serde_json::from_str::<serde_json::Value>(body).ok();
-        json.as_ref()
-            .and_then(message_in)
-            .map_or_else(|| body.trim().to_owned(), |text| text.trim().to_owned())
-    };
     match error {
         ProviderError::Http { status, body } => ProviderError::Http {
             status,
-            body: message(&body),
+            body: server_says(&body),
         },
         ProviderError::RateLimited { retry_after, body } => ProviderError::RateLimited {
             retry_after,
-            body: body.as_deref().map(message).as_deref().and_then(nonempty),
+            body: body
+                .as_deref()
+                .map(server_says)
+                .as_deref()
+                .and_then(nonempty),
         },
         other => other,
     }

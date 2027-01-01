@@ -33,8 +33,7 @@ use serde_json::Value;
 use crate::buffer::Buffer;
 use crate::command::{OwnedArgSpec, PluginCommand};
 use crate::events::{
-    SharedBuffer, compaction_text, produced_media_label, provider_retry_text, push_user_text,
-    shared_buffer,
+    SharedBuffer, compaction_text, produced_media_label, push_user_text, shared_buffer,
 };
 use crate::notifications::SharedNotifications;
 use crate::view::tool_view::ToolPhase;
@@ -439,17 +438,7 @@ fn apply_update(buf: &mut Buffer, update: &SessionUpdate) {
             if let Some(id) = retry.message_id.as_deref() {
                 buf.discard_attempt(Some(id));
             }
-            buf.replace_or_push_custom(
-                "kage:retry",
-                provider_retry_text(
-                    retry.attempt,
-                    retry.max_attempts,
-                    retry.wait_secs,
-                    retry.wait_ms,
-                    retry.requested_secs,
-                    &retry.error,
-                ),
-            );
+            buf.replace_or_push_custom("kage:retry", retry.text());
         }
         SessionUpdate::UserMessageChunk(chunk) => push_chunk(buf, &chunk.content),
         SessionUpdate::AgentMessageChunk(chunk) => match chunk.content.as_text() {

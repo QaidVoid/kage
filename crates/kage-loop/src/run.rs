@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use kage_core::{
     CancelFlag, Content, LoopError, LoopEvent, Message, MessageId, Prompt, Role, ToolCallId,
 };
+use kage_provider::error::limit_text;
 use kage_provider::{Provider, ProviderError, StreamRequest};
 use kage_tools::ToolRegistry;
 
@@ -242,16 +243,13 @@ where
                                     ProviderError::Auth(message) => LoopError::Auth { message },
                                     ProviderError::RateLimited { retry_after, body } => {
                                         LoopError::RateLimited {
-                                            message: body
-                                                .unwrap_or_else(|| "too many requests".to_owned()),
+                                            message: limit_text(body.as_deref()),
                                             retry_after_secs: retry_after.map(|d| d.as_secs()),
                                         }
                                     }
                                     ProviderError::Http { status: 429, body } => {
                                         LoopError::RateLimited {
-                                            message: format!(
-                                                "provider returned status 429: {body}"
-                                            ),
+                                            message: limit_text(Some(&body)),
                                             retry_after_secs: None,
                                         }
                                     }

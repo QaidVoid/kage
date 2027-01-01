@@ -9,6 +9,69 @@ pub(crate) fn nonempty(text: &str) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.to_owned())
 }
 
+/// The most characters of an error body that a server gives no message in.
+const BODY_MAX_CHARS: usize = 300;
+
+/// What a server says in the `body` of a refusal: its own message where the
+/// body is JSON, the title of a web page, as a proxy in between answers
+/// with, or else the start of the body.
+#[must_use]
+pub fn server_says(body: &str) -> String {
+    let json = serde_json::from_str::<serde_json::Value>(body).ok();
+    if let Some(message) = json.as_ref().and_then(message_in).and_then(nonempty) {
+        return message.trim().to_owned();
+    }
+    if let Some(title) = page_title(body).and_then(nonempty) {
+        return title.trim().to_owned();
+    }
+    let body = body.trim();
+    match body.char_indices().nth(BODY_MAX_CHARS) {
+        Some((end, _)) => format!("{}...", &body[..end]),
+        None => body.to_owned(),
+    }
+}
+
+/// The server's own message in an error body: the `OpenAI` shape
+/// `error.message`, which Gemini puts in a list, a top-level `message`,
+/// `detail` or `error`, or `errors.message`, which some image servers send.
+pub(crate) fn message_in(json: &serde_json::Value) -> Option<&str> {
+    [
+        "/error/message",
+        "/0/error/message",
+        "/message",
+        "/errors/message",
+        "/detail",
+        "/error",
+    ]
+    .iter()
+    .find_map(|path| json.pointer(path)?.as_str())
+}
+
+fn page_title(body: &str) -> Option<&str> {
+    let lower = body
+        .trim_start()
+        .starts_with('<')
+        .then(|| body.to_ascii_lowercase())?;
+    let start = lower.find("<title>")? + "<title>".len();
+    let end = start + lower[start..].find("</title>")?;
+    body.get(start..end)
+}
+
+fn http_text(status: u16, body: &str) -> String {
+    match server_says(body).as_str() {
+        "" => format!("HTTP {status}"),
+        says => format!("HTTP {status}: {says}"),
+    }
+}
+
+/// What a rate limit says, for a `body` that may be absent or empty.
+#[must_use]
+pub fn limit_text(body: Option<&str>) -> String {
+    body.map(server_says)
+        .filter(|says| !says.is_empty())
+        .unwrap_or_else(|| "too many requests".to_owned())
+}
+
 /// Failure modes shared by all providers.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -20,9 +83,8 @@ pub enum ProviderError {
 
     /// Provider rate limited the request. Carries the provider's
     /// response text when one came back, so quota details and stream
-    /// error messages reach the user verbatim instead of a canned
-    /// phrase.
-    #[error("rate limited: {}", body.as_deref().unwrap_or("too many requests"))]
+    /// error messages reach the user instead of a canned phrase.
+    #[error("rate limited: {}", limit_text(body.as_deref()))]
     RateLimited {
         /// Hint from the provider about when to retry.
         retry_after: Option<Duration>,
@@ -30,8 +92,9 @@ pub enum ProviderError {
         body: Option<String>,
     },
 
-    /// HTTP error returned by the provider.
-    #[error("provider returned status {status}: {body}")]
+    /// HTTP error returned by the provider. It shows what the server says
+    /// in the body (see [`server_says`]).
+    #[error("{}", http_text(*status, body))]
     Http {
         /// HTTP status code.
         status: u16,
@@ -40,7 +103,7 @@ pub enum ProviderError {
     },
 
     /// Network or transport-level error.
-    #[error("transport: {0}")]
+    #[error("{0}")]
     Transport(String),
 
     /// Could not decode the provider's response.
@@ -202,6 +265,43 @@ mod tests {
     }
 
     #[test]
+    fn an_error_shows_what_the_server_says_instead_of_its_body() {
+        let shown = |body: &str| {
+            ProviderError::Http {
+                status: 502,
+                body: body.to_owned(),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            shown(r#"{"error": {"message": "the model is loading", "code": "busy"}}"#),
+            "HTTP 502: the model is loading"
+        );
+        assert_eq!(
+            shown(r#"{"error": "no such model"}"#),
+            "HTTP 502: no such model"
+        );
+        assert_eq!(
+            shown("<!DOCTYPE html>\n<html><head><TITLE>Bad Gateway</TITLE></head></html>"),
+            "HTTP 502: Bad Gateway"
+        );
+        assert_eq!(shown("  \n"), "HTTP 502");
+        let long = shown(&"x".repeat(9_000));
+        assert!(long.ends_with("x..."), "{long}");
+        assert!(long.len() < 400);
+        let limited = ProviderError::RateLimited {
+            retry_after: None,
+            body: Some(r#"[{"error": {"message": "the quota is used up"}}]"#.to_owned()),
+        };
+        assert_eq!(limited.to_string(), "rate limited: the quota is used up");
+        let silent = ProviderError::RateLimited {
+            retry_after: None,
+            body: None,
+        };
+        assert_eq!(silent.to_string(), "rate limited: too many requests");
+    }
+
+    #[test]
     fn cancelled_displays_cleanly() {
         assert_eq!(ProviderError::Cancelled.to_string(), "cancelled");
     }
@@ -321,24 +421,6 @@ mod tests {
             );
             assert!(unavailable.is_transient(), "{status}: {unavailable}");
         }
-    }
-
-    #[test]
-    fn rate_limit_display_shows_the_upstream_body_verbatim() {
-        let json = "{\"error\":{\"message\":\"quota exceeded, retries today: 4\"}}";
-        let err = ProviderError::RateLimited {
-            retry_after: None,
-            body: Some(json.to_owned()),
-        };
-        assert_eq!(err.to_string(), format!("rate limited: {json}"));
-        assert_eq!(
-            ProviderError::RateLimited {
-                retry_after: None,
-                body: None
-            }
-            .to_string(),
-            "rate limited: too many requests"
-        );
     }
 
     #[test]

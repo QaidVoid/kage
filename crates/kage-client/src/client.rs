@@ -3034,6 +3034,8 @@ impl Client {
         }
     }
 
+    /// Drops what the failed attempt streamed and says when the next one
+    /// starts, in the place of the row about the retry before it.
     fn apply_retry(
         &mut self,
         session_id: &str,
@@ -3043,44 +3045,39 @@ impl Client {
         if let Some(received) = &mut self.session_mut(session_id).incoming {
             received.discard();
         }
-        if self
+        let matched = self
             .attempts
             .get(session_id)
-            .is_some_and(|attempt| retry.message_id.as_ref() == Some(&attempt.message_id))
-        {
-            let attempt = self.attempts.remove(session_id).expect("matched attempt");
-            let items = &mut self.session_mut(session_id).items;
-            let mut removed = Vec::new();
-            let mut ix = 0;
-            items.retain(|_| {
-                let keep = !attempt.items.contains(&ix);
-                if !keep {
-                    removed.push(ix);
-                }
-                ix += 1;
-                keep
-            });
-            if !removed.is_empty() {
-                changes.push(Change::AttemptDiscarded {
-                    id: session_id.into(),
-                    removed,
-                });
-            }
-        }
-        let wait = if retry.wait_ms < 1000 {
-            format!("{}ms", retry.wait_ms)
-        } else {
-            format!("{}s", retry.wait_secs)
+            .is_some_and(|attempt| retry.message_id.as_ref() == Some(&attempt.message_id));
+        let mut gone = match matched.then(|| self.attempts.remove(session_id)).flatten() {
+            Some(attempt) => attempt.items,
+            None => BTreeSet::new(),
         };
-        self.session_mut(session_id)
-            .items
-            .push(TranscriptItem::Notice {
-                tone: kage_acp_wire::NoticeTone::Info,
-                text: format!(
-                    "provider error ({}); retrying {}/{} in {wait}",
-                    retry.error, retry.attempt, retry.max_attempts
-                ),
+        let session = self.session_mut(session_id);
+        let mut rows = session.items.iter().enumerate().rev();
+        let last = rows.find(|(ix, _)| !gone.contains(ix));
+        if let Some((ix, TranscriptItem::Notice { text, .. })) = last
+            && session.retried.as_ref() == Some(text)
+        {
+            gone.insert(ix);
+        }
+        if !gone.is_empty() {
+            let mut ix = 0;
+            session.items.retain(|_| {
+                ix += 1;
+                !gone.contains(&(ix - 1))
             });
+            changes.push(Change::AttemptDiscarded {
+                id: session_id.into(),
+                removed: gone.into_iter().collect(),
+            });
+        }
+        let text = retry.text();
+        session.retried = Some(text.clone());
+        session.items.push(TranscriptItem::Notice {
+            tone: kage_acp_wire::NoticeTone::Info,
+            text,
+        });
         changes.push(Change::Transcript {
             id: session_id.into(),
         });

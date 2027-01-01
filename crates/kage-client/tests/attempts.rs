@@ -94,7 +94,7 @@ fn retry_discards_only_owned_output_and_keeps_intervening_items() {
         matches!(&items(&client)[3], TranscriptItem::ToolCall(call) if call.tool_call_id == "executed")
     );
     assert!(
-        matches!(&items(&client)[4], TranscriptItem::Notice { text, .. } if text == "provider error (busy); retrying 1/3 in 250ms")
+        matches!(&items(&client)[4], TranscriptItem::Notice { text, .. } if text == "Busy. Retry 1 of 3 in 250ms.")
     );
     message(&mut client, "success", "start");
     tool(&mut client, "reused", "pending");
@@ -124,23 +124,24 @@ fn stale_boundaries_and_unmatched_retries_do_not_own_current_output() {
         vec![Change::Transcript { id: "s".into() }]
     );
     assert_eq!(items(&client).len(), 3);
-    assert_eq!(
-        retry(&mut client, None),
-        vec![Change::Transcript { id: "s".into() }]
+    retry(&mut client, None);
+    assert!(
+        matches!(&items(&client)[1], TranscriptItem::Assistant { text } if text == "current"),
+        "a retry of no known attempt leaves the output"
     );
     assert_eq!(
         retry(&mut client, Some("current"))[0],
         Change::AttemptDiscarded {
             id: "s".into(),
-            removed: vec![1]
+            removed: vec![1, 2]
         }
     );
     assert!(matches!(&items(&client)[0], TranscriptItem::Assistant { text } if text == "old"));
-    assert_eq!(items(&client).len(), 4);
+    assert_eq!(items(&client).len(), 2);
 }
 
 #[test]
-fn retries_without_output_only_append_notices() {
+fn retries_without_output_only_change_their_row() {
     let mut client = Client::new();
     chunk(&mut client, "agent_message_chunk", "legacy partial");
     assert_eq!(
@@ -148,11 +149,8 @@ fn retries_without_output_only_append_notices() {
         vec![Change::Transcript { id: "s".into() }]
     );
     message(&mut client, "empty", "start");
-    assert_eq!(
-        retry(&mut client, Some("empty")),
-        vec![Change::Transcript { id: "s".into() }]
-    );
-    assert_eq!(items(&client).len(), 3);
+    retry(&mut client, Some("empty"));
+    assert_eq!(items(&client).len(), 2);
 }
 
 #[test]
@@ -226,7 +224,7 @@ fn retry_notices_use_seconds_for_long_waits() {
     );
     assert!(
         matches!(&items(&client)[0], TranscriptItem::Notice { text, .. }
-        if text == "provider error (limited); retrying 2/3 in 5s")
+        if text == "Limited. Retry 2 of 3 in 5s (the server asked for 300s).")
     );
 }
 
@@ -262,7 +260,7 @@ fn turn_end_commits_partial_output_for_clients_without_a_prompt_request() {
             vec![
                 Change::AttemptDiscarded {
                     id: "s".into(),
-                    removed: vec![3]
+                    removed: vec![3, 4]
                 },
                 Change::Transcript { id: "s".into() }
             ]
@@ -271,6 +269,40 @@ fn turn_end_commits_partial_output_for_clients_without_a_prompt_request() {
             matches!(&items(&client)[0], TranscriptItem::Assistant { text } if text == "terminal output")
         );
         assert!(matches!(&items(&client)[1], TranscriptItem::TurnEnd { .. }));
-        assert_eq!(items(&client).len(), 5);
+        assert_eq!(items(&client).len(), 4);
     }
+}
+
+#[test]
+fn a_retry_takes_the_place_of_the_row_about_the_one_before() {
+    let mut client = Client::new();
+    chunk(&mut client, "agent_message_chunk", "earlier");
+    for attempt in 1..=3 {
+        let id = format!("m{attempt}");
+        message(&mut client, &id, "start");
+        chunk(&mut client, "agent_message_chunk", "half");
+        update(
+            &mut client,
+            json!({
+                "sessionUpdate": "_kage/provider_retry", "messageId": id, "attempt": attempt,
+                "maxAttempts": 3, "waitSecs": attempt, "waitMs": attempt * 1000, "error": "busy"
+            }),
+        );
+    }
+    assert_eq!(items(&client).len(), 2, "{:?}", items(&client));
+    assert!(
+        matches!(&items(&client)[1], TranscriptItem::Notice { text, .. } if text == "Busy. Retry 3 of 3 in 3s.")
+    );
+    message(&mut client, "m4", "start");
+    chunk(&mut client, "agent_message_chunk", "the answer");
+    message(&mut client, "m4", "end");
+    message(&mut client, "m5", "start");
+    update(
+        &mut client,
+        json!({
+            "sessionUpdate": "_kage/provider_retry", "messageId": "m5", "attempt": 1,
+            "maxAttempts": 3, "waitSecs": 1, "waitMs": 1000, "error": "busy"
+        }),
+    );
+    assert_eq!(items(&client).len(), 4, "a later failure has its own row");
 }

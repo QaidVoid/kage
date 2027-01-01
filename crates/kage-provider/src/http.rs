@@ -13,7 +13,7 @@ use std::time::Duration;
 use kage_core::CancelFlag;
 
 use crate::ProviderError;
-use crate::error::nonempty;
+use crate::error::{nonempty, server_says};
 use crate::interrupt::{InterruptibleConnector, KillRegistry};
 
 /// The longest one phase of a provider exchange may stay silent:
@@ -209,31 +209,13 @@ fn classify_http_error(status: u16, retry_after: Option<Duration>, body: String)
     }
 }
 
-/// Maximum characters of a non-JSON auth error body kept as detail.
-const AUTH_DETAIL_MAX_CHARS: usize = 200;
-
-/// Human-readable detail for an auth failure: the JSON body's
-/// `error.message` or top-level `message`, else the raw body cut to
-/// [`AUTH_DETAIL_MAX_CHARS`], else the bare status.
+/// Human-readable detail for an auth failure: what the server says, else
+/// the bare status.
 fn auth_detail(status: u16, body: &str) -> String {
-    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
-    let message = parsed.as_ref().and_then(|json| {
-        json.pointer("/error/message")
-            .or_else(|| json.get("message"))
-            .and_then(serde_json::Value::as_str)
-    });
-    if let Some(message) = message.map(str::trim).filter(|m| !m.is_empty()) {
-        return message.to_owned();
+    match server_says(body) {
+        says if says.is_empty() => format!("status {status}"),
+        says => says,
     }
-    let body = body.trim();
-    if body.is_empty() {
-        return format!("status {status}");
-    }
-    if body.chars().count() <= AUTH_DETAIL_MAX_CHARS {
-        return body.to_owned();
-    }
-    let cut: String = body.chars().take(AUTH_DETAIL_MAX_CHARS).collect();
-    format!("{cut}...")
 }
 
 /// Parse an HTTP `Retry-After` value: a delta in seconds, or an
@@ -469,11 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_detail_falls_back_to_a_truncated_body_or_status() {
-        let long = "x".repeat(500);
-        let detail = auth_detail(401, &long);
-        assert_eq!(detail.chars().count(), AUTH_DETAIL_MAX_CHARS + 3);
-        assert!(detail.ends_with("..."));
+    fn auth_detail_falls_back_to_the_body_or_status() {
         assert_eq!(auth_detail(401, " denied \n"), "denied");
         assert_eq!(auth_detail(403, ""), "status 403");
     }

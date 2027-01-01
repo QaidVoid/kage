@@ -8,6 +8,7 @@
 //! scrolls or closes, so it never swallows something the user meant
 //! for the session underneath.
 
+use kage_client::wire::sentence;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -122,7 +123,7 @@ impl HelpOverlay {
     pub fn new(groups: &[HelpGroup], modeless: bool) -> Self {
         let mut rows = Vec::new();
         for group in groups {
-            rows.push(Row::Header(capitalized(&group.name)));
+            rows.push(Row::Header(sentence(&group.name)));
             for row in &group.rows {
                 rows.push(Row::Key(row.lhs.clone(), row.desc.clone()));
             }
@@ -215,14 +216,6 @@ impl HelpOverlay {
         }
         lines
     }
-}
-
-/// `text` with its first letter in upper case.
-fn capitalized(text: &str) -> String {
-    let mut letters = text.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
 }
 
 impl OverlayWidget for HelpOverlay {

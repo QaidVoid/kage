@@ -4800,7 +4800,7 @@ fn a_failed_run_sends_an_error_notice_before_the_prompt_resolves() {
     let updates = updates_until(&h.inbox, &h.session, "_kage/notice");
     let notice = &updates.last().unwrap()["update"];
     assert_eq!(notice["tone"], "error");
-    assert_eq!(notice["text"], "authentication failed: token expired");
+    assert_eq!(notice["text"], "Authentication failed: token expired");
 
     let response = prompt_end.recv_timeout(WAIT).unwrap();
     assert!(response.is_err(), "{response:?}");
@@ -4820,10 +4820,7 @@ fn a_provider_retry_reaches_the_client_as_an_info_notice() {
     let updates = updates_until(&h.inbox, &h.session, "_kage/notice");
     let notice = &updates.last().unwrap()["update"];
     assert_eq!(notice["tone"], "info");
-    assert_eq!(
-        notice["text"],
-        "provider error (transport: connection reset); retrying 1/4 in 1s"
-    );
+    assert_eq!(notice["text"], "Connection reset. Retry 1 of 4 in 1s.");
 
     let response = prompt_end.recv_timeout(WAIT).unwrap().unwrap();
     assert_eq!(response["stopReason"], "end_turn");
@@ -12659,7 +12656,7 @@ fn provider_retry_rolls_back_only_provisional_tool_ids() {
             assert_eq!(notices.len(), 2);
             assert_eq!(
                 notices[1].text,
-                "provider error (busy); retrying 1/4 in 250ms"
+                "Busy. Retry 1 of 4 in 250ms (the server asked for 300s)."
             );
         }
     }
@@ -12780,10 +12777,7 @@ fn live_attach_replays_and_rolls_back_a_failed_attempt_with_a_reused_tool_id() {
             assert_eq!(retry["messageId"], failed_id.unwrap());
             assert_eq!(retry["waitMs"], 1000);
         } else {
-            assert_eq!(
-                retry["text"],
-                "provider error (transport: reset); retrying 1/4 in 1s"
-            );
+            assert_eq!(retry["text"], "Reset. Retry 1 of 4 in 1s.");
         }
         let backoff = connect(&h.host);
         backoff
@@ -13118,10 +13112,7 @@ fn attaching_mid_child_attempt_replays_and_seeds_its_rollback_identity() {
         if capable {
             assert_eq!(retry["messageId"], failed.unwrap());
         } else {
-            assert_eq!(
-                retry["text"],
-                "provider error (transport: child reset); retrying 1/4 in 1s"
-            );
+            assert_eq!(retry["text"], "Child reset. Retry 1 of 4 in 1s.");
         }
         let (ask, params) = until_ask(&h.inbox, &mut Vec::new());
         assert_eq!(params["sessionId"], child);

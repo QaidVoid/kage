@@ -663,19 +663,20 @@ impl Bridge {
                         }
                     }
                 }
-                if self.attempt_output.load(Ordering::SeqCst) {
-                    Some(SessionUpdate::ProviderRetry(ProviderRetryUpdate {
-                        message_id: failed.map(|failed| failed.id.to_string()),
-                        attempt: *attempt,
-                        max_attempts: *max_attempts,
-                        wait_secs: *wait_secs,
-                        wait_ms: *wait_ms,
-                        requested_secs: *requested_secs,
-                        error: error.clone(),
-                    }))
+                let retry = ProviderRetryUpdate {
+                    message_id: failed.map(|failed| failed.id.to_string()),
+                    attempt: *attempt,
+                    max_attempts: *max_attempts,
+                    wait_secs: *wait_secs,
+                    wait_ms: *wait_ms,
+                    requested_secs: *requested_secs,
+                    error: error.clone(),
+                };
+                Some(if self.attempt_output.load(Ordering::SeqCst) {
+                    SessionUpdate::ProviderRetry(retry)
                 } else {
-                    to_update(&mut HashMap::new(), event)
-                }
+                    notice_update(NoticeLevel::Info, retry.text(), false)
+                })
             }
             LoopEvent::ToolCallStart { id, .. } | LoopEvent::ToolCallArgsDelta { id, .. } => {
                 if let Some(attempt) = self.attempts.get_mut(&session)
@@ -1751,24 +1752,6 @@ pub(super) fn to_update(
             took_ms: None,
             turn: None,
         })),
-        LoopEvent::ProviderRetry {
-            attempt,
-            max_attempts,
-            wait_secs,
-            wait_ms,
-            error,
-            ..
-        } => {
-            let wait_text = if *wait_ms < 1000 {
-                format!("{wait_ms}ms")
-            } else {
-                format!("{wait_secs}s")
-            };
-            let text = format!(
-                "provider error ({error}); retrying {attempt}/{max_attempts} in {wait_text}"
-            );
-            Some(notice_update(NoticeLevel::Info, text, false))
-        }
         LoopEvent::Error {
             kind: LoopError::Cancelled,
         } => Some(notice_update(
@@ -1777,7 +1760,8 @@ pub(super) fn to_update(
             false,
         )),
         LoopEvent::Error { kind } => {
-            Some(notice_update(NoticeLevel::Error, kind.to_string(), false))
+            let text = kage_client::wire::sentence(&kind.to_string());
+            Some(notice_update(NoticeLevel::Error, text, false))
         }
         _ => None,
     }
@@ -2237,28 +2221,18 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn loop_error_and_retry_notices_remain_contextual() {
-        for event in [
-            LoopEvent::Error {
-                kind: LoopError::RateLimited {
-                    message: "busy".into(),
-                    retry_after_secs: None,
-                },
+    fn a_loop_error_is_a_notice_that_stays() {
+        let event = LoopEvent::Error {
+            kind: LoopError::RateLimited {
+                message: "busy".into(),
+                retry_after_secs: None,
             },
-            LoopEvent::ProviderRetry {
-                attempt: 1,
-                max_attempts: 3,
-                wait_secs: 0,
-                wait_ms: 250,
-                requested_secs: None,
-                error: "busy".into(),
-            },
-        ] {
-            let Some(SessionUpdate::Notice(notice)) = to_update(&mut HashMap::new(), &event) else {
-                panic!("expected contextual notice");
-            };
-            assert!(!notice.transient);
-        }
+        };
+        let Some(SessionUpdate::Notice(notice)) = to_update(&mut HashMap::new(), &event) else {
+            panic!("expected contextual notice");
+        };
+        assert!(!notice.transient);
+        assert_eq!(notice.text, "Rate limited: busy");
     }
 
     /// One `<agent>` report element with a parseable header.

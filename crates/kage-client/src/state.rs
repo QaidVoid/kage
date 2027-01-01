@@ -294,6 +294,8 @@ pub struct Session {
     /// empty, so a run streaming meanwhile shows whole until it ends and
     /// the latest window can come back.
     pub unloaded: bool,
+    /// What the last row about a retry says, which the next one replaces.
+    pub retried: Option<String>,
 }
 
 impl Session {

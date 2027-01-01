@@ -5,6 +5,7 @@
 //! The host then sends the new keymap, and [`KeysOverlay::refresh`]
 //! shows it.
 
+use kage_client::wire::sentence;
 use kage_core::keymap::{
     ACTIONS, Entry, Key, KeyCode as Code, Keymap, Mode, Mods, OWNER_CONFIG, OWNER_DEFAULTS, Rhs,
     display_keys, find_action,
@@ -499,14 +500,6 @@ fn action_name(name: &str) -> String {
     let doc = find_action(name).map_or(name, |action| action.doc);
     let first = doc.split_once(". ").map_or(doc, |(first, _)| first);
     first.trim_end_matches('.').to_owned()
-}
-
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
 }
 
 /// What a key outside the keymap does.

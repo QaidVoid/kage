@@ -565,7 +565,7 @@ fn a_failed_compaction_closes_the_compacting_indicator() {
         "the failure must close the indicator"
     );
     assert!(
-        last_block_text(&buffer).contains("compaction failed: provider error: HTTP 503"),
+        last_block_text(&buffer).contains("Compaction failed: provider error: HTTP 503"),
         "{}",
         last_block_text(&buffer)
     );

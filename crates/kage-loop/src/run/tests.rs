@@ -2100,7 +2100,7 @@ fn retries_are_bounded_then_surface_the_error() {
 }
 
 #[test]
-fn an_exhausted_rate_limit_carries_the_upstream_body() {
+fn an_exhausted_rate_limit_carries_the_message_of_the_server() {
     let json = "{\"error\":{\"message\":\"quota exceeded, retries today: 4\"}}";
     let rate_limited = vec![Err(kage_provider::ProviderError::RateLimited {
         retry_after: None,
@@ -2129,10 +2129,10 @@ fn an_exhausted_rate_limit_carries_the_upstream_body() {
     assert_eq!(
         res,
         Err(LoopError::RateLimited {
-            message: json.to_owned(),
+            message: "quota exceeded, retries today: 4".to_owned(),
             retry_after_secs: None,
         }),
-        "the upstream body must reach the user verbatim"
+        "the details of the quota must reach the user"
     );
 }
 

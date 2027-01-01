@@ -15,7 +15,8 @@
 
 use kage_client::wire::{
     ChangedFiles, ContentBlock, FsListResult, FsOp, FsReadResult, NoticeTone, PermissionOption,
-    PermissionOptionKind, PromptRef, RewindWhat, SessionConfigOption, UiCommand, UiCompletion,
+    PermissionOptionKind, PromptDelivery, PromptRef, RewindWhat, SessionConfigOption, UiCommand,
+    UiCompletion,
 };
 use kage_client::{
     Change, Client, Draft, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
@@ -922,6 +923,37 @@ impl Store {
         *kept = prompt.above(std::mem::take(kept));
     }
 
+    /// Puts `prompt`, which never reached the model of `session`, back
+    /// into that session's composer, above what was typed there since.
+    fn return_prompt(&mut self, session: &str, prompt: &[ContentBlock]) {
+        let prompt = Draft::from_blocks(prompt);
+        if self.active.as_deref() == Some(session) {
+            let kept = self.returned_prompt.take().unwrap_or_default();
+            self.returned_prompt = Some(prompt.above(kept));
+        } else {
+            let kept = self.state().session(session).and_then(|s| s.draft.clone());
+            let draft = prompt.above(kept.unwrap_or_default());
+            self.client.set_draft(session, draft);
+        }
+        self.note(
+            NoticeTone::Info,
+            "Your message did not reach the model, so it is back in the prompt box.",
+        );
+    }
+
+    /// Whether kage can be reached. When it cannot, says so, and the prompt
+    /// stays where it was typed.
+    pub fn reachable(&mut self) -> bool {
+        let live = self.connect.is_connected();
+        if !live {
+            self.note(
+                NoticeTone::Warn,
+                "kage is not connected right now. Send this again once it is back.",
+            );
+        }
+        live
+    }
+
     /// Attaches to the packages of what is on screen when that changed:
     /// the open session's own, else the project's. A session that is still
     /// loading, read-only here or run by an external agent has none of its
@@ -1338,6 +1370,10 @@ impl Store {
                 Change::UiCompletions { request, items } => {
                     self.settle_completion(*request, items);
                 }
+                Change::PromptReturned {
+                    session_id,
+                    content,
+                } => self.return_prompt(session_id, content),
                 Change::Failed { request, error } => {
                     self.settle_completion(*request, &[]);
                     self.prefs_answered(*request, Some(&error.message));
@@ -3180,6 +3216,14 @@ impl Store {
         self.withdraw_queued(index)
     }
 
+    /// Takes the newest steer the run did not read yet back into the
+    /// composer, once the host confirms that it still waits there.
+    pub fn edit_steer(&mut self) {
+        if let Some(session) = self.active.clone() {
+            self.client.withdraw_prompt(&session, PromptDelivery::Steer);
+        }
+    }
+
     /// Sends the queued prompt at `index` of the active session as a
     /// steer on the run in flight.
     pub fn steer_queued(&mut self, index: usize) -> Result<u64, SteerError> {
@@ -4953,6 +4997,28 @@ mod tests {
             "reject"
         );
         assert_eq!(sent[1].to_value()["params"]["value"], "ask");
+    }
+
+    #[test]
+    fn a_message_the_model_never_read_returns_to_its_own_session() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        store.set_active("s1");
+        let _ = store.submit("go");
+        store.steer("also the docs").expect("the run takes a steer");
+        let stopped = Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({"sessionId": "s1", "update": {
+                "sessionUpdate": "_kage/prompt_withdrawn", "delivery": "steer",
+                "content": [{"type": "text", "text": "also the docs"}],
+            }}),
+        };
+        store.set_active("s2");
+        store.absorb(stopped);
+        assert!(store.take_returned_prompt().is_none(), "s2 is on screen");
+        let draft = store.state().session("s1").unwrap().draft.clone();
+        assert_eq!(draft.unwrap().text, "also the docs");
     }
 
     #[test]

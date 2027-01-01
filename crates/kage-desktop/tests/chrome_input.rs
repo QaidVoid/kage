@@ -5,7 +5,7 @@ use std::rc::Rc;
 use kage_client::{Frame, RequestId};
 use kage_desktop::prefs::Prefs;
 use kage_desktop::store::Store;
-use kage_desktop::transport::Event;
+use kage_desktop::transport::{Event, State};
 use kage_desktop::ui::bridge::AppState;
 use kage_desktop::ui::overlays::Splash;
 use kage_desktop::ui::{root_view, theme::theme_for};
@@ -64,6 +64,7 @@ fn shell_of_engine(version: Option<&str>) -> (App, Rc<AppState>) {
         group_by_project: true,
         ..Prefs::default()
     });
+    store.set_connect(State::Connected);
     if let Some(version) = version {
         store.handshake(false);
         let (asked, _) = request(store.take_outgoing(), "initialize");

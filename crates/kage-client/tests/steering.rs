@@ -108,13 +108,19 @@ fn an_autonomous_child_accepts_explicit_steering_between_provider_turns() {
     let session = client.state().session("child").unwrap();
     assert!(!session.running, "a steer does not own the autonomous run");
     assert!(session.queue.is_empty());
-    let Some(TranscriptItem::User { content, steered }) = session.items.last() else {
+    assert_eq!(session.steers.len(), 1, "it waits for the next turn");
+    let waiting = session.items.len();
+
+    answer(&mut client, id, false);
+    let turn = json!({"sessionUpdate": "_kage/turn", "phase": "start"});
+    update(&mut client, "child", &turn);
+    let session = client.state().session("child").unwrap();
+    assert!(session.steers.is_empty());
+    let Some(TranscriptItem::User { content, steered }) = session.items.get(waiting) else {
         panic!("expected the client's own user transcript row");
     };
     assert_eq!(content, &text("check the tests too"));
     assert!(*steered);
-
-    answer(&mut client, id, false);
     assert!(!client.state().session("child").unwrap().running);
     assert!(client.steer("child", text("keep going")).is_ok());
 }

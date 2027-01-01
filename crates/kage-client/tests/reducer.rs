@@ -76,6 +76,10 @@ fn sent_and_steered_prompts_are_recorded_as_user_rows() {
     assert_eq!(queued, PromptOutcome::Queued);
 
     let items = &client.state().session("s1").unwrap().items;
+    assert_eq!(items.len(), 1, "the others wait: {items:#?}");
+    let turn = json!({"sessionUpdate": "_kage/turn", "phase": "start"});
+    client.handle(update("s1", &turn));
+    let items = &client.state().session("s1").unwrap().items;
     assert_eq!(
         items.len(),
         2,
@@ -431,8 +435,8 @@ fn reinitializing_drops_the_old_connections_pending_request() {
         "the old pending request is gone: {changes:?}"
     );
     assert!(
-        client.state().session("s1").is_none(),
-        "the old answer does not recreate the session"
+        !client.state().session("s1").is_some_and(|s| s.running),
+        "the old answer does not bring the run back"
     );
 }
 

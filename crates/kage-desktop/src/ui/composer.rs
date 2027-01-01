@@ -871,7 +871,10 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
         }
         let trimmed = prompt.text.trim().to_owned();
         prompt.text.clone_from(&trimmed);
-        if trimmed.is_empty() || store.borrow().active_read_only().is_some() {
+        if trimmed.is_empty()
+            || store.borrow().active_read_only().is_some()
+            || !store.borrow_mut().reachable()
+        {
             return;
         }
         let mut cleared = true;

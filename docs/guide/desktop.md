@@ -62,7 +62,10 @@ moment it arrives.
 A prompt you send while a run is on waits in a list over the prompt box
 and goes out when the run ends. Each waiting prompt has three buttons:
 **Send now** hands it to the run at its next step, **Edit** takes it back
-into the prompt box and **Remove** drops it.
+into the prompt box and **Remove** drops it. A prompt you hand to the run
+stays in the list until the run has read it. When you stop the run before
+that, or the connection to kage is lost on the way, the prompt goes back
+into the prompt box.
 
 A new session starts with the model and thinking level of the last one,
 or the ones you pick on the new session screen, and with the permission

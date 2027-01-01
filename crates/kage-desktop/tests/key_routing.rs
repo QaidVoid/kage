@@ -6,6 +6,7 @@ use kage_client::Frame;
 use kage_client::wire::NoticeTone;
 use kage_desktop::prefs::Prefs;
 use kage_desktop::store::Store;
+use kage_desktop::transport::State;
 use kage_desktop::ui::bridge::AppState;
 use kage_desktop::ui::pickers::{PICKER_MODE, PICKER_MODEL};
 use kage_desktop::ui::root_view;
@@ -19,6 +20,7 @@ use smudge::text::TextDocument;
 fn conversation(prefs: Prefs) -> (App, Rc<AppState>) {
     TextSystem::bundled_only().install();
     let mut store = Store::empty().with_prefs(prefs);
+    store.set_connect(State::Connected);
     store.new_session();
     let request = store
         .take_outgoing()

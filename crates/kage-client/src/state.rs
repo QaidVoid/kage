@@ -246,6 +246,11 @@ pub struct Session {
     /// Prompts held back because a run was in flight and the agent
     /// cannot steer, oldest first.
     pub queue: Vec<QueuedPrompt>,
+    /// Steers sent to the run in flight that it did not read yet, oldest
+    /// first. They join the transcript with its next turn.
+    pub steers: Vec<PendingSteer>,
+    /// Prompts a lost connection left without an answer.
+    pub unconfirmed: Vec<Unconfirmed>,
     /// Whether a prompt the client sent is still unanswered.
     pub running: bool,
     /// Whether a `_kage/turn` started and has not ended yet.
@@ -374,6 +379,85 @@ impl Session {
         }
         let output = self.usage.tokens.map(|tokens| tokens.output);
         self.incoming = started.then(|| Received::since(output));
+    }
+
+    /// Puts the waiting steers into the transcript: the run reads them as
+    /// its next turn starts.
+    pub(crate) fn take_steers(&mut self) -> bool {
+        let taken = !self.steers.is_empty();
+        self.items
+            .extend(self.steers.drain(..).map(|steer| TranscriptItem::User {
+                content: crate::paste::shown(&steer.prompt),
+                steered: true,
+            }));
+        taken
+    }
+
+    /// Takes back the newest steer with the text of `prompt` that the
+    /// agent did not read. One that stood in the transcript already, since
+    /// a turn started while it was under way, leaves it.
+    pub(crate) fn withdraw_steer(&mut self, prompt: &[ContentBlock]) -> Option<Vec<ContentBlock>> {
+        let text = first_text(prompt);
+        let waiting = |steer: &PendingSteer| first_text(&steer.prompt) == text;
+        if let Some(at) = self.steers.iter().rposition(waiting) {
+            return Some(self.steers.remove(at).prompt);
+        }
+        let at = self.items.iter().rposition(|item| {
+            matches!(item, TranscriptItem::User { content, steered: true }
+                if first_text(content) == first_text(&crate::paste::shown(prompt)))
+        })?;
+        self.items.remove(at);
+        Some(prompt.to_vec())
+    }
+
+    /// Notes that the answers to `prompts` are lost with the connection,
+    /// oldest first.
+    pub(crate) fn leave_unconfirmed(&mut self, prompts: Vec<Vec<ContentBlock>>) {
+        let same: Vec<String> = prompts.iter().map(|prompt| shown_text(prompt)).collect();
+        let counted = self.trailing(&same);
+        let unconfirmed = prompts.into_iter().zip(&same).map(|(prompt, text)| {
+            let sent = same.iter().filter(|other| *other == text).count();
+            let all = counted.iter().filter(|other| *other == text).count();
+            Unconfirmed {
+                before: all.saturating_sub(sent),
+                prompt,
+            }
+        });
+        self.unconfirmed = unconfirmed.collect();
+    }
+
+    /// Takes the unconfirmed prompts that the transcript, which the agent
+    /// sent again, does not hold: they never reached it.
+    pub(crate) fn take_lost(&mut self) -> Vec<Vec<ContentBlock>> {
+        let unconfirmed = std::mem::take(&mut self.unconfirmed);
+        let same: Vec<String> = unconfirmed
+            .iter()
+            .map(|sent| shown_text(&sent.prompt))
+            .collect();
+        let mut held = self.trailing(&same);
+        let mut lost = Vec::new();
+        for (sent, text) in unconfirmed.into_iter().zip(&same) {
+            let all = held.iter().filter(|other| *other == text).count();
+            match held.iter().position(|other| other == text) {
+                Some(at) if all > sent.before => {
+                    held.remove(at);
+                }
+                _ => lost.push(sent.prompt),
+            }
+        }
+        lost
+    }
+
+    /// The texts of the prompts at the end of the transcript, back to the
+    /// last one that is not among `texts`.
+    fn trailing(&self, texts: &[String]) -> Vec<String> {
+        let prompts = self.items.iter().rev().filter_map(|item| match item {
+            TranscriptItem::User { content, .. } => {
+                Some(first_text(content).unwrap_or_default().to_owned())
+            }
+            _ => None,
+        });
+        prompts.take_while(|text| texts.contains(text)).collect()
     }
 
     /// An empty session record for `id`.
@@ -759,6 +843,25 @@ pub struct QueuedPrompt {
     pub prompt: Vec<ContentBlock>,
 }
 
+/// A steer the run in flight did not read yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingSteer {
+    /// The request that sent it.
+    pub request: u64,
+    /// The prompt content.
+    pub prompt: Vec<ContentBlock>,
+}
+
+/// A prompt whose answer was lost with the connection, so only the
+/// transcript the agent sends again tells whether it arrived.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unconfirmed {
+    /// The prompt content.
+    pub prompt: Vec<ContentBlock>,
+    /// How many prompts with the same text stood right before it.
+    pub before: usize,
+}
+
 /// One subagent of a session. The first `subagent_update` for an id
 /// announces it; later updates change the fields they carry.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1040,9 +1143,21 @@ impl ToolCallItem {
 /// The first text block of a prompt item.
 fn prompt_text(item: &TranscriptItem) -> Option<&str> {
     match item {
-        TranscriptItem::User { content, .. } => content.iter().find_map(ContentBlock::as_text),
+        TranscriptItem::User { content, .. } => first_text(content),
         _ => None,
     }
+}
+
+/// The first text block of a prompt.
+fn first_text(prompt: &[ContentBlock]) -> Option<&str> {
+    prompt.iter().find_map(ContentBlock::as_text)
+}
+
+/// The first text of a prompt as the transcript shows it.
+fn shown_text(prompt: &[ContentBlock]) -> String {
+    first_text(&crate::paste::shown(prompt))
+        .unwrap_or_default()
+        .to_owned()
 }
 
 #[cfg(test)]

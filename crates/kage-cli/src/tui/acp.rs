@@ -2384,6 +2384,7 @@ impl Pump {
             | Change::Options { .. }
             | Change::Plugins { .. }
             | Change::Prepended { .. }
+            | Change::PromptReturned { .. }
             | Change::Replaced { .. }
             | Change::ProviderDirectory { .. }
             | Change::Registry { .. }
@@ -6874,30 +6875,38 @@ mod tests {
         let (mut pump, app, _dialogs, _feed, dir) = test_pump();
         advertise_steering(&mut pump);
         let child = announced_child(&mut pump, &app, &Value::Null);
-        let _ = app.try_iter().count();
-        pump.handle(RunRequest::Submit {
-            text: "steer this child".to_owned(),
-            images: Vec::new(),
-            pastes: Box::default(),
-            queue: false,
-            session: Some(child),
-        });
-        let sent = pump.store.take_outgoing();
-        let prompt = request_id(&sent, "session/prompt");
-        for frame in &sent {
-            pump.observe_outgoing(frame);
-        }
-        let echoes: Vec<_> = app
-            .try_iter()
-            .filter(|envelope| {
-                matches!(
-                    envelope.event,
-                    kage_core::protocol::Event::Loop(LoopEvent::MessageAppended { .. })
-                )
-            })
-            .collect();
-        assert_eq!(echoes.len(), 1);
-        assert_eq!(echoes[0].session, child);
+        let steer = |pump: &mut Pump| {
+            pump.handle(RunRequest::Submit {
+                text: "steer this child".to_owned(),
+                images: Vec::new(),
+                pastes: Box::default(),
+                queue: false,
+                session: Some(child),
+            });
+            let sent = pump.store.take_outgoing();
+            for frame in &sent {
+                pump.observe_outgoing(frame);
+            }
+            request_id(&sent, "session/prompt")
+        };
+        let echoes = || {
+            let appended = app.try_iter().filter(|envelope| {
+                let event = &envelope.event;
+                envelope.session == child
+                    && matches!(
+                        event,
+                        kage_core::protocol::Event::Loop(LoopEvent::MessageAppended { .. })
+                    )
+            });
+            appended.count()
+        };
+        steer(&mut pump);
+        assert_eq!(echoes(), 0, "the child did not read it yet");
+        let turn = serde_json::json!({"sessionUpdate": "_kage/turn", "phase": "start"});
+        child_update(&mut pump, &turn);
+        assert_eq!(echoes(), 1);
+
+        let prompt = steer(&mut pump);
         pump.absorb(Frame::Failure {
             id: prompt,
             error: RpcError::new(-32603, "child busy"),

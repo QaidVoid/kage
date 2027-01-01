@@ -1,5 +1,6 @@
-//! The prompts waiting for the run in flight to end, listed over the
-//! composer with what can be done about each one.
+//! The prompts that wait for the run in flight, listed over the composer
+//! with what can be done about each one: those its next step reads, then
+//! those sent when it ends.
 
 use std::rc::Rc;
 
@@ -19,10 +20,24 @@ const ROWS_SHOWN: f32 = 4.5;
 /// One waiting prompt as its row shows it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Waiting {
-    index: usize,
     text: String,
-    /// Whether the run in flight can take the prompt right away.
-    steers: bool,
+    place: Place,
+}
+
+/// Where a waiting prompt is held.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Place {
+    /// With the host, for the next step of the run.
+    Steer {
+        /// Whether it is the newest one, which the host gives back first.
+        newest: bool,
+    },
+    /// With this client, until the run ends.
+    Queue {
+        index: usize,
+        /// Whether the run in flight can take the prompt right away.
+        steers: bool,
+    },
 }
 
 fn waiting(store: &StoreCell) -> Vec<Waiting> {
@@ -32,16 +47,20 @@ fn waiting(store: &StoreCell) -> Vec<Waiting> {
     };
     let steers =
         session.running && data.state().steer_available() && data.active_external_agent().is_none();
-    session
-        .queue
-        .iter()
-        .enumerate()
-        .map(|(index, queued)| {
-            let text = Draft::from_blocks(&queued.prompt).text;
+    let newest = session.steers.len().saturating_sub(1);
+    let steered = session.steers.iter().enumerate().map(|(index, steer)| {
+        let newest = index == newest;
+        (&steer.prompt, Place::Steer { newest })
+    });
+    let queued = session.queue.iter().enumerate();
+    let queued = queued.map(|(index, queued)| (&queued.prompt, Place::Queue { index, steers }));
+    steered
+        .chain(queued)
+        .map(|(prompt, place)| {
+            let text = Draft::from_blocks(prompt).text;
             Waiting {
-                index,
                 text: text.split_whitespace().collect::<Vec<_>>().join(" "),
-                steers,
+                place,
             }
         })
         .collect()
@@ -64,7 +83,7 @@ pub(super) fn queue_view(
             any_store
                 .borrow()
                 .active_session()
-                .is_some_and(|session| !session.queue.is_empty())
+                .is_some_and(|session| !session.queue.is_empty() || !session.steers.is_empty())
         },
         move || {
             let (list_store, row_store) = (Rc::clone(&store), Rc::clone(&store));
@@ -99,7 +118,7 @@ pub(super) fn queue_view(
                             height: 4.0,
                         })
                         .child(
-                            label("Queued, sent when the run ends")
+                            label("Waiting")
                                 .font_size(11.0)
                                 .text_color(KAGE_FAINT)
                                 .padding_xy(Size {
@@ -119,7 +138,10 @@ pub(super) fn queue_view(
 }
 
 fn waiting_row(store: &Rc<StoreCell>, composer: &FocusTarget, prompt: &Waiting) -> Element<Panel> {
-    let index = prompt.index;
+    let when = match prompt.place {
+        Place::Steer { .. } => "Read at the next step",
+        Place::Queue { .. } => "Sent when this run ends",
+    };
     let mut line = row()
         .width(pct(100.0))
         .height(px(ROW_H))
@@ -140,22 +162,36 @@ fn waiting_row(store: &Rc<StoreCell>, composer: &FocusTarget, prompt: &Waiting) 
                 .min_width(px(0.0))
                 .grow(1.0)
                 .shrink(1.0),
+        )
+        .child(
+            label(when)
+                .font_size(11.0)
+                .text_color(KAGE_FAINT)
+                .max_lines(Some(1))
+                .shrink(0.0),
         );
-    if prompt.steers {
-        line = line.child(action("Send now", store, move |store| {
-            let _ = store.steer_queued(index);
-        }));
-    }
-    line.child(action("Edit", store, {
-        let composer = composer.clone();
-        move |store| {
-            store.edit_queued(index);
+    let composer = composer.clone();
+    match prompt.place {
+        Place::Steer { newest: false } => line,
+        Place::Steer { newest: true } => line.child(action("Edit", store, move |store| {
+            store.edit_steer();
             composer.request_focus(None);
+        })),
+        Place::Queue { index, steers } => {
+            if steers {
+                line = line.child(action("Send now", store, move |store| {
+                    let _ = store.steer_queued(index);
+                }));
+            }
+            line.child(action("Edit", store, move |store| {
+                store.edit_queued(index);
+                composer.request_focus(None);
+            }))
+            .child(action("Remove", store, move |store| {
+                store.withdraw_queued(index);
+            }))
         }
-    }))
-    .child(action("Remove", store, move |store| {
-        store.withdraw_queued(index);
-    }))
+    }
 }
 
 fn action(

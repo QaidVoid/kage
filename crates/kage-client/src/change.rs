@@ -124,6 +124,16 @@ pub enum Change {
         /// The original prompt, including its attachments.
         content: Vec<ContentBlock>,
     },
+    /// A prompt or steer this client sent never reached the model: the run
+    /// was stopped before it read the steer, or the connection was lost on
+    /// the way. It is out of the transcript, so the user can send it again.
+    /// Of several, the newest comes first.
+    PromptReturned {
+        /// The session it was sent to.
+        session_id: String,
+        /// The prompt, including its attachments.
+        content: Vec<ContentBlock>,
+    },
     /// A `_kage/session/fork` answer arrived: `to` is a new recorded
     /// session copied from `from`, ready to open.
     Forked {
@@ -360,6 +370,7 @@ impl Change {
             Self::Fs { session_id, .. }
             | Self::Exported { session_id, .. }
             | Self::PromptWithdrawn { session_id, .. }
+            | Self::PromptReturned { session_id, .. }
             | Self::Undone { session_id, .. }
             | Self::Restored { session_id, .. }
             | Self::Rewound { session_id, .. }

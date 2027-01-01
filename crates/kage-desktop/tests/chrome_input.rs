@@ -627,6 +627,29 @@ fn show_plan(app: &mut App, state: &AppState, id: u64) {
 }
 
 #[test]
+fn compact_now_works_once_the_run_it_was_opened_in_ends() {
+    let (mut app, state) = shell();
+    state.store.borrow_mut().prompt("Take your time");
+    let (run, _) = request(state.store.borrow_mut().take_outgoing(), "session/prompt");
+    state.refresh();
+    state.gauge_open.set(true);
+    app.frame();
+    app.frame();
+    assert!(shows(&app, "Wait until the run ends to compact."));
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: run,
+        result: json!({"stopReason": "end_turn"}),
+    }));
+    app.frame();
+    app.frame();
+    click(&mut app, "Compact now");
+    request(
+        state.store.borrow_mut().take_outgoing(),
+        "_kage/session/compact",
+    );
+}
+
+#[test]
 fn an_ask_of_an_agent_marks_its_session_and_the_folded_project() {
     let (mut app, state) = shell();
     let marks = |app: &App| {

@@ -941,15 +941,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     };
     let gauge_view_store = Rc::clone(&store);
     let gauge_view_rows = rows.clone();
-    let gauge_view = move || {
-        gauge_view(
-            &gauge_view_store,
-            &gauge_view_rows,
-            COMPACT_LABEL,
-            COMPACT_NOTE,
-        )
-        .into_any()
-    };
+    let gauge_view = move || gauge_view(&gauge_view_store, &gauge_view_rows).into_any();
 
     let picker = state.picker_open.clone();
     let query = state.picker_query.clone();
@@ -1527,7 +1519,7 @@ pub fn tokens(used: u64) -> String {
 }
 
 /// One row of gauge statistics: a label and its value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GaugeStat {
     pub label: &'static str,
     pub value: String,
@@ -1919,62 +1911,99 @@ pub(super) fn above_card(child: impl IntoElement) -> Element<Panel> {
 pub fn gauge_view(
     store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<super::bridge::TranscriptRow>>,
-    compact_label: &str,
-    compact_note: &str,
-) -> Element<Panel> {
-    let _ = rows.get();
-    let data = store.borrow();
-    let session = data.active_session();
-    let (used, size) = session.map_or((0, 0), |session| (session.usage.used, session.usage.size));
+) -> Element<Slot> {
+    let (read, rows) = (Rc::clone(store), rows.clone());
+    let store = Rc::clone(store);
+    for_each(
+        move || {
+            rows.with(|_| ());
+            vec![GaugeFacts::of(&read.borrow())]
+        },
+        Clone::clone,
+        move |facts| gauge_card(&store, &facts),
+    )
+}
+
+/// What the context popover shows, so it follows a run while it is open.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct GaugeFacts {
+    used: u64,
+    size: u64,
+    stats: Vec<GaugeStat>,
+    /// Why the context cannot be compacted now, when it cannot.
+    busy: Option<&'static str>,
+}
+
+impl GaugeFacts {
+    fn of(data: &Store) -> Self {
+        let session = data.active_session();
+        let (used, size) =
+            session.map_or((0, 0), |session| (session.usage.used, session.usage.size));
+        let model = session
+            .and_then(|session| {
+                session
+                    .config_options
+                    .iter()
+                    .find(|option| option.id == "model")
+                    .and_then(|option| {
+                        option
+                            .options
+                            .iter()
+                            .find(|choice| choice.value == option.current_value)
+                            .map(|choice| choice.name.clone())
+                    })
+            })
+            .unwrap_or_else(|| "unknown".to_owned());
+        let cost = data
+            .active_id()
+            .and_then(|id| crate::cost::tree_label(data, id, 2))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let turns = session.map_or(0, |session| {
+            session
+                .items
+                .iter()
+                .filter(|item| matches!(item, kage_client::TranscriptItem::User { .. }))
+                .count()
+        });
+        let messages = session.map_or(0, |session| {
+            session
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item,
+                        kage_client::TranscriptItem::User { .. }
+                            | kage_client::TranscriptItem::Assistant { .. }
+                    )
+                })
+                .count()
+        });
+        let stats = gauge_stats(
+            turns,
+            messages,
+            Some(cost),
+            Some(model),
+            session.and_then(|session| session.usage.tokens),
+        );
+        let busy = session.and_then(|session| match session {
+            session if session.compacting => Some("Compacting now."),
+            session if session.in_flight() => Some("Wait until the run ends to compact."),
+            _ => None,
+        });
+        Self {
+            used,
+            size,
+            stats,
+            busy,
+        }
+    }
+}
+
+fn gauge_card(store: &Rc<StoreCell>, facts: &GaugeFacts) -> Element<Panel> {
+    let &GaugeFacts { used, size, .. } = facts;
     let fill = fill_fraction(used, size);
     let hot = compacts_soon(fill);
     let percent = fill_percent(used, size);
-    let model = session
-        .and_then(|session| {
-            session
-                .config_options
-                .iter()
-                .find(|option| option.id == "model")
-                .and_then(|option| {
-                    option
-                        .options
-                        .iter()
-                        .find(|choice| choice.value == option.current_value)
-                        .map(|choice| choice.name.clone())
-                })
-        })
-        .unwrap_or_else(|| "unknown".to_owned());
-    let cost = data
-        .active_id()
-        .and_then(|id| crate::cost::tree_label(&data, id, 2))
-        .unwrap_or_else(|| "unknown".to_owned());
-    let turns = session.map_or(0, |session| {
-        session
-            .items
-            .iter()
-            .filter(|item| matches!(item, kage_client::TranscriptItem::User { .. }))
-            .count()
-    });
-    let messages = session.map_or(0, |session| {
-        session
-            .items
-            .iter()
-            .filter(|item| {
-                matches!(
-                    item,
-                    kage_client::TranscriptItem::User { .. }
-                        | kage_client::TranscriptItem::Assistant { .. }
-                )
-            })
-            .count()
-    });
-    let stats = gauge_stats(
-        turns,
-        messages,
-        Some(cost),
-        Some(model),
-        session.and_then(|session| session.usage.tokens),
-    );
     let tint = if hot {
         ColorToken::WARNING
     } else {
@@ -2010,7 +2039,7 @@ pub fn gauge_view(
             width: 8.0,
             height: 10.0,
         });
-    for stat in stats {
+    for stat in facts.stats.clone() {
         grid = grid.child(
             column()
                 .gap(Size {
@@ -2027,8 +2056,7 @@ pub fn gauge_view(
         (KAGE_FILL, KAGE_MUTED)
     };
     let compact_store = Rc::clone(store);
-    let running = session.is_some_and(|session| session.in_flight());
-    let mut compact = button("")
+    let compact = button("")
         .padding_xy(Size {
             width: 9.0,
             height: 5.0,
@@ -2037,7 +2065,7 @@ pub fn gauge_view(
         .border(1.0)
         .border_color(KAGE_LINE)
         .corner_radius(8.0)
-        .accessible_label(compact_label.to_owned())
+        .accessible_label(COMPACT_LABEL)
         .child(
             row()
                 .gap(Size {
@@ -2046,13 +2074,14 @@ pub fn gauge_view(
                 })
                 .align_items(Align::Center)
                 .child(icon("layers", KAGE_INK, 12.0))
-                .child(label(compact_label.to_owned()).font_size(12.0)),
-        );
-    if !running {
-        compact = compact.cursor(Cursor::Pointer).on_press(move || {
+                .child(label(COMPACT_LABEL).font_size(12.0)),
+        )
+        .disabled(facts.busy.is_some())
+        .opacity(if facts.busy.is_some() { 0.5 } else { 1.0 })
+        .cursor(Cursor::Pointer)
+        .on_press(move || {
             compact_store.borrow_mut().compact();
         });
-    }
 
     column()
         .width(px(GAUGE_W))
@@ -2136,7 +2165,7 @@ pub fn gauge_view(
                     height: 0.0,
                 })
                 .child(
-                    label(compact_note.to_owned())
+                    label(facts.busy.unwrap_or(COMPACT_NOTE))
                         .font_size(11.0)
                         .text_color(KAGE_FAINT)
                         .grow(1.0)

@@ -1,5 +1,6 @@
 //! Click the desktop chrome through the mounted shell's pointer routing.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use kage_client::wire::BlobContent;
@@ -12,6 +13,7 @@ use kage_desktop::ui::overlays::Splash;
 use kage_desktop::ui::{root_view, theme::theme_for};
 use serde_json::json;
 use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::channel::UiSender;
 use smudge::core::clipboard::{Clipboard, MemoryClipboard, PastedImage, Reading};
 use smudge::core::dropped_file::DroppedFile;
 use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
@@ -113,6 +115,12 @@ fn shell_of_engine(version: Option<&str>) -> (App, Rc<AppState>) {
 }
 
 fn click_at(app: &mut App, x: f32, y: f32) {
+    press_at(app, x, y);
+    app.frame();
+}
+
+/// Clicks without drawing a frame after it.
+fn press_at(app: &mut App, x: f32, y: f32) {
     let position = Point { x, y };
     app.handle_event(InputEvent::PointerMoved {
         pointer: smudge::core::input::Pointer::MOUSE,
@@ -128,7 +136,6 @@ fn click_at(app: &mut App, x: f32, y: f32) {
         position,
         button: PointerButton::Primary,
     });
-    app.frame();
 }
 
 fn shows(app: &App, name: &str) -> bool {
@@ -1499,6 +1506,72 @@ fn a_pasted_image_goes_along_with_or_without_words() {
     app.frame();
     assert_eq!(state.composer_text.get().to_string(), "cells of a sheet");
     assert!(!shows(&app, LINE));
+}
+
+type ImageAnswer = UiSender<Option<PastedImage>>;
+
+/// An image another program hands over only when the test asks it to.
+struct LateImage(Rc<RefCell<Option<ImageAnswer>>>);
+
+impl Clipboard for LateImage {
+    fn get(&mut self) -> Option<String> {
+        None
+    }
+
+    fn set(&mut self, _text: String) {}
+
+    fn read_image(&mut self, _types: &'static [&'static str]) -> Reading<PastedImage> {
+        let answer = Rc::clone(&self.0);
+        Reading::Waits(Box::new(move |sender| {
+            answer.replace(Some(sender));
+        }))
+    }
+}
+
+#[test]
+fn a_late_image_goes_to_the_prompt_it_was_pasted_into() {
+    let (mut app, state) = shell();
+    let answer = Rc::default();
+    app.set_clipboard(Box::new(LateImage(Rc::clone(&answer))));
+    state.composer_focus.request_focus(None);
+    app.frame();
+    chord(&mut app, "v");
+    app.frame();
+    click(&mut app, SECOND_PROMPT);
+    let answer = answer.borrow_mut().take().expect("the paste asks for it");
+    let _ = answer.send(Some(PastedImage::Encoded(PNG.to_vec())));
+    app.frame();
+    app.frame();
+    assert!(state.draft.get().images.is_empty());
+    click(&mut app, FIRST_PROMPT);
+    assert_eq!(state.draft.get().images.len(), 1);
+}
+
+#[test]
+fn two_presses_on_remove_take_one_image_out() {
+    let (mut app, state) = shell();
+    let image = |data: &str| BlobContent {
+        data: data.to_owned(),
+        mime_type: "image/png".to_owned(),
+        uri: None,
+    };
+    state.draft.set(Draft {
+        images: vec![image("AAAA"), image("AAAAAAAA")],
+        ..Draft::default()
+    });
+    app.frame();
+    for left in [1, 0] {
+        let mut nodes = app.semantics_nodes().into_iter();
+        let bounds = nodes
+            .find(|node| node.label.as_deref() == Some("Remove"))
+            .expect("each image can be removed")
+            .bounds;
+        for _ in 0..2 {
+            press_at(&mut app, bounds.x0 + 4.0, bounds.y0 + 4.0);
+        }
+        app.frame();
+        assert_eq!(state.draft.get().images.len(), left);
+    }
 }
 
 #[test]

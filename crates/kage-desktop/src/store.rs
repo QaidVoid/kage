@@ -3504,16 +3504,32 @@ impl Store {
         if left.is_none() && opened == self.active {
             return None;
         }
-        match left {
-            Some(id) => {
-                self.client.set_draft(&id, shown());
-            }
-            None => self.welcome_draft = shown(),
-        }
+        self.keep_draft(left.as_deref(), shown());
         Some(match &self.active {
             Some(id) => self.state().draft(id).cloned().unwrap_or_default(),
             None => std::mem::take(&mut self.welcome_draft),
         })
+    }
+
+    /// The draft kept for `session`, or for the welcome pane, while the
+    /// composer shows another one.
+    #[must_use]
+    pub fn kept_draft(&self, session: Option<&str>) -> Draft {
+        match session {
+            Some(id) => self.state().draft(id).cloned().unwrap_or_default(),
+            None => self.welcome_draft.clone(),
+        }
+    }
+
+    /// Keeps `draft` for `session`, or for the welcome pane, until the
+    /// composer shows it.
+    pub fn keep_draft(&mut self, session: Option<&str>, draft: Draft) {
+        match session {
+            Some(id) => {
+                self.client.set_draft(id, draft);
+            }
+            None => self.welcome_draft = draft,
+        }
     }
 
     /// Why the active session is read-only here, when another kage

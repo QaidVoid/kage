@@ -321,9 +321,10 @@ impl ComposerDraft {
     /// which is what the prompt field pastes itself.
     pub(super) fn paste_image(&self, store: &Rc<StoreCell>) {
         let (draft, store) = (self.clone(), Rc::clone(store));
+        let into = store.borrow().drafted().map(str::to_owned);
         clipboard::read(move |text| {
             if text.is_none_or(|text| text.is_empty()) {
-                draft.read_image(&store, |_| ());
+                draft.read_image(into, &store, |_| ());
             }
         });
     }
@@ -331,24 +332,33 @@ impl ComposerDraft {
     /// Adds the image on the clipboard to the prompt, or says how to add
     /// one when there is none.
     pub(super) fn add_copied_image(&self, store: &Rc<StoreCell>) {
-        self.read_image(store, |store| {
+        let into = store.borrow().drafted().map(str::to_owned);
+        self.read_image(into, store, |store| {
             store
                 .borrow_mut()
                 .note(NoticeTone::Info, format!("{ADD_IMAGE}."));
         });
     }
 
-    /// Reads the image on the clipboard into the prompt, or runs `none`
-    /// without one. The application owns the read, because the menu that
-    /// starts it can be gone before another program hands its image over.
-    fn read_image(&self, store: &Rc<StoreCell>, none: impl FnOnce(&StoreCell) + 'static) {
+    /// Reads the image on the clipboard into the prompt of the session
+    /// `into`, or runs `none` without one. The application owns the read,
+    /// because the menu that starts it can be gone before another program
+    /// hands its image over.
+    fn read_image(
+        &self,
+        into: Option<String>,
+        store: &Rc<StoreCell>,
+        none: impl FnOnce(&StoreCell) + 'static,
+    ) {
         let Some(root) = Owner::app_root() else {
             return;
         };
         let (draft, store) = (self.clone(), Rc::clone(store));
         root.with(|| {
             clipboard::read_image(IMAGE_TYPES, move |image| match image {
-                Some(PastedImage::Encoded(bytes)) => draft.add_image("The image", &bytes, &store),
+                Some(PastedImage::Encoded(bytes)) => {
+                    draft.add_image(into.as_deref(), "The image", &bytes, &store);
+                }
                 _ => none(&store),
             });
         });
@@ -357,18 +367,22 @@ impl ComposerDraft {
     /// Adds the images among the files dropped on the window to the prompt
     /// and says why another one stays out.
     pub(super) fn drop_files(&self, files: &[DroppedFile], store: &Rc<StoreCell>) {
+        let into = store.borrow().drafted().map(str::to_owned);
         for file in files {
-            let (draft, store) = (self.clone(), Rc::clone(store));
+            let (draft, store, into) = (self.clone(), Rc::clone(store), into.clone());
             let name = file.name().to_owned();
             file.read(MAX_IMAGE_BYTES, move |read| match read {
-                Ok(bytes) => draft.add_image(&name, &bytes, &store),
+                Ok(bytes) => draft.add_image(into.as_deref(), &name, &bytes, &store),
                 Err(ReadError::TooLarge { .. }) => refuse(&store, &name, &too_large()),
                 Err(_) => refuse(&store, &name, "kage cannot read it"),
             });
         }
     }
 
-    fn add_image(&self, name: &str, bytes: &[u8], store: &StoreCell) {
+    /// Adds an image to the prompt of the session `into`, or to the one of
+    /// the welcome pane. A read takes a while, so another prompt can be on
+    /// screen by now.
+    fn add_image(&self, into: Option<&str>, name: &str, bytes: &[u8], store: &StoreCell) {
         let Some(mime) = sniff_mime(bytes) else {
             refuse(
                 store,
@@ -382,12 +396,21 @@ impl ComposerDraft {
             mime_type: mime.to_owned(),
             uri: None,
         };
-        let mut draft = self.get();
+        let on_screen = store.borrow().drafted() == into;
+        let mut draft = if on_screen {
+            self.get()
+        } else {
+            store.borrow().kept_draft(into)
+        };
         draft.images.push(image(STANDARD.encode(bytes)));
         if bytes.len() > MAX_IMAGE_BYTES {
             refuse(store, name, &too_large());
         } else if draft.fits() {
-            self.images.set(draft.images);
+            if on_screen {
+                self.images.set(draft.images);
+            } else {
+                store.borrow_mut().keep_draft(into, draft);
+            }
         } else {
             refuse(
                 store,
@@ -497,7 +520,9 @@ impl ComposerDraft {
                             format!("Image {} goes with your message, {says}", at + 1),
                             action("Remove", move || {
                                 images.update(|images| {
-                                    images.remove(at);
+                                    if images.get(at).is_some_and(|held| image_says(held) == says) {
+                                        images.remove(at);
+                                    }
                                 });
                             }),
                         )

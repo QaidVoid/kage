@@ -195,6 +195,10 @@ fn answer(store: &mut Store) -> Vec<Value> {
                     writes.push(params);
                     json!({})
                 }
+                "_kage/session/delete" => {
+                    writes.push(params);
+                    json!({})
+                }
                 "_kage/plugins/remove" => {
                     CONFIG.with(|config| {
                         let mut config = config.borrow_mut();
@@ -1073,4 +1077,19 @@ fn the_mode_of_new_sessions_is_picked_on_the_permissions_page() {
     starts_in(&mut state.store.borrow_mut(), "plan");
     assert!(sync(&mut app, &state).is_empty());
     assert_eq!(mode(&app).value.as_deref(), Some("Plan"));
+}
+
+#[test]
+fn deleting_an_archived_session_asks_first() {
+    let (mut app, state) = mount_at(8);
+    state.store.borrow_mut().archive("old");
+    sync(&mut app, &state);
+    assert!(click(&mut app, &state, "Delete").is_empty());
+    assert!(click(&mut app, &state, "Cancel").is_empty());
+    assert!(click(&mut app, &state, "Delete").is_empty());
+    assert_eq!(
+        click(&mut app, &state, "Delete Session"),
+        [json!({"sessionId": "old"})]
+    );
+    assert!(find(&app, "Restore").is_none(), "its row is gone");
 }

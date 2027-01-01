@@ -1215,7 +1215,10 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
             let tick = handles.engine_tick.clone();
             let key_store = Rc::clone(store);
             rebuild_on(
-                move || format!("{}|{:?}", tick.get(), key_store.borrow().prefs().archived),
+                move || {
+                    tick.get();
+                    format!("{:?}", archived_sessions(&key_store.borrow()))
+                },
                 {
                     let archived_store = Rc::clone(store);
                     move || archived(&archived_store)
@@ -2488,7 +2491,7 @@ fn ask_first(
 ) -> Element<Panel> {
     let asking = RwSignal::new(false);
     let (closed, opened, ask) = (asking.clone(), asking.clone(), asking.clone());
-    let action = Rc::new(action);
+    let action: Rc<dyn Fn()> = Rc::new(action);
     column()
         .width(pct(100.0))
         .child(show(
@@ -2500,29 +2503,38 @@ fn ask_first(
         ))
         .child(show(
             move || opened.get(),
-            move || {
-                let (action, done, back) = (Rc::clone(&action), asking.clone(), asking.clone());
-                column()
-                    .width(pct(100.0))
-                    .gap(Size {
-                        width: 0.0,
-                        height: 8.0,
-                    })
-                    .child(label(question).font_size(12.0).text_color(KAGE_INK))
-                    .child(
-                        row()
-                            .gap(Size {
-                                width: 8.0,
-                                height: 0.0,
-                            })
-                            .child(form_button(yes, Press::Danger, move || {
-                                done.set(false);
-                                action();
-                            }))
-                            .child(form_button("Cancel", Press::Plain, move || back.set(false))),
-                    )
-            },
+            move || question_with(question, yes, &asking, &action),
         ))
+}
+
+/// A `question` with a button called `yes` that runs `action` and one that
+/// goes back. Both end `asking`.
+fn question_with(
+    question: &'static str,
+    yes: &'static str,
+    asking: &RwSignal<bool>,
+    action: &Rc<dyn Fn()>,
+) -> Element<Panel> {
+    let (action, done, back) = (Rc::clone(action), asking.clone(), asking.clone());
+    column()
+        .width(pct(100.0))
+        .gap(Size {
+            width: 0.0,
+            height: 8.0,
+        })
+        .child(label(question).font_size(12.0).text_color(KAGE_INK))
+        .child(
+            row()
+                .gap(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .child(form_button(yes, Press::Danger, move || {
+                    done.set(false);
+                    action();
+                }))
+                .child(form_button("Cancel", Press::Plain, move || back.set(false))),
+        )
 }
 
 /// A monospace value, as paths, keys and numbers read.
@@ -4737,7 +4749,7 @@ fn starting_mode_row(
     let name = "Permission mode";
     preference_row(
         name,
-        "The mode a session starts in. You can change it in each session.",
+        "The mode a session starts in, unless its project sets one. You can change it in each session.",
         select_control(name, move || choices.clone(), picked),
     )
 }
@@ -6259,10 +6271,28 @@ fn connection_facts(facts: ConnectionFacts) -> AnyElement {
         .into_any()
 }
 
-/// Archived Sessions: every archived id with a Restore button.
+/// The id of every archived session, with its title and its project.
+fn archived_sessions(store: &crate::store::Store) -> Vec<(String, String, String)> {
+    let directory = &store.state().directory;
+    let archived = store.prefs().archived.iter();
+    archived
+        .map(|id| {
+            let title = store.session_title(id).unwrap_or("Untitled Session");
+            let listed = directory.iter().find(|info| info.session_id == *id);
+            let project = listed.map(|info| super::bridge::project_name_from(Some(&info.cwd)));
+            (
+                id.clone(),
+                title.to_owned(),
+                project.unwrap_or_else(|| "No project".to_owned()),
+            )
+        })
+        .collect()
+}
+
+/// Archived Sessions: every archived session, to restore or to delete.
 fn archived(store: &Rc<StoreCell>) -> AnyElement {
-    let ids: Vec<String> = store.borrow().prefs().archived.iter().cloned().collect();
-    if ids.is_empty() {
+    let sessions = archived_sessions(&store.borrow());
+    if sessions.is_empty() {
         return column()
             .padding_xy(Size {
                 width: 8.0,
@@ -6282,40 +6312,81 @@ fn archived(store: &Rc<StoreCell>) -> AnyElement {
             .into_any();
     }
     let mut rows = settings_box();
-    for id in ids {
-        let store_ref = store.borrow();
-        let title = store_ref
-            .session_title(&id)
-            .unwrap_or("Untitled Session")
-            .to_owned();
-        let project = store_ref
-            .state()
-            .directory
-            .iter()
-            .find(|info| info.session_id == id)
-            .map(|info| super::bridge::project_name_from(Some(&info.cwd)));
-        drop(store_ref);
-        let store = Rc::clone(store);
-        let restore_id = id.clone();
-        rows = rows.child(
+    for (id, title, project) in sessions {
+        rows = rows.child(archived_row(store, id, title, project));
+    }
+    column()
+        .gap(Size {
+            width: 0.0,
+            height: 8.0,
+        })
+        .child(note(
+            "An archived session is only hidden from the list. It stays recorded until you delete it.",
+        ))
+        .child(rows)
+        .into_any()
+}
+
+/// The row of the archived session `id`. Delete asks first, and the question
+/// takes the place of the buttons.
+fn archived_row(
+    store: &Rc<StoreCell>,
+    id: String,
+    title: String,
+    project: String,
+) -> Element<Panel> {
+    let asking = RwSignal::new(false);
+    let (closed, opened) = (asking.clone(), asking.clone());
+    let delete: Rc<dyn Fn()> = {
+        let (store, id) = (Rc::clone(store), id.clone());
+        Rc::new(move || store.borrow_mut().delete_session(&id))
+    };
+    let (store, ask) = (Rc::clone(store), asking.clone());
+    let buttons = move || {
+        let (store, id, ask) = (Rc::clone(&store), id.clone(), ask.clone());
+        row()
+            .gap(Size {
+                width: 8.0,
+                height: 0.0,
+            })
+            .child(form_button("Restore", Press::Plain, move || {
+                store.borrow_mut().restore(&id);
+            }))
+            .child(form_button("Delete", Press::Danger, move || ask.set(true)))
+    };
+    let question = move || {
+        question_with(
+            "Delete this session for good? Its conversation cannot be brought back.",
+            "Delete Session",
+            &asking,
+            &delete,
+        )
+        .padding_edges(Edges {
+            top: 10.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+    };
+    column()
+        .padding_xy(Size {
+            width: 16.0,
+            height: 12.0,
+        })
+        .border_edges(Edges {
+            top: 1.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .border_color(KAGE_SUBTLE)
+        .child(
             row()
-                .min_height(px(56.0))
                 .align_items(Align::Center)
-                .padding_xy(Size {
-                    width: 16.0,
-                    height: 12.0,
-                })
                 .gap(Size {
                     width: 12.0,
                     height: 0.0,
                 })
-                .border_edges(Edges {
-                    top: 1.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                })
-                .border_color(KAGE_SUBTLE)
                 .child(icon_at(Section::Archived.icon(), 14.0, KAGE_FAINT))
                 .child(
                     column()
@@ -6332,27 +6403,15 @@ fn archived(store: &Rc<StoreCell>) -> AnyElement {
                                 .max_lines(Some(1)),
                         )
                         .child(
-                            label(project.unwrap_or_else(|| "No project".to_owned()))
+                            label(project)
                                 .font_size(12.0)
                                 .text_color(KAGE_MUTED)
                                 .max_lines(Some(1)),
                         ),
                 )
-                .child(form_button("Restore", Press::Plain, move || {
-                    store.borrow_mut().restore(&restore_id);
-                })),
-        );
-    }
-    column()
-        .gap(Size {
-            width: 0.0,
-            height: 8.0,
-        })
-        .child(note(
-            "An archived session is only hidden from the list. It stays recorded until you delete it.",
-        ))
-        .child(rows)
-        .into_any()
+                .child(show(move || !closed.get(), buttons)),
+        )
+        .child(show(move || opened.get(), question))
 }
 
 /// About: the kage version and the versions the gate report names.

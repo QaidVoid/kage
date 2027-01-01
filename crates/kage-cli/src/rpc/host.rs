@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -90,6 +90,9 @@ const NATIVE_LIMITS: kage_jsonrpc::unix_peer::ReadLimits = kage_jsonrpc::unix_pe
 #[cfg(unix)]
 const NATIVE_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long [`Host::wait_closed`] waits.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
 /// A writer that reports when the pump is done with it.
 #[cfg(unix)]
 struct DoneOnDrop<W>(W, Option<std::sync::mpsc::Sender<()>>);
@@ -163,6 +166,9 @@ pub(crate) struct Host {
     /// in flight, open asks, the agent tree, prompt owners, and what a
     /// session's attachments allow closing.
     pub(super) live: Arc<Mutex<Live>>,
+    /// Signalled after each session [`Self::live`] forgets because the
+    /// engine closed it.
+    closed: Condvar,
     /// Sessions open in the engine, so a load from another connection
     /// attaches to the live session instead of reopening its file.
     open: Arc<Mutex<HashMap<SessionId, Open>>>,
@@ -453,6 +459,7 @@ impl Host {
             reloading: Mutex::default(),
             aliases: Arc::default(),
             live,
+            closed: Condvar::new(),
             open: Arc::default(),
             workdirs: Arc::default(),
             runtimes: Arc::default(),
@@ -529,6 +536,7 @@ impl Host {
                     lock(&host.aliases).remove(&id);
                     lock(&host.runtimes).remove(&id);
                     lock(&host.live).closed(id);
+                    host.closed.notify_all();
                 }
             })
             .expect("the host prune thread");
@@ -841,6 +849,16 @@ impl Host {
     /// A fresh id for a command a request waits on.
     pub(super) fn command_id(&self) -> CommandId {
         CommandId(self.next_command.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Waits for the engine to finish closing `id`, for a few seconds at
+    /// most. A session nobody asked to close is not waited for.
+    pub(super) fn wait_closed(&self, id: SessionId) {
+        let closing = |live: &mut Live| live.is_closing(id);
+        drop(
+            self.closed
+                .wait_timeout_while(lock(&self.live), CLOSE_WAIT, closing),
+        );
     }
 
     /// The workdir a session was launched with, the root `_kage/fs`

@@ -226,8 +226,8 @@ impl CliAcpAgent {
     }
 
     /// Deletes the recorded session `client_id` names in full, which must
-    /// not be open, closing, running, an agent of a live session, or held
-    /// by any other kage process.
+    /// not be open, running, an agent of a live session, or held by any
+    /// other kage process. One that is just closing is waited for.
     pub(super) fn delete(&self, client_id: &str) -> Result<serde_json::Value, RpcError> {
         let id = client_id
             .parse::<ulid::Ulid>()
@@ -240,6 +240,7 @@ impl CliAcpAgent {
                 format!("unknown session {client_id}"),
             ));
         }
+        self.host.wait_closed(id);
         let in_use = self.host.workdir(id).is_some()
             || lock(&self.host.live).in_use(id)
             || kage_session::is_locked(&path);

@@ -165,7 +165,7 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 | Plugins | The installed plugins, and installing one |
 | Connection | How the client reaches the engine, and the `kage` binary the desktop app runs |
 | Keyboard | Every [shortcut](#keyboard-shortcuts), to change by pressing the new key, and the vim keys |
-| Archived Sessions | Sessions archived from their menu, to restore |
+| Archived Sessions | Sessions archived from their menu, to restore or to delete for good |
 | About | The client and engine versions, the protocol, and the release check |
 
 The About page compares the engine and this client against the public

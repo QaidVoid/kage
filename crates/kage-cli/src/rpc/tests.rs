@@ -9717,11 +9717,11 @@ fn delete_refuses_an_open_session_and_removes_a_closed_one() {
     );
 }
 
-/// A session this host recorded, closed and actually taken down, is
-/// deletable without restarting the host: the close that completed
+/// A session this host recorded is deletable right after its close, without
+/// restarting the host: the deletion waits for the close to complete, which
 /// clears the record that kept the file in use.
 #[test]
-fn delete_works_after_a_hosted_session_actually_closed() {
+fn delete_waits_for_a_hosted_session_to_close() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve_agents(
         vec![text_turn("done")],
@@ -9746,7 +9746,6 @@ fn delete_works_after_a_hosted_session_actually_closed() {
     h.client
         .request("session/close", serde_json::json!({"sessionId": h.session}))
         .unwrap();
-    until(|| h.host.workdir(h.id).is_none());
     assert_eq!(delete().unwrap(), serde_json::json!({}));
     assert!(
         kage_session::find_by_prefix(dir.path(), &h.session)

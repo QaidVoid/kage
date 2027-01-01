@@ -475,6 +475,11 @@ pub struct Store {
     rewind_asks: bool,
     /// How many times the host said something new about [`Self::rewind`].
     rewind_rev: u64,
+    /// The sessions to delete once they are closed, by the request that
+    /// closes them.
+    closing: HashMap<u64, String>,
+    /// The sessions being deleted, by request id.
+    deleting: HashMap<u64, String>,
     /// What package commands inserted, for the composer to take.
     inserted: String,
     /// Messages for the user the shell has not shown yet.
@@ -566,6 +571,8 @@ impl Store {
             rewind: None,
             rewind_asks: false,
             rewind_rev: 0,
+            closing: HashMap::new(),
+            deleting: HashMap::new(),
             inserted: String::new(),
             notes: Vec::new(),
             kept_notes: Vec::new(),
@@ -1247,6 +1254,9 @@ impl Store {
                 _ => None,
             })
         });
+        if let Some(answered) = answered {
+            self.go_on_deleting(answered, failure.as_deref());
+        }
         let reloaded = answered.and_then(|id| self.reloads.remove(&id));
         let loaded = answered.and_then(|id| self.settle_load(id, failure.as_deref()));
         let replaced = reloaded
@@ -1391,6 +1401,7 @@ impl Store {
                     }
                 }
                 Change::Ui => self.read_shortcuts(),
+                Change::Deleted { session_id } => self.forget_marks(session_id),
                 Change::Config { request, config } => {
                     self.shortcut_writes.remove(request);
                     self.config = Some(config.clone());
@@ -1785,6 +1796,8 @@ impl Store {
             self.attachment = None;
             self.completion = Completion::default();
             self.asked.clear();
+            self.closing.clear();
+            self.deleting.clear();
         }
         self.connect = state;
     }
@@ -2876,6 +2889,62 @@ impl Store {
         });
     }
 
+    /// Deletes the recorded session `id` for good. One that is open here is
+    /// closed first, and one that works stays. What keeps a session from
+    /// being deleted comes back as a note.
+    pub fn delete_session(&mut self, id: &str) {
+        let session = self.state().session(id);
+        if session.is_some_and(|session| session.running || session.in_run) {
+            let title = self.display_title(id);
+            self.note(
+                NoticeTone::Warn,
+                format!("\"{title}\" is working. Stop it before you delete it."),
+            );
+            return;
+        }
+        let opened = session.is_some_and(|session| session.opened);
+        if self.active.as_deref() == Some(id) {
+            self.show_welcome();
+        }
+        if opened {
+            let request = self.client.close_session(id);
+            self.closing.insert(request, id.to_owned());
+        } else {
+            let request = self.client.delete_session(id);
+            self.deleting.insert(request, id.to_owned());
+        }
+    }
+
+    /// Takes the next step of a deletion `request` was part of: the session
+    /// it closed is deleted now, and a deletion that failed with `failure`
+    /// says so.
+    fn go_on_deleting(&mut self, request: u64, failure: Option<&str>) {
+        if let Some(id) = self.closing.remove(&request) {
+            let request = self.client.delete_session(&id);
+            self.deleting.insert(request, id);
+        }
+        let Some(id) = self.deleting.remove(&request) else {
+            return;
+        };
+        if let Some(why) = failure {
+            let title = self.display_title(&id);
+            self.note(
+                NoticeTone::Error,
+                format!("\"{title}\" was not deleted: {why}"),
+            );
+        }
+    }
+
+    /// Forgets that session `id`, which is gone, was archived or pinned.
+    fn forget_marks(&mut self, id: &str) {
+        if self.prefs.archived.contains(id) || self.prefs.pinned.contains(id) {
+            self.update_prefs(|prefs| {
+                prefs.archived.remove(id);
+                prefs.pinned.remove(id);
+            });
+        }
+    }
+
     /// Answers the open permission ask of `session`, by request id.
     /// Reports whether the ask was found and the answer queued.
     pub fn reply_permission(
@@ -3891,6 +3960,47 @@ mod tests {
             result: serde_json::json!({ "sessionId": id }),
         });
         let _ = store.take_outgoing();
+    }
+
+    #[test]
+    fn deleting_a_session_closes_it_first_and_forgets_it_was_archived() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        store.archive("s1");
+        let _ = store.take_outgoing();
+        let next = |store: &mut Store| {
+            let about_it = |(_, _, params): &(RequestId, String, serde_json::Value)| {
+                params["sessionId"] == "s1"
+            };
+            requests(store.take_outgoing()).into_iter().find(about_it)
+        };
+
+        store.delete_session("s1");
+        let (close, method, _) = next(&mut store).unwrap();
+        assert_eq!(method, "session/close");
+        store.absorb(Frame::Success {
+            id: close,
+            result: serde_json::json!({}),
+        });
+        let (delete, method, _) = next(&mut store).unwrap();
+        assert_eq!(method, "_kage/session/delete");
+        store.absorb(Frame::Failure {
+            id: delete,
+            error: kage_client::RpcError::new(-32602, "the session is in use"),
+        });
+        assert!(store.prefs().archived.contains("s1"));
+        let notes = store.take_notes();
+        let why = notes.last().unwrap();
+        assert!(why.text.contains("the session is in use"), "{}", why.text);
+
+        store.delete_session("s1");
+        let (delete, method, _) = next(&mut store).unwrap();
+        assert_eq!(method, "_kage/session/delete");
+        store.absorb(Frame::Success {
+            id: delete,
+            result: serde_json::json!({}),
+        });
+        assert!(!store.prefs().archived.contains("s1"));
     }
 
     #[test]

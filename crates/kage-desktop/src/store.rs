@@ -14,9 +14,9 @@
 //! until the next drain, which the shell performs on every frame.
 
 use kage_client::wire::{
-    ChangedFiles, ContentBlock, FsListResult, FsOp, FsReadResult, NoticeTone, PermissionOption,
-    PermissionOptionKind, PromptDelivery, PromptRef, RewindWhat, SessionConfigOption,
-    SessionConfigSelectOption, UiCommand, UiCompletion,
+    ChangedFiles, ContentBlock, FsEntry, FsListResult, FsOp, FsReadResult, NoticeTone,
+    PermissionOption, PermissionOptionKind, PromptDelivery, PromptRef, RewindWhat,
+    SessionConfigOption, SessionConfigSelectOption, UiCommand, UiCompletion,
 };
 use kage_client::{
     Change, Client, Draft, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
@@ -32,6 +32,7 @@ use crate::prefs::{HostPrefs, Prefs, PrefsChange};
 use crate::put_back::PutBack;
 use crate::shortcuts::Shortcuts;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use crate::timing::{SessionTimes, Timings};
 use crate::transport::{Link, State};
@@ -1617,8 +1618,9 @@ impl Store {
                 Change::Session { id } => self.settle_fork(id),
                 Change::Fs {
                     session_id,
+                    path,
                     result: kage_client::wire::FsResult::List(listing),
-                } => self.merge_listing(session_id, listing),
+                } => self.merge_listing(session_id, path, listing),
                 Change::Fs {
                     result: kage_client::wire::FsResult::Read(read),
                     ..
@@ -3536,20 +3538,30 @@ impl Store {
         (id == session).then_some(listing)
     }
 
-    /// Folds one listing answer into the session's merged listing.
-    fn merge_listing(&mut self, session: &str, listing: &FsListResult) {
-        match &mut self.fs_listing {
-            Some((id, merged)) if id == session => {
-                for entry in &listing.entries {
-                    if !merged.entries.iter().any(|known| known.path == entry.path) {
-                        merged.entries.push(entry.clone());
-                    }
-                }
-                merged.entries.sort_by(|a, b| a.path.cmp(&b.path));
-                merged.truncated = listing.truncated;
+    /// Puts the listing of `folder` in the place of what was known below
+    /// it. Of a listing that was cut short, that goes only as far as it
+    /// came.
+    fn merge_listing(&mut self, session: &str, folder: &str, listing: &FsListResult) {
+        let order =
+            |entry: &FsEntry| -> Vec<String> { entry.path.split('/').map(str::to_owned).collect() };
+        let merged = match &mut self.fs_listing {
+            Some((id, merged)) if id == session => merged,
+            other => {
+                &mut other
+                    .insert((session.to_owned(), FsListResult::default()))
+                    .1
             }
-            _ => self.fs_listing = Some((session.to_owned(), listing.clone())),
-        }
+        };
+        let root = matches!(folder, "" | ".");
+        let end = listing.entries.last().filter(|_| listing.truncated);
+        let end = end.map(order);
+        merged.entries.retain(|known| {
+            let below = root || Path::new(&known.path).starts_with(folder) && known.path != folder;
+            !below || end.as_ref().is_some_and(|end| order(known) > *end)
+        });
+        merged.entries.extend(listing.entries.iter().cloned());
+        merged.entries.sort_by_cached_key(order);
+        merged.truncated = listing.truncated || !root && merged.truncated;
     }
 
     /// Reads `path` under the active session's workdir through
@@ -3645,7 +3657,7 @@ mod tests {
     use super::{Command, PLAN_MODE, PlanChoice, Store};
     use crate::prefs::{Prefs, PrefsChange};
     use crate::transport::State;
-    use kage_client::wire::{ChangedFiles, NoticeTone, RewindWhat};
+    use kage_client::wire::{ChangedFiles, FsEntry, FsKind, FsListResult, NoticeTone, RewindWhat};
     use kage_client::{Draft, Frame, PromptOutcome, RequestId, SteerError, TranscriptItem};
 
     /// An initialize answer with the given version and capabilities.
@@ -4748,6 +4760,29 @@ mod tests {
             store.fs_listing("other").is_none(),
             "the listing is per session"
         );
+    }
+
+    #[test]
+    fn a_listing_cut_short_replaces_only_what_it_covers() {
+        let mut store = Store::new("/w", false);
+        let listing = |paths: &[&str], truncated| FsListResult {
+            entries: paths
+                .iter()
+                .map(|path| FsEntry {
+                    path: (*path).to_owned(),
+                    kind: FsKind::File,
+                    size: 1,
+                })
+                .collect(),
+            truncated,
+        };
+        store.merge_listing("s1", ".", &listing(&["a", "b", "c", "c.rs", "d"], false));
+        store.merge_listing("s1", ".", &listing(&["a", "c"], true));
+        store.merge_listing("s1", "c", &listing(&["c/new.rs"], false));
+        let known = store.fs_listing("s1").unwrap();
+        let paths: Vec<&str> = known.entries.iter().map(|it| it.path.as_str()).collect();
+        assert_eq!(paths, ["a", "c", "c/new.rs", "c.rs", "d"]);
+        assert!(known.truncated, "the rest is still not known");
     }
 
     /// A welcome prompt that opens its session queues the session/new

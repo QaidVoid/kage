@@ -110,6 +110,8 @@ pub enum Change {
     Fs {
         /// The session the operation ran against.
         session_id: String,
+        /// The path that was asked for.
+        path: String,
         /// The listing or file read.
         result: FsResult,
     },

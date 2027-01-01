@@ -1399,6 +1399,41 @@ fn fetched_body(session: &Session) -> AnyElement {
         .into_any()
 }
 
+/// Asks for the files of the open session now, and again whenever a call
+/// that can change files finished.
+fn keep_listing_fresh(state: &WorkbenchHandles) {
+    let (store, rows) = (Rc::clone(&state.store), state.transcript_rows.clone());
+    let done = Memo::new(move || {
+        rows.with(|_| ());
+        let store = store.borrow();
+        let session = store.active_session()?;
+        if store.active_external_agent().is_some() {
+            return None;
+        }
+        let children = session.agents.keys();
+        let children = children.filter_map(|id| store.state().session(id));
+        let calls = std::iter::once(session)
+            .chain(children)
+            .flat_map(|session| tools(&session.items))
+            .filter(|call| {
+                !matches!(
+                    call.kind,
+                    ToolKind::Read | ToolKind::Search | ToolKind::Fetch
+                ) && !matches!(
+                    call.status,
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress
+                )
+            });
+        Some((session.id.clone(), calls.count()))
+    });
+    let store = Rc::clone(&state.store);
+    RenderEffect::new(move || {
+        if done.get().is_some() {
+            store.borrow_mut().fs_list(".");
+        }
+    });
+}
+
 /// Mounts a pane whose store data follows the same refresh as the transcript.
 /// The scroller stays mounted when the data changes, and the active tab
 /// controls when a pane first makes requests.
@@ -1407,6 +1442,9 @@ pub(super) fn workbench_body(
     index: usize,
     filter: RwSignal<AgentFilter>,
 ) -> AnyElement {
+    if index == 1 {
+        keep_listing_fresh(&state);
+    }
     let read = state.clone();
     let read_filter = filter.clone();
     let revision = Cell::new(0usize);
@@ -1427,15 +1465,6 @@ pub(super) fn workbench_body(
         },
         |revision| *revision,
         move |_| {
-            if index == 1 {
-                let id = state.store.borrow().active_id().map(str::to_owned);
-                if let Some(id) = id
-                    && state.listing_asked.get().as_ref() != Some(&id)
-                {
-                    state.listing_asked.set(Some(id));
-                    state.store.borrow_mut().fs_list(".");
-                }
-            }
             let store = state.store.borrow();
             let Some(session) = store.active_session() else {
                 return empty(EmptyKind::NoSession, "panel-right").into_any();

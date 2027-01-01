@@ -579,6 +579,33 @@ mod pointer {
     }
 
     #[test]
+    fn the_files_tab_lists_again_after_a_call_that_can_write() {
+        let (mut app, state) = mount();
+        let list = |app: &mut App, names: &[&str]| {
+            let (id, _) = outgoing(&mut state.store.borrow_mut(), "_kage/fs");
+            let entries: Vec<Value> = names
+                .iter()
+                .map(|name| json!({"path": name, "kind": "file", "size": 1}))
+                .collect();
+            let listing = json!({"op": "list", "entries": entries, "truncated": false});
+            reply(app, &state, id, listing);
+        };
+        press(&mut app, "Files");
+        list(&mut app, &["old.rs"]);
+        visible(&app, "old.rs");
+
+        edit(&mut app, &state, "one", "a", "b");
+        list(&mut app, &["new.rs"]);
+        visible(&app, "new.rs");
+        assert!(node(&app, "old.rs").is_none(), "what is gone leaves");
+
+        press(&mut app, "Changes");
+        press(&mut app, "Files");
+        list(&mut app, &["newer.rs"]);
+        visible(&app, "newer.rs");
+    }
+
+    #[test]
     fn browser_replaces_its_empty_state_when_a_fetch_finishes() {
         let (mut app, state) = mount();
         press(&mut app, "Browser");

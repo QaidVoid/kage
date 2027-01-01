@@ -1145,6 +1145,7 @@ fn one_shot_answers_arrive_as_changes() {
         changes,
         vec![Change::Fs {
             session_id: "s1".into(),
+            path: String::new(),
             result: FsResult::List(FsListResult {
                 entries: vec![FsEntry {
                     path: "src".into(),

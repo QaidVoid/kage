@@ -171,6 +171,8 @@ enum Pending {
     ConfigGet,
     Fs {
         session_id: String,
+        /// The path asked for.
+        path: String,
     },
     SwarmResume {
         session_id: String,
@@ -305,7 +307,7 @@ fn pending_session(pending: &Pending) -> Option<&str> {
         | Pending::Prompt { session_id, .. }
         | Pending::SetConfigOption { session_id, .. }
         | Pending::Close { session_id }
-        | Pending::Fs { session_id }
+        | Pending::Fs { session_id, .. }
         | Pending::SwarmResume { session_id }
         | Pending::Fork { session_id }
         | Pending::Undo { session_id }
@@ -1688,6 +1690,7 @@ impl Client {
             }),
             Pending::Fs {
                 session_id: session_id.to_owned(),
+                path: path.to_owned(),
             },
         )
     }
@@ -2143,11 +2146,12 @@ impl Client {
             | Pending::Export { .. }
             | Pending::MediaRead { .. }
             | Pending::WithdrawPrompt { .. }) => session_op_answer(id, pending, result),
-            Pending::Fs { session_id } => {
+            Pending::Fs { session_id, path } => {
                 match answer::<kage_acp_wire::FsResult>(id, result, "_kage/fs result") {
                     Err(failed) => failed,
                     Ok(fs_result) => vec![Change::Fs {
                         session_id,
+                        path,
                         result: fs_result,
                     }],
                 }

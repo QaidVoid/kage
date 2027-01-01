@@ -279,8 +279,6 @@ pub struct AppState {
     pub workbench_selected: RwSignal<Option<String>>,
     /// The page the selected change is open at.
     pub workbench_diff_page: super::edit_diff::DiffPage,
-    /// The session whose workdir listing was already asked for.
-    pub workbench_listing_asked: RwSignal<Option<String>>,
     /// The subagent whose transcript the workbench pins, if any.
     pub workbench_agent: RwSignal<Option<String>>,
     /// Whether the goal dialog shows.
@@ -482,7 +480,6 @@ impl AppState {
             workbench_folds: RwSignal::new(HashSet::new()),
             workbench_selected: RwSignal::new(None),
             workbench_diff_page: RwSignal::new((String::new(), 0)),
-            workbench_listing_asked: RwSignal::new(None),
             workbench_agent,
             goal_dialog_open: RwSignal::new(false),
             swarm_dialog_open: RwSignal::new(false),
@@ -1279,8 +1276,6 @@ pub struct WorkbenchHandles {
     pub selected: RwSignal<Option<String>>,
     /// The page the selected change is open at.
     pub diff_page: super::edit_diff::DiffPage,
-    /// The session whose workdir listing was already asked for.
-    pub listing_asked: RwSignal<Option<String>>,
     /// The subagent whose transcript the workbench pins, if any.
     pub agent_pinned: RwSignal<Option<String>>,
     /// The titles of the sessions in the sidebar.
@@ -1401,7 +1396,6 @@ impl AppState {
             folds: self.workbench_folds.clone(),
             selected: self.workbench_selected.clone(),
             diff_page: self.workbench_diff_page.clone(),
-            listing_asked: self.workbench_listing_asked.clone(),
             agent_pinned: self.workbench_agent.clone(),
             session_titles: self.session_titles.clone(),
             transcript_lines: self.transcript_lines.clone(),

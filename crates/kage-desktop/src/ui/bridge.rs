@@ -1018,6 +1018,7 @@ fn project_transcript_rows(
     let Some(session) = store.active_session() else {
         return Vec::new();
     };
+    let paced = store.prefs().smooth_stream;
     let writing = session
         .items
         .len()
@@ -1037,14 +1038,14 @@ fn project_transcript_rows(
                     && let Some(TranscriptRow::Markdown(reply)) =
                         old.and_then(|old| old_rows.get(old))
                 {
-                    reply.follow(more, live);
+                    reply.follow(more, live, paced);
                     return TranscriptRow::Markdown(Rc::clone(reply));
                 }
                 if old_rows.is_empty() {
                     return TranscriptRow::Markdown(Reply::new(text, live));
                 }
                 let reply = Reply::new("", live);
-                reply.follow(text, live);
+                reply.follow(text, live, paced);
                 TranscriptRow::Markdown(reply)
             }
             _ => TranscriptRow::Plain(line.clone()),

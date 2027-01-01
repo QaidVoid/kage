@@ -35,6 +35,8 @@ struct Live {
     due: Instant,
     /// The step that is scheduled, while there is more to show.
     step: Option<TimerHandle>,
+    /// Whether a burst appears over a few steps rather than at once.
+    paced: bool,
 }
 
 impl Reply {
@@ -54,6 +56,7 @@ impl Reply {
                 shown: 0,
                 due: now(),
                 step: None,
+                paced: true,
             });
             reply.show_reached();
         } else {
@@ -64,8 +67,9 @@ impl Reply {
     }
 
     /// Adds `more`, the text that arrived since the last call. The first
-    /// call with `live` false shows the whole message.
-    pub fn follow(self: &Rc<Self>, more: &str, live: bool) {
+    /// call with `live` false shows the whole message. `paced` is whether a
+    /// burst appears over a few steps rather than at once.
+    pub fn follow(self: &Rc<Self>, more: &str, live: bool, paced: bool) {
         if !live {
             self.end(more);
             return;
@@ -78,6 +82,7 @@ impl Reply {
                 text,
                 due: now(),
                 step: None,
+                paced,
             });
         }
         if more.is_empty() {
@@ -87,12 +92,17 @@ impl Reply {
             let mut live = self.live.borrow_mut();
             let Some(live) = live.as_mut() else { return };
             live.text.push_str(more);
+            live.paced = paced;
             if live.step.is_some() {
                 return;
             }
             let now = now();
             live.due = live.due.max(now);
-            live.due - now
+            if paced {
+                live.due - now
+            } else {
+                Duration::ZERO
+            }
         };
         if wait.is_zero() {
             self.step();
@@ -108,10 +118,11 @@ impl Reply {
             let Some(live) = live.as_mut() else { return };
             let now = now();
             let rest = &live.text[live.reached..];
-            let characters = if smudge::core::window::try_reduced_motion() == Some(true) {
-                usize::MAX
-            } else {
+            let still = smudge::core::window::try_reduced_motion() == Some(true);
+            let characters = if live.paced && !still {
                 reply::next_characters(rest.chars().count(), now - live.due)
+            } else {
+                usize::MAX
             };
             live.reached += rest
                 .char_indices()

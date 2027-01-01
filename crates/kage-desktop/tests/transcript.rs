@@ -577,6 +577,17 @@ fn a_burst_of_a_reply_shows_in_steps_and_its_end_at_once() {
     }
     assert_eq!(count(&reply_after(&mut app, &clock, 50)), 400);
 
+    state
+        .store
+        .borrow_mut()
+        .update_prefs(|prefs| prefs.smooth_stream = false);
+    chunk(&mut app, &"x".repeat(300));
+    assert_eq!(
+        count(&reply_after(&mut app, &clock, 0)),
+        700,
+        "without smooth streaming a burst shows at once"
+    );
+
     chunk(&mut app, "\n\n| a | b |\n| - | - |\n| cell | two |\n");
     reply_after(&mut app, &clock, 50);
     let waiting = reply_after(&mut app, &clock, 50);

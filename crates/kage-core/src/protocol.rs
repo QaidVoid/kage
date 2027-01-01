@@ -977,10 +977,6 @@ pub enum CommandKind {
         #[serde(default)]
         goal: Option<String>,
     },
-    /// Register the session's plugin tools again, after its plugins
-    /// reloaded. A run in flight keeps the tools it started with; the
-    /// next run uses the new ones.
-    ReloadPluginTools,
     /// Drop an idle session and its idle agent descendants from the
     /// engine. A session with a run or shell in flight is kept and
     /// warned instead. Engine-internal: hosts close sessions through

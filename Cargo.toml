@@ -69,7 +69,6 @@ ignore = "0.4.33"
 libc = "0.2.189"
 mimalloc = { version = "0.1.52", features = ["no_thp"] }
 nix = { version = "0.31.3", default-features = false, features = ["fs", "poll", "process", "signal", "socket", "user"] }
-notify = "8.2.0"
 pulldown-cmark = { version = "0.13.4", default-features = false, features = [
   "simd"
 ] }

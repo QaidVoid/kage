@@ -57,7 +57,6 @@ pub mod status;
 mod testing;
 pub mod typed_input;
 pub mod ui;
-pub mod watcher;
 
 pub use api::{HostLog, LogLevel, SharedHostLog, StderrHostLog, default_host_log};
 pub use chrome::ChromeSpan;
@@ -77,4 +76,3 @@ pub use slots::{SharedUiState, SlotItem, SlotName, SlotSpec, SlotSpecs, Slots, U
 pub use status::SharedStatus;
 pub use typed_input::api::{About, Capability, Descriptor};
 pub use ui::{ConfirmRequest, EditorRequest, InputRequest, SelectItem, SelectRequest};
-pub use watcher::PluginWatcher;

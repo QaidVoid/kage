@@ -1176,7 +1176,6 @@ impl Dispatcher {
             CommandKind::SetThinking { level } => self.set_thinking(id, level),
             CommandKind::SetPermissionMode { mode } => self.set_permission_mode(id, mode),
             CommandKind::RestartMcp { server } => self.restart_mcp(id, server),
-            CommandKind::ReloadPluginTools => self.apply_plugin_tools(id),
             CommandKind::Close => self.close(id),
             CommandKind::SwarmMode { on } => self.set_swarm_mode(id, on),
             CommandKind::SetGoal { goal } => self.set_goal(id, goal),

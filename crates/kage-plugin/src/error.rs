@@ -3,15 +3,6 @@
 /// Anything that can go wrong loading or running a plugin.
 #[derive(Debug, thiserror::Error)]
 pub enum PluginError {
-    /// A plugin file could not be read from disk.
-    #[error("plugin io error at {path}: {source}")]
-    Io {
-        /// Path that failed.
-        path: std::path::PathBuf,
-        /// Underlying I/O error.
-        #[source]
-        source: std::io::Error,
-    },
     /// Plugin configuration was invalid - e.g. a capability grant
     /// named a capability that does not exist.
     #[error("plugin config error: {0}")]

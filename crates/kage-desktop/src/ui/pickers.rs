@@ -82,9 +82,9 @@ pub fn attachment_rows() -> Vec<AttachmentRow> {
     vec![
         AttachmentRow {
             icon: "paperclip",
-            label: "Files",
-            description: "Upload files or images",
-            keycap: "drop",
+            label: "Image",
+            description: super::draft::ADD_IMAGE,
+            keycap: "",
         },
         AttachmentRow {
             icon: "at-sign",
@@ -736,9 +736,8 @@ fn policy_dots(mode: &str) -> Element<Panel> {
 
 /// The plus popover: attach, mention, commands and the mode toggles.
 ///
-/// Rows with a store method behind them write through. Files draws
-/// faint and takes no press, because the store has no
-/// equivalent of the egui event yet.
+/// Image takes the one on the clipboard, and says how else one gets into
+/// the prompt when none is there.
 pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElement {
     let store = Rc::clone(&state.store);
     let has_swarm = store.borrow().composer_option("swarm").is_some();
@@ -759,28 +758,23 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     for item in attachment_rows() {
         let item_close = close.clone();
         let item_draft = state.composer_draft.clone();
+        let item_store = Rc::clone(&store);
         let seed = match item.label {
             "Mention" => Some("@"),
             "Commands" => Some("/"),
             _ => None,
         };
-        // Files has no store behind it yet, so its row draws faint the
-        // way the reference dims a row it cannot answer. It takes no
-        // press, like the reference's dead row.
-        let metrics = if item.label == "Files" {
-            RowMetrics {
-                height: PLUS_ROW_H,
-                pad_x: 7.0,
-                name_tint: Some(KAGE_FAINT),
-            }
-        } else {
-            RowMetrics {
-                height: PLUS_ROW_H,
-                pad_x: 7.0,
-                name_tint: None,
-            }
+        let metrics = RowMetrics {
+            height: PLUS_ROW_H,
+            pad_x: 7.0,
+            name_tint: None,
         };
-        let mut item_row = panel()
+        let tail = if item.keycap.is_empty() {
+            row()
+        } else {
+            keycap(item.keycap)
+        };
+        let item_row = panel()
             .width(pct(100.0))
             .height(px(PLUS_ROW_H))
             .padding(px(0.0))
@@ -795,14 +789,16 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 item.description,
                 || false,
                 metrics,
-                keycap(item.keycap),
-            ));
-        if let Some(token) = seed {
-            item_row = item_row.cursor(Cursor::Pointer).on_press(move || {
-                item_draft.append(token);
+                tail,
+            ))
+            .cursor(Cursor::Pointer)
+            .on_press(move || {
+                match seed {
+                    Some(token) => item_draft.append(token),
+                    None => item_draft.add_copied_image(&item_store),
+                }
                 item_close.set(false);
             });
-        }
         list = list.child(item_row);
     }
     list = list.child(section_label("MODES"));

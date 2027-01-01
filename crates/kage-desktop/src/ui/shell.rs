@@ -520,6 +520,10 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         .background(kage_palette::KAGE_BG)
         .on_focus_within(move |within| held.set(within))
         .on_key_capture(capture)
+        .on_file_drop({
+            let (draft, store) = (state.draft.clone(), Rc::clone(&state.store));
+            move |files, _| draft.drop_files(files, &store)
+        })
         .on_unhandled_key(move |event| match submit_unhandled(event) {
             Handled::No if !layer_open() => type_in_prompt(&typing, event),
             handled => handled,

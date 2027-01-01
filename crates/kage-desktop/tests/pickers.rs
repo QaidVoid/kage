@@ -162,10 +162,9 @@ fn starred_models_lead_the_model_rows_while_the_query_is_empty() {
 
 #[test]
 fn plus_attach_rows_have_the_new_labels_and_keycaps() {
-    assert_eq!(attachment_labels(), ["Files", "Mention", "Commands"]);
+    assert_eq!(attachment_labels(), ["Image", "Mention", "Commands"]);
     let rows = attachment_rows();
     assert_eq!(rows[0].icon, "paperclip");
-    assert_eq!(rows[0].keycap, "drop");
     assert_eq!(rows[1].icon, "at-sign");
     assert_eq!(rows[1].keycap, "@");
     assert_eq!(rows[2].icon, "slash");

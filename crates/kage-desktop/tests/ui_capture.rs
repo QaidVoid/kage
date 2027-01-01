@@ -9,8 +9,9 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use kage_client::Frame;
-use kage_client::wire::NoticeTone;
+use base64::Engine as _;
+use kage_client::wire::{BlobContent, ContentBlock, NoticeTone};
+use kage_client::{Draft, Frame};
 use kage_desktop::store::Store;
 use kage_desktop::transport::{Event, Link};
 use kage_desktop::ui::bridge::AppState;
@@ -539,6 +540,7 @@ fn close_all(state: &AppState) {
     state.settings_open.set(false);
     state.rename_open.set(false);
     state.find_panel_open.set(false);
+    state.find_query.set(String::new());
 }
 
 /// Renders every capture state in one pass, in the drive order, and
@@ -772,6 +774,7 @@ fn capture_all_states() {
     settle(&mut app);
 
     // 26: the edit, shell and search rows opened to their detail boxes.
+    wheel(&mut app, (1100.0, 400.0), 20_000.0);
     for row in ["Edited", "Ran", "Searched the web"] {
         let at = center(bounds_of(&app, row));
         click(&mut app, at);
@@ -1379,12 +1382,37 @@ fn capture_an_answer() {
     let answer = "The guide is in [the docs](https://example.com/guide), and the check is in \
         [store.rs](src/store.rs:12).\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n\
         ```\nno language here\n```\n\n| Name | Count |\n| - | -: |\n| one | 1 |\n| two | 2 |\n";
-    state.store.borrow_mut().absorb(Frame::Notification {
-        method: "session/update".to_owned(),
-        params: json!({"sessionId": "drive", "update": {
-            "sessionUpdate": "agent_message_chunk",
-            "content": {"type": "text", "text": answer},
-        }}),
+    let image = BlobContent {
+        data: base64::engine::general_purpose::STANDARD.encode(include_bytes!(
+            "../assets/icons/hicolor/128x128/apps/kage.png"
+        )),
+        mime_type: "image/png".to_owned(),
+        uri: None,
+    };
+    for (kind, content) in [
+        (
+            "user_message_chunk",
+            json!({"type": "text", "text": "What does this logo show?"}),
+        ),
+        (
+            "user_message_chunk",
+            json!(ContentBlock::Image(image.clone())),
+        ),
+        (
+            "agent_message_chunk",
+            json!({"type": "text", "text": answer}),
+        ),
+    ] {
+        state.store.borrow_mut().absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: json!({"sessionId": "drive", "update": {
+                "sessionUpdate": kind, "content": content,
+            }}),
+        });
+    }
+    state.draft.set(Draft {
+        images: vec![image],
+        ..Draft::from("And this one?")
     });
     state.refresh();
     settle(&mut app);

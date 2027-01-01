@@ -423,7 +423,7 @@ fn the_plus_menu_keeps_the_reference_bounds_and_toggles_plan() {
     settle(&mut app);
     let card = surface_bounds(&app, "Attach");
     assert!((card.width() - PLUS_W).abs() < 1.0, "{card:?}");
-    let row = surface_bounds(&app, "Files");
+    let row = surface_bounds(&app, "Image");
     assert!((row.height() - PLUS_ROW_H).abs() < 1.0, "{row:?}");
     assert!(
         app.semantics_nodes().iter().any(

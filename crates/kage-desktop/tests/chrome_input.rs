@@ -11,7 +11,8 @@ use kage_desktop::ui::overlays::Splash;
 use kage_desktop::ui::{root_view, theme::theme_for};
 use serde_json::json;
 use smudge::core::app::{App, AppConfig, RepaintMode};
-use smudge::core::clipboard::{Clipboard, MemoryClipboard};
+use smudge::core::clipboard::{Clipboard, MemoryClipboard, PastedImage, Reading};
+use smudge::core::dropped_file::DroppedFile;
 use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge::core::window::WindowState;
 use smudge::prelude::*;
@@ -1371,4 +1372,91 @@ fn a_very_large_paste_goes_as_a_file_unless_put_in_the_prompt() {
     assert!(!shows(&app, "Pasted text #1 goes as a file, 136 KB"));
     click(&mut app, "Put in prompt");
     assert_eq!(state.composer_text.get().to_string(), format!(" {big}"));
+}
+
+/// What another program copied: an image, perhaps with a text beside it.
+struct CopiedImage {
+    text: Option<String>,
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe rest of a picture";
+
+impl Clipboard for CopiedImage {
+    fn get(&mut self) -> Option<String> {
+        self.text.clone()
+    }
+
+    fn set(&mut self, text: String) {
+        self.text = Some(text);
+    }
+
+    fn read_image(&mut self, _types: &'static [&'static str]) -> Reading<PastedImage> {
+        Reading::Done(Some(PastedImage::Encoded(PNG.to_vec())))
+    }
+}
+
+#[test]
+fn a_pasted_image_goes_along_with_or_without_words() {
+    const LINE: &str = "Image 1 goes with your message, PNG, 29 B";
+    let (mut app, state) = shell();
+    let _ = state.store.borrow_mut().take_outgoing();
+    app.set_clipboard(Box::new(CopiedImage { text: None }));
+    state.composer_focus.request_focus(None);
+    app.frame();
+    chord(&mut app, "v");
+    app.frame();
+    assert!(shows(&app, LINE));
+    click(&mut app, SECOND_PROMPT);
+    assert!(!shows(&app, LINE));
+    click(&mut app, FIRST_PROMPT);
+    assert!(shows(&app, LINE));
+
+    state.composer_focus.request_focus(None);
+    app.frame();
+    key(&mut app, Key::Enter);
+    let (_, params) = request(state.store.borrow_mut().take_outgoing(), "session/prompt");
+    assert_eq!(
+        params["prompt"].as_array().map(Vec::len),
+        Some(1),
+        "{params}"
+    );
+    assert_eq!(params["prompt"][0]["type"], "image");
+    assert_eq!(params["prompt"][0]["mimeType"], "image/png");
+    assert!(!shows(&app, LINE));
+
+    app.set_clipboard(Box::new(CopiedImage {
+        text: Some("cells of a sheet".to_owned()),
+    }));
+    chord(&mut app, "v");
+    app.frame();
+    app.frame();
+    assert_eq!(state.composer_text.get().to_string(), "cells of a sheet");
+    assert!(!shows(&app, LINE));
+}
+
+#[test]
+fn dropped_images_join_the_prompt_and_other_files_say_why_not() {
+    let (mut app, state) = shell();
+    let file =
+        |path: &str| DroppedFile::from_path(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")));
+    app.handle_event(InputEvent::FileDropped {
+        files: vec![file("Cargo.toml"), file("assets/brand/kage-icon.png")],
+        position: Point { x: 700.0, y: 300.0 },
+    });
+    let mut notes = Vec::new();
+    for _ in 0..200 {
+        app.frame();
+        notes.extend(state.store.borrow_mut().take_notes());
+        if !notes.is_empty() && shows(&app, "Remove") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0]
+            .text
+            .starts_with("Cargo.toml is not added: only PNG")
+    );
+    assert!(shows(&app, "Remove"));
 }

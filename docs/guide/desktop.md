@@ -97,6 +97,12 @@ gives the model its path, so the agent reads it in parts. The prompt shows
 `[paste #1: 2.0 MB file]` in its place, and a line over the composer
 offers to put the text into the prompt instead or to remove it.
 
+Paste an image into the prompt box, or drop image files on the window, to
+send them with your next message. kage takes PNG, JPEG, GIF and WebP up to
+10 MB each. A line over the prompt box lists each image and removes it
+again, and **Image** in the plus menu takes the one you copied. In a
+browser only dropping works, because pasting there gives text alone.
+
 ## slash commands
 
 Typing `/` in the composer lists the commands, and `@` the files of the

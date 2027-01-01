@@ -929,7 +929,7 @@ fn drafts_round_trip_per_session() {
     assert_eq!(client.state().draft("s1"), None);
     let draft = Draft {
         text: "fix the loop".to_owned(),
-        pastes: Vec::new(),
+        ..Draft::default()
     };
     assert!(client.set_draft("s1", draft.clone()));
     assert_eq!(client.state().draft("s1"), Some(&draft));
@@ -1475,7 +1475,7 @@ fn only_the_newest_load_rolls_back_and_the_draft_survives() {
     let (last, _) = client.load_session("s1", "/w", &[], None);
     let draft = Draft {
         text: "typed meanwhile".to_owned(),
-        pastes: Vec::new(),
+        ..Draft::default()
     };
     client.set_draft("s1", draft.clone());
     let changes = client.handle(Frame::Failure {

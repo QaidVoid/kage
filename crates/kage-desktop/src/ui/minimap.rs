@@ -77,7 +77,7 @@ pub fn mark(session: &Session, index: usize) -> Option<(Mark, String)> {
     };
     match session.items.get(index)? {
         TranscriptItem::User { content, .. } => {
-            let text = super::transcript::user_bubble_text(content);
+            let text = super::transcript::prompt_line(content);
             Some((Mark::Turn, format!("You: {}", short(&text))))
         }
         TranscriptItem::Injected(Injected::Report(report)) => {

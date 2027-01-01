@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use kage_acp_wire::{
-    AgentCapabilities, ContentBlock, Cost, Implementation, McpServerStatus, PermissionOption,
-    PermissionOptionKind, PromptRef, RunPhase, RunUpdate, SessionConfigOption, SessionInfo,
-    StopReason, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SwarmMeta,
+    AgentCapabilities, BlobContent, ContentBlock, Cost, Implementation, McpServerStatus,
+    PermissionOption, PermissionOptionKind, PromptRef, RunPhase, RunUpdate, SessionConfigOption,
+    SessionInfo, StopReason, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SwarmMeta,
     ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolKind, TurnFieldUpdate,
     TurnReason, UsageTokens,
 };
@@ -777,19 +777,21 @@ impl PermissionAsk {
     }
 }
 
-/// A prompt the user has not sent: its text, and the long pastes whose
-/// placeholders stand in it.
+/// A prompt the user has not sent: its text, the long pastes whose
+/// placeholders stand in it, and the images that go along.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     /// The text as the prompt box shows it.
     pub text: String,
     /// The pastes held out of the text.
     pub pastes: Vec<Paste>,
+    /// The images sent after the text.
+    pub images: Vec<BlobContent>,
 }
 
 impl Draft {
     /// The draft that sends `blocks` again: their text, with the pastes
-    /// that went as files held out of it.
+    /// that went as files held out of it, and their images.
     #[must_use]
     pub fn from_blocks(blocks: &[ContentBlock]) -> Self {
         let text: Vec<&str> = blocks
@@ -802,6 +804,13 @@ impl Draft {
         Self {
             text: text.join("\n"),
             pastes: blocks.iter().filter_map(Paste::from_block).collect(),
+            images: blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Image(image) => Some(image.clone()),
+                    _ => None,
+                })
+                .collect(),
         }
     }
 
@@ -817,18 +826,21 @@ impl Draft {
             self.text = self.text.replace(&old, &paste.placeholder());
         }
         self.pastes.reverse();
+        self.images.extend(below.images);
         if below.text.trim().is_empty() {
             return self;
         }
         Self {
             text: format!("{}\n\n{}", self.text, below.text),
             pastes: [self.pastes, below.pastes].concat(),
+            images: self.images,
         }
     }
 
-    /// The blocks a client sends for this prompt: its text, then the
-    /// pastes that go as files. The text of any other paste takes the
-    /// place of its placeholder.
+    /// The blocks a client sends for this prompt: its text, the pastes
+    /// that go as files, then the images. The text of any other paste takes
+    /// the place of its placeholder. Images alone go without a text block,
+    /// because providers refuse an empty one.
     #[must_use]
     pub fn blocks(&self) -> Vec<ContentBlock> {
         let (files, inline): (Vec<Paste>, Vec<Paste>) =
@@ -839,8 +851,12 @@ impl Draft {
             .filter(|paste| text.contains(&paste.placeholder()))
             .map(Paste::block)
             .collect::<Vec<_>>();
-        let mut blocks = vec![ContentBlock::text(text)];
+        let mut blocks = Vec::new();
+        if !text.is_empty() || self.images.is_empty() {
+            blocks.push(ContentBlock::text(text));
+        }
         blocks.extend(files);
+        blocks.extend(self.images.iter().cloned().map(ContentBlock::Image));
         blocks
     }
 }
@@ -849,7 +865,7 @@ impl From<&str> for Draft {
     fn from(text: &str) -> Self {
         Self {
             text: text.to_owned(),
-            pastes: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -1179,6 +1195,23 @@ fn shown_text(prompt: &[ContentBlock]) -> String {
 mod tests {
     use super::*;
     use kage_acp_wire::{DiffContent, MessageChunk};
+
+    #[test]
+    fn a_draft_over_another_sends_the_images_of_both_after_the_text() {
+        let image = |data: &str| {
+            ContentBlock::Image(BlobContent {
+                data: data.into(),
+                mime_type: "image/png".into(),
+                uri: None,
+            })
+        };
+        let alone = Draft::from_blocks(&[image("A")]);
+        assert_eq!(alone.blocks(), [image("A")]);
+        let below = Draft::from_blocks(&[image("B")]);
+        let both = Draft::from("look").above(below).above(Draft::default());
+        assert_eq!(both.blocks(), [ContentBlock::text("look"), image("B")]);
+        assert_eq!(alone.above(both).blocks().len(), 3);
+    }
 
     #[test]
     fn an_image_only_prompt_names_itself_without_text() {

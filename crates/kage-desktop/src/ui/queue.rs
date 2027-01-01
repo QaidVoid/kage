@@ -4,7 +4,6 @@
 
 use std::rc::Rc;
 
-use kage_client::Draft;
 use smudge::core::semantics::Role;
 use smudge::prelude::*;
 
@@ -56,12 +55,9 @@ fn waiting(store: &StoreCell) -> Vec<Waiting> {
     let queued = queued.map(|(index, queued)| (&queued.prompt, Place::Queue { index, steers }));
     steered
         .chain(queued)
-        .map(|(prompt, place)| {
-            let text = Draft::from_blocks(prompt).text;
-            Waiting {
-                text: text.split_whitespace().collect::<Vec<_>>().join(" "),
-                place,
-            }
+        .map(|(prompt, place)| Waiting {
+            text: super::transcript::prompt_line(prompt),
+            place,
         })
         .collect()
 }

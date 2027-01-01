@@ -12,7 +12,7 @@ use kage_client::Draft;
 use kage_client::wire::{ChangedFiles, NoticeTone, UiCommand};
 use kage_client::{Session, TranscriptItem};
 use smudge::core::element::{Layer, Placement, Value};
-use smudge::core::input::{Handled, Key, Modifiers};
+use smudge::core::input::{ClipboardAction, Handled, Key, Modifiers};
 use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::core::theme::ColorValue;
@@ -589,7 +589,8 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     let reading = state.reading.clone();
     // Sends the draft, or steers the running turn when `steer` is set and
     // the agent advertises it. A package's or a built-in slash command runs
-    // instead of prompting, and takes its pastes as text. The text stays when
+    // instead of prompting, and takes its pastes as text while the images
+    // wait for the next prompt. The text stays when
     // nothing took it: while a session opens for an earlier prompt, when a
     // command needs a session that is missing or got arguments it does not
     // take, and when another kage process records the session. The
@@ -602,7 +603,7 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
         }
         let trimmed = prompt.text.trim().to_owned();
         prompt.text.clone_from(&trimmed);
-        if trimmed.is_empty()
+        if draft.is_empty()
             || store.borrow().active_read_only().is_some()
             || !store.borrow_mut().reachable()
         {
@@ -613,10 +614,12 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
         {
             let mut store = store.borrow_mut();
             if let Some((name, args)) = package_command(&store, &trimmed) {
+                next.images = prompt.images;
                 store.run_package_command(&name, args);
             } else if let Some((name, args)) =
                 builtin_command(&trimmed).filter(|(name, _)| runs_here(&store, name))
             {
+                next.images = prompt.images;
                 match (name, args) {
                     ("new", _) => {
                         store.show_welcome();
@@ -816,6 +819,10 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 }
                 return if recalled { Handled::Yes } else { Handled::No };
             }
+            if ClipboardAction::from_key(event) == Some(ClipboardAction::Paste) && !event.repeat {
+                draft.paste_image(&input_store);
+                return Handled::No;
+            }
             let secondary = modifiers.control || modifiers.meta;
             let undo = matches!(&event.key, Key::Character(key) if key.eq_ignore_ascii_case("z"));
             if undo && secondary && !modifiers.shift && !modifiers.alt {
@@ -994,7 +1001,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
 
     let button_send = Rc::clone(&send);
     let button_store = Rc::clone(&store);
-    let button_text = text.clone();
     let button_rows = rows.clone();
     let button_running = {
         let store = button_store.clone();
@@ -1008,12 +1014,12 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         }
     };
     let button_empty = {
-        let text = button_text.clone();
+        let draft = state.draft.clone();
         let store = button_store.clone();
         let rows = button_rows.clone();
         move || {
             let _ = rows.get();
-            text.get().to_string().trim().is_empty() || store.borrow().active_read_only().is_some()
+            draft.is_empty() || store.borrow().active_read_only().is_some()
         }
     };
     let stop_running = button_running.clone();
@@ -1346,6 +1352,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 ))
                 .child(state.draft.edit_view(&state.store, rows.clone()))
                 .child(state.draft.files_view())
+                .child(state.draft.images_view())
                 .child(show(
                     {
                         let goal = goal_text.clone();

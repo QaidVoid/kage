@@ -1,22 +1,42 @@
 //! The unsent prompt in the composer: one for each session, with pastes
-//! too large for a prompt held out of the text as files.
+//! too large for a prompt held out of the text as files, and with the
+//! images that go along.
 
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use kage_client::Draft;
 use kage_client::paste::{self, Paste};
+use kage_client::wire::{BlobContent, NoticeTone};
+use kage_core::image::{human_bytes, sniff_mime};
+use smudge::core::clipboard::{self, PastedImage};
+use smudge::core::dropped_file::{DroppedFile, ReadError};
+use smudge::core::reactive::Owner;
 use smudge::core::semantics::Role;
 use smudge::prelude::*;
 use smudge::text::{CaretRange, Editor, TextDocument};
 
 use super::StoreCell;
+use super::display::MAX_IMAGE_BYTES;
 use super::kage_palette::{KAGE_HOVER, KAGE_MUTED};
 
 /// What the line over the composer says while an earlier prompt is edited.
 const EDIT_NOTE: &str =
     "Sending replaces your earlier message and what came after it. Files stay as they are.";
+
+/// How an image gets into the prompt. A browser hands a pasted image to the
+/// prompt field alone, which takes text only.
+pub(super) const ADD_IMAGE: &str = if cfg!(target_arch = "wasm32") {
+    "Drop an image on the window"
+} else {
+    "Paste an image, or drop it on the window"
+};
+
+/// The images providers take, in the order kage asks a clipboard for them.
+const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 /// The composer's draft, shared by everything that reads or replaces it.
 #[derive(Clone)]
@@ -25,6 +45,7 @@ pub struct ComposerDraft {
     /// Where the caret stands, which the composer binds to its field.
     pub(super) caret: RwSignal<CaretRange>,
     pastes: RwSignal<Vec<Paste>>,
+    images: RwSignal<Vec<BlobContent>>,
     /// The text as it was before the next edit, so an edit that adds a
     /// large text at once is told from one kage made itself.
     settled: Rc<RefCell<String>>,
@@ -53,6 +74,7 @@ impl ComposerDraft {
             text,
             caret: RwSignal::new(CaretRange::default()),
             pastes: RwSignal::new(Vec::new()),
+            images: RwSignal::new(Vec::new()),
             settled: Rc::default(),
             replaced: Rc::default(),
             recalled: Rc::default(),
@@ -65,6 +87,7 @@ impl ComposerDraft {
         Draft {
             text: self.text.read(ToString::to_string),
             pastes: self.pastes.read(Clone::clone),
+            images: self.images.read(Clone::clone),
         }
     }
 
@@ -104,9 +127,11 @@ impl ComposerDraft {
 
     /// Shows the prompt sent before the one on screen, or the one after it.
     /// After the newest comes what the composer held at the start. `sent`
-    /// has the prompts with the newest first. Reports whether it took a step.
+    /// has the prompts with the newest first. The images in the composer stay.
+    /// Reports whether it took a step.
     pub(super) fn recall(&self, sent: &[Draft], before: bool) -> bool {
         let now = self.get();
+        let images = now.images.clone();
         let walk = self.recalled.take().filter(|walk| walk.text == now.text);
         let (at, draft) = match (walk, before) {
             (Some(walk), true) => (walk.at + 1, walk.draft),
@@ -128,7 +153,11 @@ impl ComposerDraft {
             draft,
         }));
         let end = next.text.len();
-        self.show(next.clone(), end);
+        let next = Draft {
+            images,
+            ..next.clone()
+        };
+        self.show(next, end);
         true
     }
 
@@ -170,6 +199,7 @@ impl ComposerDraft {
         self.settled.borrow_mut().clone_from(&draft.text);
         self.caret.set(CaretRange::at(caret));
         self.pastes.set(draft.pastes);
+        self.images.set(draft.images);
         self.text.set(TextDocument::from(draft.text));
     }
 
@@ -204,13 +234,19 @@ impl ComposerDraft {
             let text = [&new[..added.start], &held.placeholder(), &new[added.end..]].concat();
             let caret = added.start + held.placeholder().len();
             pastes.push(held);
-            return Some((Draft { text, pastes }, caret));
+            let images = self.images.read(Clone::clone);
+            let draft = Draft {
+                text,
+                pastes,
+                images,
+            };
+            return Some((draft, caret));
         }
         let stray = |c: char| c.is_control() && c != '\n' && c != '\t';
         new.contains(stray).then(|| {
             let clean = Draft {
                 text: paste::clean(&new),
-                pastes: self.pastes.read(Clone::clone),
+                ..self.get()
             };
             (clean, self.caret.read(|caret| caret.caret))
         })
@@ -230,6 +266,84 @@ impl ComposerDraft {
             draft.text.replacen(&paste.placeholder(), "", 1)
         };
         self.set(draft);
+    }
+
+    /// Whether there is nothing to send, following what the composer holds.
+    pub(super) fn is_empty(&self) -> bool {
+        self.images.with(Vec::is_empty) && self.text.get().to_string().trim().is_empty()
+    }
+
+    /// Adds the image on the clipboard to the prompt when no text is there,
+    /// which is what the prompt field pastes itself.
+    pub(super) fn paste_image(&self, store: &Rc<StoreCell>) {
+        let (draft, store) = (self.clone(), Rc::clone(store));
+        clipboard::read(move |text| {
+            if text.is_none() {
+                draft.read_image(&store, |_| ());
+            }
+        });
+    }
+
+    /// Adds the image on the clipboard to the prompt, or says how to add
+    /// one when there is none.
+    pub(super) fn add_copied_image(&self, store: &Rc<StoreCell>) {
+        self.read_image(store, |store| {
+            store
+                .borrow_mut()
+                .note(NoticeTone::Info, format!("{ADD_IMAGE}."));
+        });
+    }
+
+    /// Reads the image on the clipboard into the prompt, or runs `none`
+    /// without one. The application owns the read, because the menu that
+    /// starts it can be gone before another program hands its image over.
+    fn read_image(&self, store: &Rc<StoreCell>, none: impl FnOnce(&StoreCell) + 'static) {
+        let Some(root) = Owner::app_root() else {
+            return;
+        };
+        let (draft, store) = (self.clone(), Rc::clone(store));
+        root.with(|| {
+            clipboard::read_image(IMAGE_TYPES, move |image| match image {
+                Some(PastedImage::Encoded(bytes)) => draft.add_image("The image", &bytes, &store),
+                _ => none(&store),
+            });
+        });
+    }
+
+    /// Adds the images among the files dropped on the window to the prompt
+    /// and says why another one stays out.
+    pub(super) fn drop_files(&self, files: &[DroppedFile], store: &Rc<StoreCell>) {
+        for file in files {
+            let (draft, store) = (self.clone(), Rc::clone(store));
+            let name = file.name().to_owned();
+            file.read(MAX_IMAGE_BYTES, move |read| match read {
+                Ok(bytes) => draft.add_image(&name, &bytes, &store),
+                Err(ReadError::TooLarge { .. }) => refuse(&store, &name, &too_large()),
+                Err(_) => refuse(&store, &name, "kage cannot read it"),
+            });
+        }
+    }
+
+    fn add_image(&self, name: &str, bytes: &[u8], store: &StoreCell) {
+        if bytes.len() > MAX_IMAGE_BYTES {
+            refuse(store, name, &too_large());
+            return;
+        }
+        let Some(mime) = sniff_mime(bytes) else {
+            refuse(
+                store,
+                name,
+                "only PNG, JPEG, GIF and WebP images go with a prompt. Type @ to name a file of the project",
+            );
+            return;
+        };
+        self.images.update(|images| {
+            images.push(BlobContent {
+                data: STANDARD.encode(bytes),
+                mime_type: mime.to_owned(),
+                uri: None,
+            });
+        });
     }
 
     /// Keeps the draft with the session it was typed in, puts returned
@@ -310,6 +424,52 @@ impl ComposerDraft {
         )
         .into_any()
     }
+
+    /// The images that go with the prompt, each with its size and a way to
+    /// take it out. Nothing while there are none.
+    pub(super) fn images_view(&self) -> AnyElement {
+        let (draft, shown) = (self.clone(), self.images.clone());
+        show(
+            move || shown.with(|images| !images.is_empty()),
+            move || {
+                let (held, draft) = (draft.images.clone(), draft.clone());
+                super::composer::above_card(for_each(
+                    move || held.with(|images| images.iter().map(image_says).enumerate().collect()),
+                    |line: &(usize, String)| line.clone(),
+                    move |(at, says)| {
+                        let images = draft.images.clone();
+                        held_line(
+                            format!("Image {} goes with your message, {says}", at + 1),
+                            action("Remove", move || {
+                                images.update(|images| {
+                                    images.remove(at);
+                                });
+                            }),
+                        )
+                    },
+                ))
+            },
+        )
+        .into_any()
+    }
+}
+
+/// The format and the size of an image in the prompt, such as `PNG, 42 KB`.
+fn image_says(image: &BlobContent) -> String {
+    let kind = image.mime_type.rsplit('/').next().unwrap_or_default();
+    let size = human_bytes(image.data.trim_end_matches('=').len() * 3 / 4);
+    format!("{}, {size}", kind.to_uppercase())
+}
+
+fn too_large() -> String {
+    format!("it is larger than {}", human_bytes(MAX_IMAGE_BYTES))
+}
+
+/// Says that the image `name` stays out of the prompt, and why.
+fn refuse(store: &StoreCell, name: &str, why: &str) {
+    store
+        .borrow_mut()
+        .note(NoticeTone::Warn, format!("{name} is not added: {why}."));
 }
 
 fn file_line(draft: &ComposerDraft, paste: &Paste) -> Element<Panel> {
@@ -375,6 +535,7 @@ mod tests {
             Draft {
                 text: text.join(" "),
                 pastes,
+                ..Draft::default()
             }
         };
         let draft = ComposerDraft::new(RwSignal::new(TextDocument::from(String::new())));

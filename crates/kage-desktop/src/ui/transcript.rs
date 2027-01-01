@@ -1057,9 +1057,25 @@ fn row_body(
         TranscriptItem::User { content, steered } => {
             let text = user_bubble_text(content);
             let hovered = RwSignal::new(false);
-            let mut body = column()
-                .width(pct(100.0))
-                .child(user_bubble(text.clone(), *steered));
+            let mut body = column().width(pct(100.0));
+            if !text.is_empty() {
+                body = body.child(user_bubble(text.clone(), *steered));
+            }
+            for image in content {
+                if let ContentBlock::Image(image) = image {
+                    body = body.child(
+                        panel()
+                            .row()
+                            .width(pct(100.0))
+                            .padding_xy(Size {
+                                width: 0.0,
+                                height: 2.0,
+                            })
+                            .justify_content(Justify::End)
+                            .child(media_view(&image.mime_type, &image.data)),
+                    );
+                }
+            }
             if let Some(actions) = actions {
                 body = body
                     .on_hover({
@@ -1182,6 +1198,24 @@ pub fn user_bubble_text(content: &[ContentBlock]) -> String {
         .filter_map(ContentBlock::as_text)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What a prompt says in one line of a list: its text, or how many images it
+/// has when it has no text.
+pub(super) fn prompt_line(content: &[ContentBlock]) -> String {
+    let text = user_bubble_text(content);
+    if !text.trim().is_empty() {
+        return text.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    let images = content
+        .iter()
+        .filter(|block| matches!(block, ContentBlock::Image(_)))
+        .count();
+    match images {
+        0 => String::new(),
+        1 => "1 image".to_owned(),
+        _ => format!("{images} images"),
+    }
 }
 
 /// The tint behind a user bubble.

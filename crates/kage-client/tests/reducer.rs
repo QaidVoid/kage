@@ -386,6 +386,7 @@ fn reinitializing_keeps_unsent_drafts_and_held_prompts() {
     let draft = Draft {
         text: "half a thought".to_owned(),
         pastes: vec![Paste::new(1, "pasted")],
+        ..Draft::default()
     };
     client.set_draft("s1", draft.clone());
     assert!(matches!(
@@ -481,6 +482,7 @@ fn a_reload_replays_history_but_keeps_what_only_the_client_holds() {
     let draft = Draft {
         text: "typing".to_owned(),
         pastes: vec![Paste::new(1, "pasted")],
+        ..Draft::default()
     };
     client.set_draft("s1", draft.clone());
     client.load_session("s1", "/srv/proj", &[], None);

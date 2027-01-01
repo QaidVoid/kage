@@ -185,6 +185,10 @@ where
                             emit(LoopEvent::Error { kind: kind.clone() });
                             return Err(kind);
                         }
+                        Err(TurnFailure::Stopped(partial)) => {
+                            append_all(cx, &mut emit, partial.into_iter().collect());
+                            return finish_cancelled(&mut emit);
+                        }
                         Err(TurnFailure::Provider(_)) if cancel.is_cancelled() => {
                             return finish_cancelled(&mut emit);
                         }

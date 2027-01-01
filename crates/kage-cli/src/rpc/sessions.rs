@@ -725,7 +725,7 @@ fn opens_window(timeline: &[TimelineItem], at: usize) -> bool {
     match &timeline[at] {
         TimelineItem::Message(message) => message.role != Role::ToolResult,
         TimelineItem::Compaction(_) => true,
-        TimelineItem::TurnField { .. } => false,
+        TimelineItem::TurnField { .. } | TimelineItem::RunStopped(_) => false,
     }
 }
 
@@ -736,7 +736,7 @@ fn update_bound(timeline: &[TimelineItem]) -> usize {
     timeline
         .iter()
         .map(|item| match item {
-            TimelineItem::Compaction(_) => 1,
+            TimelineItem::Compaction(_) | TimelineItem::RunStopped(_) => 1,
             TimelineItem::TurnField { .. } => 0,
             TimelineItem::Message(message) => message.content.len() + 1,
         })
@@ -920,6 +920,14 @@ pub(super) fn replay_with<'a>(
                     run = None;
                 }
                 updates.push(turn_field_update(*turn, field));
+                continue;
+            }
+            TimelineItem::RunStopped(stopped) => {
+                let kind = stopped.error.clone();
+                updates.extend(project(&mut seen, &LoopEvent::Error { kind }));
+                let end = run.and_then(|(start, last)| run_end(start, last?.id, stopped.at));
+                updates.extend(end);
+                run = None;
                 continue;
             }
             TimelineItem::Message(message) => message,

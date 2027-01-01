@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use kage_core::MessageId;
-use kage_core::protocol::TurnField;
+use kage_core::protocol::{RunStopped, TurnField};
 use serde::{Deserialize, Serialize};
 
 use crate::{Custom, EntryId, SessionEntry, SessionTree};
 
 const TURN_FIELD_KIND: &str = "kage:turn_field";
+const RUN_STOPPED_KIND: &str = "kage:run_stopped";
 const VALUE_KIND: &str = "kage:package_value";
 
 /// The values packages keep in a session, by package and name.
@@ -90,6 +91,16 @@ impl FieldChange {
     pub(crate) fn of_custom(custom: &Custom) -> Option<Self> {
         read(custom, TURN_FIELD_KIND)
     }
+}
+
+/// The entry that records `stopped`.
+#[must_use]
+pub fn run_stopped_entry(stopped: &RunStopped) -> SessionEntry {
+    custom(RUN_STOPPED_KIND, stopped)
+}
+
+pub(crate) fn run_stopped(custom: &Custom) -> Option<RunStopped> {
+    read(custom, RUN_STOPPED_KIND)
 }
 
 /// The fields of the turn whose last message is `turn`, at the head of

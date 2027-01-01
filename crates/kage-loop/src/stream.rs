@@ -30,8 +30,8 @@ pub(crate) struct TurnResult {
 /// The split is what makes auto-retry possible: a [`Provider`] error
 /// carries the original [`ProviderError`] so the run loop can ask
 /// [`ProviderError::is_transient`] whether re-issuing the identical
-/// request might succeed, while [`Fatal`] errors (cancellation, a
-/// malformed stream the assembler rejected) are never worth retrying.
+/// request might succeed, while [`Fatal`] errors (a malformed stream the
+/// assembler rejected) are never worth retrying.
 ///
 /// [`Provider`]: TurnFailure::Provider
 /// [`Fatal`]: TurnFailure::Fatal
@@ -40,8 +40,10 @@ pub(crate) enum TurnFailure {
     /// Provider/transport-origin failure (pre- or mid-stream),
     /// including a stream that ended before its terminal frame.
     Provider(ProviderError),
-    /// Non-retryable: cancellation or an assembler-rejected stream.
+    /// Non-retryable: an assembler-rejected stream.
     Fatal(LoopError),
+    /// The run was stopped, with the reply as far as it was shown.
+    Stopped(Option<Message>),
 }
 
 /// One tool invocation requested by the model and not yet executed.
@@ -60,8 +62,8 @@ pub(crate) struct PendingToolCall {
 ///
 /// The cancellation flag is polled between provider events. If it trips,
 /// the iterator is dropped (which signals the underlying HTTP request to
-/// abort via the provider implementation) and `Err(LoopError::Cancelled)`
-/// is returned.
+/// abort via the provider implementation) and [`TurnFailure::Stopped`] is
+/// returned.
 pub(crate) fn collect_turn<F: FnMut(LoopEvent)>(
     parent: Option<MessageId>,
     model: &str,
@@ -78,9 +80,14 @@ pub(crate) fn collect_turn<F: FnMut(LoopEvent)>(
             if let Ok(ProviderEvent::MessageEnd { usage, .. }) = event {
                 emit(LoopEvent::ExtraUsage { usage });
             }
-            return Err(TurnFailure::Fatal(LoopError::Cancelled));
+            return Err(TurnFailure::Stopped(assembler.partial()));
         }
-        let event = event.map_err(TurnFailure::Provider)?;
+        let event = match event {
+            Err(_) if cancel.is_cancelled() => {
+                return Err(TurnFailure::Stopped(assembler.partial()));
+            }
+            event => event.map_err(TurnFailure::Provider)?,
+        };
 
         if let Some(result) = handle_event(event, &mut assembler, &mut started, emit)? {
             return Ok(result);
@@ -380,6 +387,25 @@ impl Assembler {
             input: input.clone(),
         });
         Ok((id, name, input))
+    }
+
+    /// The reply as far as it was shown when the run was stopped, or `None`
+    /// before its first words. Only the text stays: a thought without its
+    /// signature and a call that was not finished cannot go back to the
+    /// model.
+    fn partial(&mut self) -> Option<Message> {
+        let blocks = std::mem::take(&mut self.blocks);
+        let content: Vec<Content> = blocks
+            .into_iter()
+            .filter(|block| matches!(block, Content::Text { text } if !text.trim().is_empty()))
+            .collect();
+        (!content.is_empty()).then(|| Message {
+            role: Role::Assistant,
+            content,
+            id: self.message_id,
+            parent: self.parent,
+            ts: chrono::Utc::now(),
+        })
     }
 
     fn finish<F: FnMut(LoopEvent)>(
@@ -1008,7 +1034,39 @@ mod tests {
             .stream(StreamRequest::new("m", vec![]), &cancel)
             .unwrap();
         let res = collect_turn(None, "m", Instant::now(), stream, &cancel, &mut |_| {});
-        assert!(matches!(res, Err(TurnFailure::Fatal(LoopError::Cancelled))));
+        assert!(matches!(res, Err(TurnFailure::Stopped(None))));
+    }
+
+    #[test]
+    fn a_stopped_reply_keeps_the_words_that_were_shown() {
+        let mock = MockProvider::replaying(vec![
+            Ok(ProviderEvent::ThinkingDelta { delta: "hm".into() }),
+            Ok(ProviderEvent::TextDelta {
+                delta: "The answer".into(),
+            }),
+            Ok(ProviderEvent::TextDelta {
+                delta: " is 4".into(),
+            }),
+            Ok(end_event()),
+        ]);
+        let cancel = CancelFlag::new();
+        let stream = mock
+            .stream(StreamRequest::new("m", vec![]), &cancel)
+            .unwrap();
+        let res = collect_turn(None, "m", Instant::now(), stream, &cancel, &mut |event| {
+            if matches!(event, LoopEvent::TextDelta { .. }) {
+                cancel.cancel();
+            }
+        });
+        let Err(TurnFailure::Stopped(Some(message))) = res else {
+            panic!("the words are kept: {res:?}");
+        };
+        assert_eq!(
+            message.content,
+            [Content::Text {
+                text: "The answer".into()
+            }]
+        );
     }
 
     #[test]

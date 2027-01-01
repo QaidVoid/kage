@@ -430,7 +430,8 @@ impl App {
                             Some(Arc::clone(message))
                         }
                         kage_core::protocol::TimelineItem::Compaction(_)
-                        | kage_core::protocol::TimelineItem::TurnField { .. } => None,
+                        | kage_core::protocol::TimelineItem::TurnField { .. }
+                        | kage_core::protocol::TimelineItem::RunStopped(_) => None,
                     })
                     .collect();
                 let durations = crate::events::tool_durations(&messages);
@@ -1064,7 +1065,8 @@ impl App {
             .filter_map(|item| match item {
                 kage_core::protocol::TimelineItem::Message(message) => Some(Arc::clone(message)),
                 kage_core::protocol::TimelineItem::Compaction(_)
-                | kage_core::protocol::TimelineItem::TurnField { .. } => None,
+                | kage_core::protocol::TimelineItem::TurnField { .. }
+                | kage_core::protocol::TimelineItem::RunStopped(_) => None,
             })
             .collect();
         self.restore_agents(

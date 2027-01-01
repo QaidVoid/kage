@@ -1987,6 +1987,9 @@ impl Dispatcher {
         session.usage = usage;
         let idle = Idle { cx, recorder };
         let state = come_to_rest(&self.bus, &self.registry, id, session, idle);
+        if !requeued {
+            self.record_stop(id, &outcome);
+        }
         self.publish_run_end(id, outcome, turn, requeued);
         self.settle_turn(id, turn);
         let next = if self.shutting_down {

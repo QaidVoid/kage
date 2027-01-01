@@ -19,15 +19,17 @@ use kage_plugin::sessions::PendingSessionOp;
 use kage_session::SessionTree;
 use kage_session::entry::SessionEntry;
 use kage_session::package::{
-    FieldChange, PackageValue, PackageValues, package_values, turn_fields,
+    FieldChange, PackageValue, PackageValues, package_values, run_stopped_entry, turn_fields,
 };
 
 use super::sessions::{fork_session, short_id};
 use super::{Commander, Dispatcher, Input, SessionId};
 use kage_core::environment::Environment;
-use kage_core::protocol::{Command, CommandKind, Delivery, HostEvent, TurnEnd, TurnField};
+use kage_core::protocol::{
+    Command, CommandKind, Delivery, HostEvent, RunOutcome, RunStopped, TurnEnd, TurnField,
+};
 use kage_core::sync::lock;
-use kage_core::{Content, Message, MessageId, Role};
+use kage_core::{Content, LoopError, Message, MessageId, Role};
 
 /// How long a package waits for the engine. A fork of a long session
 /// writes a whole record first.
@@ -272,6 +274,19 @@ impl Dispatcher {
             live.pending_entries.push(entry);
         }
         Ok(())
+    }
+
+    /// Keep what ended the run of `id` with its session, unless the model
+    /// was done.
+    pub(super) fn record_stop(&mut self, id: SessionId, outcome: &RunOutcome) {
+        let error = match outcome {
+            RunOutcome::Completed => return,
+            RunOutcome::Cancelled => LoopError::Cancelled,
+            RunOutcome::Failed { error } => error.clone(),
+        };
+        let at = chrono::Utc::now();
+        let entry = run_stopped_entry(&RunStopped { error, at });
+        let _ = self.record_entry(id, entry);
     }
 
     /// Set `field` on the turn `prompt` started, or on the latest turn. One

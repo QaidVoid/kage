@@ -641,6 +641,18 @@ pub enum TimelineItem {
         /// When the turn ended.
         at: DateTime<Utc>,
     },
+    /// A run ended before the model was done.
+    RunStopped(RunStopped),
+}
+
+/// What ended a run before the model was done, kept with the session so the
+/// conversation still says so when it is opened again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStopped {
+    /// The error, or [`LoopError::Cancelled`] when someone stopped it.
+    pub error: LoopError,
+    /// When it ended.
+    pub at: DateTime<Utc>,
 }
 
 /// The turn a run made, when it ended.

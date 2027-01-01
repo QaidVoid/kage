@@ -3495,6 +3495,42 @@ fn a_session_opened_again_keeps_its_modes() {
 }
 
 #[test]
+fn a_session_opened_again_says_why_its_run_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve_agents(
+        vec![vec![Err(ProviderError::Auth("the key was refused".into()))]],
+        dir.path(),
+        dir.path(),
+        default_agents(),
+    );
+    let failed = prompt_async(&h.client, &h.session, "hello");
+    assert!(failed.recv_timeout(WAIT).unwrap().is_err());
+    h.client
+        .request("session/close", serde_json::json!({"sessionId": h.session}))
+        .unwrap();
+
+    let again = serve_agents(Vec::new(), dir.path(), dir.path(), default_agents());
+    let params = serde_json::json!({
+        "sessionId": h.session, "cwd": dir.path(), "mcpServers": [],
+    });
+    again.client.request("session/load", params).unwrap();
+    let replayed: Vec<_> = again.inbox.try_iter().collect();
+    let notice = replayed.iter().find_map(|inbound| match inbound {
+        Inbound::Notification { params, .. }
+            if params["update"]["sessionUpdate"] == "_kage/notice" =>
+        {
+            Some(params["update"].clone())
+        }
+        _ => None,
+    });
+    let notice = notice.expect("the error is part of the conversation");
+    assert!(
+        notice.to_string().contains("the key was refused"),
+        "{notice}"
+    );
+}
+
+#[test]
 fn unknown_external_session_is_refused_instead_of_opening_an_engine_session() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(Vec::new(), dir.path(), dir.path());

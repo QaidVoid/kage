@@ -430,6 +430,7 @@ pub fn populate_from_history(
             }
             TimelineItem::Message(msg) => push_replayed_message(buf, msg, tool_durations),
             TimelineItem::TurnField { .. } => {}
+            TimelineItem::RunStopped(stopped) => push_error(buf, &stopped.error),
         }
     }
     buf.interrupt_running_tools();

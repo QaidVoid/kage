@@ -1799,6 +1799,13 @@ pub(super) fn to_update(
             );
             Some(notice_update(NoticeLevel::Info, text, false))
         }
+        LoopEvent::Error {
+            kind: LoopError::Cancelled,
+        } => Some(notice_update(
+            NoticeLevel::Info,
+            "Interrupted".to_owned(),
+            false,
+        )),
         LoopEvent::Error { kind } => {
             Some(notice_update(NoticeLevel::Error, kind.to_string(), false))
         }

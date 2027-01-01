@@ -105,7 +105,7 @@ impl State {
                 Display::prose(label, None, Facts::default())
             }
             TranscriptItem::Injected(Injected::Mail(mail)) => {
-                let facts = Facts::titled(&format!("Message from {}", mail.from));
+                let facts = Facts::titled(format!("Message from {}", mail.from));
                 Display::prose(&mail.body, Some("markdown"), facts)
             }
             TranscriptItem::Injected(part) => prompt_text(&part.to_text(), Facts::default()),

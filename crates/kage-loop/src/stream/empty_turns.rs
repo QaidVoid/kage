@@ -150,10 +150,7 @@ fn cancellation_at_the_terminal_event_keeps_reported_usage() {
             emitted.push(event);
         },
     );
-    assert!(matches!(
-        result,
-        Err(TurnFailure::Fatal(LoopError::Cancelled))
-    ));
+    assert!(matches!(result, Err(TurnFailure::Stopped(None))));
     assert_eq!(emitted, [LoopEvent::ExtraUsage { usage: USAGE }]);
 }
 

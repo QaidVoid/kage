@@ -6349,7 +6349,7 @@ fn final_rejected_usage_is_durable_without_an_assistant_message() {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(entries.len(), 2 + 2 * usize::from(attempts));
+        assert_eq!(entries.len(), 3 + 2 * usize::from(attempts));
         assert!(matches!(
             entries.last(),
             Some(kage_session::SessionEntry::Custom(_))

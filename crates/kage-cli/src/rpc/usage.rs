@@ -36,7 +36,7 @@ fn report(replay: &ReplayResult, registry: &ProviderRegistry) -> SessionUsageRes
                 compactions += 1;
                 continue;
             }
-            TimelineItem::TurnField { .. } => continue,
+            TimelineItem::TurnField { .. } | TimelineItem::RunStopped(_) => continue,
         };
         if super::sessions::opens_run(message) {
             prompts += 1;

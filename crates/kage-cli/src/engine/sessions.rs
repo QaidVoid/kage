@@ -203,7 +203,8 @@ pub(crate) fn render_session_markdown(replay: &kage_session::ReplayResult) -> St
                 continue;
             }
             kage_core::protocol::TimelineItem::Message(message) => message,
-            kage_core::protocol::TimelineItem::TurnField { .. } => continue,
+            kage_core::protocol::TimelineItem::TurnField { .. }
+            | kage_core::protocol::TimelineItem::RunStopped(_) => continue,
         };
         let role = match msg.role {
             Role::User => "User",

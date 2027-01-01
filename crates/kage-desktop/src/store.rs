@@ -57,6 +57,8 @@ enum Wait {
     Shortcut,
     /// Something whose failure is a note that starts like this.
     Noted(&'static str),
+    /// The configuration snapshot.
+    Config,
     /// The engine options.
     EngineOptions,
     /// A test of a provider, an MCP server or an agent.
@@ -519,6 +521,8 @@ pub struct Store {
     boot_asked: bool,
     /// Why the last options ask failed, until a fresh answer arrives.
     options_error: Option<String>,
+    /// Why the last configuration snapshot could not be read.
+    config_error: Option<String>,
     /// The models the engine can run, from `_kage/models/list`.
     models: Option<Vec<kage_client::wire::ModelProvider>>,
     /// What the settings wait for, by request id. See [`Store::wait`].
@@ -657,6 +661,7 @@ impl Store {
             options_rev: 0,
             boot_asked: false,
             options_error: None,
+            config_error: None,
             waiting: BTreeMap::new(),
             writes: HashMap::new(),
             mode_write: None,
@@ -1574,6 +1579,7 @@ impl Store {
                 Change::Deleted { session_id } => self.forget_marks(session_id),
                 Change::Config { request, config } => {
                     self.config = Some(config.clone());
+                    self.config_error = None;
                     if let Some(Wait::Form { form, key }) = waited.take() {
                         self.go_on_saving(form, key);
                     }
@@ -2803,8 +2809,7 @@ impl Store {
             Some(id) => self.client.config_get_for(&id),
             None => self.client.config_get(),
         };
-        self.expect(request, "The settings could not be read");
-        request
+        self.wait(request, Wait::Config)
     }
 
     /// Asks the engine for the models it can run; the answer lands in
@@ -2844,11 +2849,21 @@ impl Store {
         self.options_rev
     }
 
-    /// Why the last engine-options ask failed, if it did. A fresh
-    /// answer clears it.
+    /// Why the settings could not be read the last time, if so. An answer
+    /// to the next [`Store::ask_settings`] clears it.
     #[must_use]
-    pub fn options_error(&self) -> Option<&str> {
-        self.options_error.as_deref()
+    pub fn settings_error(&self) -> Option<&str> {
+        self.config_error
+            .as_deref()
+            .or(self.options_error.as_deref())
+    }
+
+    /// Asks for everything the settings show: the configuration, the models
+    /// and the options of the engine.
+    pub fn ask_settings(&mut self) {
+        self.ask_config();
+        self.ask_models();
+        self.ask_engine_options();
     }
 
     /// The engine options as the engine last answered.
@@ -2964,6 +2979,13 @@ impl Store {
                 self.say_failed("The shortcut was not saved", &why);
             }
             Wait::Noted(failed) => self.say_failed(failed, &why),
+            Wait::Config => {
+                let news = self.config_error.as_ref() != Some(&why);
+                if news && self.connect.is_connected() {
+                    self.say_failed("The settings could not be read", &why);
+                }
+                self.config_error = Some(why);
+            }
             Wait::EngineOptions => self.options_error = Some(why),
             Wait::Test => {
                 let failed = kage_client::wire::ConfigTestResult {
@@ -6057,7 +6079,7 @@ mod tests {
                     let why = read.as_ref().unwrap_err();
                     why.message.clone()
                 }),
-                store.options_error().map(str::to_owned),
+                store.settings_error().map(str::to_owned),
             ];
             said.extend(store.take_notes().into_iter().map(|note| Some(note.text)));
             said
@@ -6089,7 +6111,7 @@ mod tests {
             id: RequestId::Number(options),
             result: serde_json::json!({"options": []}),
         });
-        assert_eq!(store.options_error(), None, "asked for again by itself");
+        assert_eq!(store.settings_error(), None, "asked for again by itself");
         let again = store.ask_folders(None);
         let _ = store.take_outgoing();
         assert!(store.folders(again).is_none());
@@ -6182,6 +6204,35 @@ mod tests {
             }),
         });
         assert!(offers(&store));
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_is_told_once_until_it_can() {
+        let mut store = welcome_store();
+        let read = |store: &mut Store, answer: Option<&str>| {
+            store.take_outgoing();
+            store.ask_config();
+            let id = RequestId::Number(request_of(&store.take_outgoing(), "_kage/config/get"));
+            store.absorb(match answer {
+                Some(why) => Frame::Failure {
+                    id,
+                    error: kage_client::RpcError::new(-32603, why),
+                },
+                None => Frame::Success {
+                    id,
+                    result: serde_json::json!({ "config": {} }),
+                },
+            });
+            (
+                store.take_notes().len(),
+                store.settings_error().map(str::to_owned),
+            )
+        };
+        let broken = Some("line 8".to_owned());
+        assert_eq!(read(&mut store, broken.as_deref()), (1, broken.clone()));
+        assert_eq!(read(&mut store, broken.as_deref()), (0, broken.clone()));
+        assert_eq!(read(&mut store, None), (0, None));
+        assert_eq!(read(&mut store, broken.as_deref()), (1, broken));
     }
 
     #[test]

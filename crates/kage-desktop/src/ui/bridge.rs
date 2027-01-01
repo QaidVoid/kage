@@ -296,7 +296,7 @@ pub struct AppState {
     pub engine_options: RwSignal<Vec<OptionRow>>,
     /// Why the last engine-options ask failed, when it did. The
     /// settings pages show it with a retry.
-    pub engine_options_error: RwSignal<Option<String>>,
+    pub settings_error: RwSignal<Option<String>>,
     /// The fetched provider catalog logos, by provider id.
     pub provider_logos: RwSignal<HashMap<String, crate::ui::settings::ProviderLogo>>,
     /// The provider list, as the engine last answered `models/list`.
@@ -480,7 +480,7 @@ impl AppState {
             palette_highlight: RwSignal::new(0),
             settings_section: RwSignal::new(0),
             engine_options: RwSignal::new(Vec::new()),
-            engine_options_error: RwSignal::new(None),
+            settings_error: RwSignal::new(None),
             provider_logos: RwSignal::new(HashMap::new()),
             providers: RwSignal::new(Vec::new()),
             mcp_servers: RwSignal::new(Vec::new()),
@@ -605,8 +605,8 @@ impl AppState {
                     .collect(),
             );
         }
-        self.engine_options_error
-            .set(store.options_error().map(str::to_owned));
+        self.settings_error
+            .set(store.settings_error().map(str::to_owned));
         self.providers.set(
             store
                 .models()
@@ -1235,7 +1235,7 @@ pub struct SettingsState {
     /// The agent and session options the engine answered.
     pub engine_options: RwSignal<Vec<OptionRow>>,
     /// Why the last engine-options ask failed, when it did.
-    pub engine_options_error: RwSignal<Option<String>>,
+    pub settings_error: RwSignal<Option<String>>,
     /// The fetched provider catalog logos, by provider id.
     pub provider_logos: RwSignal<HashMap<String, crate::ui::settings::ProviderLogo>>,
     /// The providers the engine answered.
@@ -1343,9 +1343,7 @@ pub(super) fn open_settings_dialog(
     let mut store = store.borrow_mut();
     store.ask_themes();
     if crate::ui::settings::Section::at(section.get()).reads_config() {
-        store.ask_config();
-        store.ask_models();
-        store.ask_engine_options();
+        store.ask_settings();
     }
 }
 
@@ -1358,7 +1356,7 @@ impl AppState {
             settings_open: self.settings_open.clone(),
             settings_section: self.settings_section.clone(),
             engine_options: self.engine_options.clone(),
-            engine_options_error: self.engine_options_error.clone(),
+            settings_error: self.settings_error.clone(),
             provider_logos: self.provider_logos.clone(),
             providers: self.providers.clone(),
             mcp_servers: self.mcp_servers.clone(),

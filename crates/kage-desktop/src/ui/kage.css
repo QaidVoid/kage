@@ -9,6 +9,10 @@ text-input:focus-visible, text-area:focus-visible { box-shadow: none; }
     box-shadow: 0 0 0 0 var(--focus-ring), 0 0 0 -2px var(--kage_bg);
 }
 
+/* A toast floats over other text, so its card is opaque and only the border
+   has the color of its kind. */
+toast.success, toast.info, toast.warning, toast.error { background-color: var(--surface); }
+
 rich-text::link { color: var(--accent); text-decoration: underline; }
 
 code-header { padding: 4px 0 0; }

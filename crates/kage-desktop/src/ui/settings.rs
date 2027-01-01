@@ -1093,10 +1093,7 @@ fn nav(section: &RwSignal<usize>, handles: &super::bridge::SettingsState) -> Ele
                 .cursor(Cursor::Pointer)
                 .on_press(move || {
                     if entry.reads_config() {
-                        let mut store = store.borrow_mut();
-                        store.ask_config();
-                        store.ask_models();
-                        store.ask_engine_options();
+                        store.borrow_mut().ask_settings();
                     }
                     picked.set(index);
                 })
@@ -1191,7 +1188,7 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
         Section::Agents => agents(
             store,
             &handles.engine_options,
-            &handles.engine_options_error,
+            &handles.settings_error,
             &handles.engine_tick,
         )
         .into_any(),
@@ -1243,8 +1240,33 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
                     .text_color(KAGE_INK_STRONG),
             ),
         )
+        .child(unreadable(store, &handles.settings_error))
         .child(content)
         .into_any()
+}
+
+/// Says on top of a page why the settings cannot be read, for as long as
+/// that lasts.
+fn unreadable(store: &Rc<StoreCell>, error: &RwSignal<Option<String>>) -> impl IntoElement {
+    let (failed, why, store) = (error.clone(), error.clone(), Rc::clone(store));
+    show(
+        move || failed.with(Option::is_some),
+        move || {
+            let (why, store) = (why.clone(), Rc::clone(&store));
+            let text = move || {
+                let why = why.get().unwrap_or_default();
+                format!("The settings could not be read: {why}")
+            };
+            settings_box()
+                .padding_xy(Size::new(16.0, 14.0))
+                .gap(Size::new(0.0, 8.0))
+                .border_color(ColorToken::ERROR)
+                .child(label(text).font_size(12.5).text_color(ColorToken::TEXT))
+                .child(row().child(form_button("Try Again", Press::Plain, move || {
+                    store.borrow_mut().ask_settings();
+                })))
+        },
+    )
 }
 
 /// A faint hint line under a page section.
@@ -1941,12 +1963,8 @@ fn agents(
 ) -> AnyElement {
     let waiting = options.clone();
     let waiting_error = error.clone();
-    let build_condition = options.clone();
-    let build_condition_error = error.clone();
-    let retry_store = Rc::clone(store);
     let rows_condition = options.clone();
     let build_rows = options.clone();
-    let failed_view = error.clone();
     let (rows_store, tick) = (Rc::clone(store), tick.clone());
     column()
         .child(show(
@@ -1955,39 +1973,6 @@ fn agents(
                     && waiting_error.with(Option::is_none)
             },
             || note("Reading the engine's options\u{2026}"),
-        ))
-        .child(show(
-            move || {
-                let failed = build_condition_error.with(Option::is_some);
-                failed && build_condition.with(|options| options.is_empty())
-            },
-            move || {
-                let why = failed_view.get().unwrap_or_default();
-                let retry_store = Rc::clone(&retry_store);
-                panel()
-                    .column()
-                    .width(pct(100.0))
-                    .padding_xy(Size {
-                        width: 16.0,
-                        height: 14.0,
-                    })
-                    .gap(Size {
-                        width: 0.0,
-                        height: 8.0,
-                    })
-                    .background(ColorToken::SURFACE)
-                    .border(1.0)
-                    .border_color(KAGE_SUBTLE)
-                    .corner_radius(12.0)
-                    .child(
-                        label(format!("The settings could not be read: {why}"))
-                            .font_size(12.5)
-                            .text_color(ColorToken::TEXT),
-                    )
-                    .child(
-                        form_button("Try again", Press::Plain, move || retry_store.borrow_mut().ask_engine_options()),
-                    )
-            },
         ))
         .child(show(
             move || !rows_condition.with(|options| options.is_empty()),

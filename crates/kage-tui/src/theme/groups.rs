@@ -12,7 +12,7 @@
 //! Colors in a group are kage-core color strings (`#rrggbb`, one of the
 //! 16 names, or `0` to `255`). An absent color compiles to
 //! [`Color::Reset`], the terminal default, which is also what `reset`
-//! under `[colors]` turns into.
+//! under `colors` turns into.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -87,7 +87,7 @@ pub const ROLE_GROUPS: [(&str, &str, Slot); 46] = [
 
 /// Chrome groups that are not theme roles, as `(group, default link)`.
 /// Every theme gets them as links, and a theme file may replace them
-/// under `[groups]`.
+/// under `groups`.
 pub const EXTRA_GROUPS: [(&str, &str); 15] = [
     ("KageWorking", "KageMuted"),
     ("KagePlan", "KageInputBorderInsert"),
@@ -359,7 +359,7 @@ fn check_links(groups: &BTreeMap<String, HlSpec>) -> Result<(), String> {
     Ok(())
 }
 
-/// Parse a `[colors]` value via ratatui's grammar: `#rrggbb` hex, a
+/// Parse a `colors` value via ratatui's grammar: `#rrggbb` hex, a
 /// named color (`cyan`, `bright-red`, `reset`), or an indexed number.
 fn parse_color(s: &str) -> Result<Color, String> {
     s.trim()

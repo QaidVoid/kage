@@ -1745,12 +1745,12 @@ pub struct ThemesResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserTheme {
-    /// The file name without its `.toml`.
+    /// The file name without its `.theme.stav`.
     pub name: String,
     /// The bundled theme it starts from, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
-    /// Its `[gui]` table: palette token names to colors.
+    /// Its `gui` palette: token names to colors.
     #[serde(default)]
     pub gui: BTreeMap<String, String>,
 }

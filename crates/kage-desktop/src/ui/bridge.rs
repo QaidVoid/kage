@@ -7,6 +7,7 @@
 //! handlers, so no view keeps a borrow across a frame.
 
 use super::StoreCell;
+use super::draft::ComposerDraft;
 use super::reply::Reply;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -205,7 +206,7 @@ pub struct AppState {
     /// prompt does not copy its whole text on every keystroke.
     pub composer_text: RwSignal<smudge::text::TextDocument>,
     /// The same draft with the pastes it sends as files.
-    pub draft: super::draft::ComposerDraft,
+    pub draft: ComposerDraft,
     /// Which composer picker popover shows: none, the plus menu, the
     /// permission mode list or the model list.
     pub picker_open: RwSignal<Option<&'static str>>,
@@ -443,7 +444,7 @@ impl AppState {
             connection: RwSignal::new(String::new()),
             session_titles: RwSignal::new(Vec::new()),
             selected_session: RwSignal::new(0),
-            draft: super::draft::ComposerDraft::new(composer_text.clone()),
+            draft: ComposerDraft::new(composer_text.clone()),
             composer_text,
             picker_open: RwSignal::new(None),
             picker_query: RwSignal::new(String::new()),
@@ -569,7 +570,7 @@ impl AppState {
     /// drive them without a transport.
     pub fn pump_packages(&self) {
         self.store.borrow_mut().follow_packages();
-        show_packages(&self.store, &self.package_dialog, &self.composer_text);
+        show_packages(&self.store, &self.package_dialog, &self.draft);
         show_share_offer(&self.store, &self.share_offer);
     }
 
@@ -916,22 +917,16 @@ fn string_list(value: Option<&serde_json::Value>) -> Vec<String> {
 pub(super) fn show_packages(
     store: &StoreCell,
     shown: &RwSignal<Option<PackageDialog>>,
-    draft: &RwSignal<smudge::text::TextDocument>,
+    draft: &ComposerDraft,
 ) {
     let dialog = store.borrow().package_dialog();
     if shown.read(|shown| *shown != dialog) {
         shown.set(dialog);
     }
     let inserted = store.inner.borrow_mut().take_inserted();
-    if inserted.is_empty() {
-        return;
+    if !inserted.is_empty() {
+        draft.append(&inserted);
     }
-    let mut text = draft.read(ToString::to_string);
-    if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-        text.push(' ');
-    }
-    text.push_str(&inserted);
-    draft.set(smudge::text::TextDocument::from(text));
 }
 
 /// Shows what the store asks about sharing this client's preferences.
@@ -1269,7 +1264,7 @@ pub struct WorkbenchHandles {
     /// The store behind every pane.
     pub store: Rc<StoreCell>,
     /// The draft receiving a file mention from the workbench.
-    pub composer_draft: RwSignal<smudge::text::TextDocument>,
+    pub composer_draft: ComposerDraft,
     /// The input to focus after inserting a file mention.
     pub composer_focus: FocusTarget,
     /// The index of the open tab.
@@ -1396,7 +1391,7 @@ impl AppState {
     pub fn workbench_handles(&self) -> WorkbenchHandles {
         WorkbenchHandles {
             store: Rc::clone(&self.store),
-            composer_draft: self.composer_text.clone(),
+            composer_draft: self.draft.clone(),
             composer_focus: self.composer_focus.clone(),
             tab: self.workbench_tab.clone(),
             folds: self.workbench_folds.clone(),

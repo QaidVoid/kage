@@ -641,7 +641,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
             let project_open = app.welcome_project_open.clone();
             let project = app.project_name.clone();
             let projects = app.projects.clone();
-            let composer_text = app.composer_text.clone();
+            let draft = app.draft.clone();
             let store = Rc::clone(&app.store);
             let picker_open = app.folder_browser_open.clone();
             let picker_path = app.folder_browser_path.clone();
@@ -820,7 +820,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 );
 
             let cards = {
-                let composer_text = composer_text.clone();
+                let draft = draft.clone();
                 let welcome_focus = welcome_focus.clone();
                 let store = Rc::clone(&store);
                 let icons = ["lightbulb", "waypoints", "list-todo", "file-text"];
@@ -832,7 +832,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                             height: 8.0,
                         });
                     for (index, (text, option)) in SUGGESTIONS.iter().enumerate() {
-                        let composer_text = composer_text.clone();
+                        let draft = draft.clone();
                         let welcome_focus = welcome_focus.clone();
                         let store = Rc::clone(&store);
                         let text = *text;
@@ -878,7 +878,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                             card = card.child(suggestion_tag_view(tag));
                         }
                         cards = cards.child(card.cursor(Cursor::Pointer).on_press(move || {
-                            composer_text.set(smudge::text::TextDocument::from(text));
+                            draft.replace(text.into());
                             if let Some((id, value)) = option {
                                 store.borrow_mut().hold_option(id, value);
                             }

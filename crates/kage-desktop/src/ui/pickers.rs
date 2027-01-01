@@ -24,6 +24,7 @@ use super::StoreCell;
 use super::brand;
 use super::bridge::AppState;
 use super::composer;
+use super::draft::ComposerDraft;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_FAINT, KAGE_FILL, KAGE_GHOST, KAGE_INK_STRONG,
     KAGE_MENU, KAGE_MUTED, KAGE_RAISED, KAGE_SUBTLE, KAGE_WARN,
@@ -757,7 +758,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         .child(section_label("ATTACH"));
     for item in attachment_rows() {
         let item_close = close.clone();
-        let item_text = state.composer_text.clone();
+        let item_draft = state.composer_draft.clone();
         let item_focus = state.composer_focus.clone();
         let seed = match item.label {
             "Mention" => Some("@"),
@@ -799,15 +800,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             ));
         if let Some(token) = seed {
             item_row = item_row.cursor(Cursor::Pointer).on_press(move || {
-                // Append the token to the draft and put the
-                // caret's field in front, as the egui shell
-                // seeded its mention and slash rows.
-                let mut text = item_text.get().to_string();
-                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-                    text.push(' ');
-                }
-                text.push_str(token);
-                item_text.set(smudge::text::TextDocument::from(text.as_str()));
+                item_draft.append(token);
                 item_focus.request_focus(None);
                 item_close.set(false);
             });
@@ -1846,7 +1839,7 @@ pub struct PickerState {
     /// The swarm confirmation's visibility, opened by the Swarm row.
     pub swarm_dialog_open: RwSignal<bool>,
     /// The composer draft, seeded by the Mention and Commands rows.
-    pub composer_text: RwSignal<smudge::text::TextDocument>,
+    pub composer_draft: ComposerDraft,
     /// The composer's focus destination, so a seeded token lands in it.
     pub composer_focus: smudge::core::element::FocusTarget,
     /// The settings dialog's visibility, opened by Manage providers.
@@ -1868,7 +1861,7 @@ impl PickerState {
             picker_query: state.picker_query.clone(),
             goal_dialog_open: state.goal_dialog_open.clone(),
             swarm_dialog_open: state.swarm_dialog_open.clone(),
-            composer_text: state.composer_text.clone(),
+            composer_draft: state.draft.clone(),
             composer_focus: state.composer_focus.clone(),
             settings_open: state.settings_open.clone(),
             settings_section: state.settings_section.clone(),

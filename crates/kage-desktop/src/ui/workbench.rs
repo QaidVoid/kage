@@ -922,14 +922,7 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
             .child(super::controls::icon("at-sign", 13.0, || KAGE_MUTED))
             .cursor(Cursor::Pointer)
             .on_press(move || {
-                let mut text = draft.read(ToString::to_string);
-                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-                    text.push(' ');
-                }
-                text.push('@');
-                text.push_str(&mention_path);
-                text.push(' ');
-                draft.set(smudge::text::TextDocument::from(text));
+                draft.append(&format!("@{mention_path} "));
                 focus.request_focus(None);
             });
         tree = tree

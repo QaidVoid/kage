@@ -77,8 +77,13 @@ downloads it.
 
 Every session keeps its own unsent prompt, and so does the new session
 screen. Text you type while a new session opens stays in the prompt, and
-nothing sends it but you. Ctrl+Z brings back text you cleared, until you
-switch to another session.
+nothing sends it but you. Ctrl+Z brings back text you cleared, or that a
+suggestion took the place of, until you switch to another session.
+
+**Edit and resend** under one of your messages puts it into the prompt box
+again. Sending it replaces the earlier message and what came after it, and
+leaves files as they are. **Cancel** over the prompt box leaves the
+conversation alone. Either way, what you had typed before comes back.
 
 A paste above 64 KiB goes as a file. kage saves it with your sessions and
 gives the model its path, so the agent reads it in parts. The prompt shows

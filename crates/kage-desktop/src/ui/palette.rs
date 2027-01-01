@@ -359,9 +359,7 @@ fn run_row(state: &Rc<AppState>, row: &PaletteRow, session_rows: &[(String, Stri
     match row {
         PaletteRow::Command(command) => run_action(state, command.action),
         PaletteRow::Slash { name, .. } => {
-            state.composer_text.set(smudge::text::TextDocument::from(
-                format!("/{name} ").as_str(),
-            ));
+            state.draft.replace(format!("/{name} ").as_str().into());
             state.composer_focus.request_focus(None);
         }
         PaletteRow::Session { id, .. } => {

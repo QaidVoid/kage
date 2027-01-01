@@ -209,6 +209,23 @@ fn put_back(command: &str, files: &[String], changed: &[String]) -> String {
     text
 }
 
+/// An earlier prompt being edited.
+#[derive(Debug)]
+struct PromptEdit {
+    before: PromptRef,
+    /// What the composer held before, for when the edit is over.
+    draft: Draft,
+}
+
+/// A prompt on its way to take the place of an earlier one.
+#[derive(Debug)]
+struct Resend {
+    /// The rewind that makes room for it.
+    request: u64,
+    session: String,
+    prompt: Draft,
+}
+
 /// What the rewind dialog asks about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewindAsk {
@@ -469,6 +486,12 @@ pub struct Store {
     package_runs: HashSet<u64>,
     /// What the attached packages offer to follow the draft.
     completion: Completion,
+    /// The earlier prompt being edited in a session, which the next one
+    /// sent there replaces, by session id.
+    edits: HashMap<String, PromptEdit>,
+    /// The prompt that goes out once the conversation went back to before
+    /// the one it replaces.
+    resending: Option<Resend>,
     /// The rewind the user is asked about.
     rewind: Option<RewindAsk>,
     /// Whether [`Self::rewind`] has a question the shell has not shown.
@@ -568,6 +591,8 @@ impl Store {
             asked: HashMap::new(),
             package_runs: HashSet::new(),
             completion: Completion::default(),
+            edits: HashMap::new(),
+            resending: None,
             rewind: None,
             rewind_asks: false,
             rewind_rev: 0,
@@ -1342,6 +1367,7 @@ impl Store {
                     self.timings.forget(id);
                     self.unread.remove(id);
                     self.prompt_names.remove(id);
+                    self.edits.remove(id);
                     self.reload_failures.remove(id);
                 }
             }
@@ -1365,7 +1391,14 @@ impl Store {
             }
             match change {
                 Change::Forked { from, to } => self.open_fork(from, to),
-                Change::Undone { prompt, .. } => self.settle_prompt(prompt),
+                Change::Undone { session_id, prompt } => {
+                    let resend = self.resending.take_if(|it| it.session == *session_id);
+                    if let Some(resend) = resend {
+                        let _ = self.client.prompt(session_id, resend.prompt.blocks());
+                    } else {
+                        self.settle_prompt(prompt);
+                    }
+                }
                 Change::Prompts {
                     session_id,
                     prompts,
@@ -1460,6 +1493,10 @@ impl Store {
                         self.options_rev += 1;
                     }
                     self.option_writes.remove(request);
+                    let refused = self.resending.take_if(|it| it.request == *request);
+                    if let Some(refused) = refused {
+                        self.returned_prompt = Some(refused.prompt);
+                    }
                     if self.options_request == Some(*request) {
                         self.options_request = None;
                         self.options_error = Some(error.message.clone());
@@ -1812,6 +1849,9 @@ impl Store {
         {
             self.give_back(lost.prompt);
         }
+        if let Some(lost) = self.resending.take() {
+            self.returned_prompt = Some(lost.prompt);
+        }
         self.loads.clear();
         self.reloads.clear();
         let open: Vec<(String, Option<String>)> = if replay_sessions {
@@ -2117,6 +2157,74 @@ impl Store {
         let request = self.client.fork_session(&id, before, None);
         self.expect(request, "The session was not forked");
         true
+    }
+
+    /// Starts editing the prompt at item `prompt` of the active session
+    /// and returns its text for the composer, which holds `draft`. The next
+    /// prompt sent there takes its place. An external agent cannot go back,
+    /// so its session only gets the text.
+    pub fn edit_prompt(&mut self, prompt: usize, draft: Draft) -> Option<Draft> {
+        let session = self.active_session()?;
+        let TranscriptItem::User { content, .. } = session.items.get(prompt)? else {
+            return None;
+        };
+        let text = Draft::from_blocks(content);
+        if session.external_agent.is_none() {
+            let (id, before) = (session.id.clone(), session.prompt_ref(prompt)?);
+            let draft = match self.edits.remove(&id) {
+                Some(edit) => edit.draft,
+                None => draft,
+            };
+            self.edits.insert(id, PromptEdit { before, draft });
+        }
+        Some(text)
+    }
+
+    /// Whether the next prompt sent to the active session takes the place
+    /// of an earlier one.
+    #[must_use]
+    pub fn edits_prompt(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|id| self.edits.contains_key(id))
+    }
+
+    /// Stops editing an earlier prompt of the active session and returns
+    /// what the composer held before.
+    pub fn cancel_edit(&mut self) -> Option<Draft> {
+        let edit = self.edits.remove(self.active.as_ref()?)?;
+        Some(edit.draft)
+    }
+
+    /// Takes the conversation of the active session back to before the
+    /// prompt being edited, and sends `prompt` in its place. The files stay
+    /// as they are. Returns what the composer held before the edit, or
+    /// `None` when a run is in flight, which the user is told.
+    pub fn resend(&mut self, prompt: Draft) -> Option<Draft> {
+        let running = self.active_session().is_some_and(Session::in_flight);
+        if running || self.resending.is_some() {
+            self.note(
+                NoticeTone::Info,
+                "Stop the run first, then send this to replace your earlier message.",
+            );
+            return None;
+        }
+        let session = self.active.clone()?;
+        let edit = self.edits.remove(&session)?;
+        let request = self.client.rewind_session(
+            &session,
+            Some(edit.before),
+            None,
+            RewindWhat::Conversation,
+            ChangedFiles::Ask,
+        );
+        self.expect(request, "The conversation did not go back");
+        self.resending = Some(Resend {
+            request,
+            session,
+            prompt,
+        });
+        Some(edit.draft)
     }
 
     /// Starts asking about a rewind of the active session to just before

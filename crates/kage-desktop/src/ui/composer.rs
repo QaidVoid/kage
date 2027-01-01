@@ -897,6 +897,7 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
             return;
         }
         let mut cleared = true;
+        let mut next = Draft::default();
         {
             let mut store = store.borrow_mut();
             if let Some((name, args)) = package_command(&store, &trimmed) {
@@ -980,6 +981,11 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
                     } else {
                         store.open_with_prompt(prompt);
                     }
+                } else if store.edits_prompt() {
+                    match store.resend(prompt) {
+                        Some(earlier) => next = earlier,
+                        None => cleared = false,
+                    }
                 } else if steer && running && steer_ok {
                     // An external session cannot steer, so the text
                     // queues as a plain prompt instead.
@@ -994,7 +1000,7 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
             rows.set(super::bridge::transcript_rows_from_store(&store));
         }
         if cleared {
-            draft.set(Draft::default());
+            draft.set(next);
         }
     }
 }
@@ -1036,16 +1042,23 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let input_store = Rc::clone(&store);
     let shortcuts = state.shortcuts();
     let refresh_modes = rows.clone();
+    let draft = state.draft.clone();
     let input = text_area_document(text.clone())
+        .selection(draft.caret.clone())
         .focus_target(&state.composer_focus)
         .placeholder(placeholder)
         .min_height(px(FIELD_MIN_H))
-        .on_key_first(move |event| {
+        .on_editor_key(move |editor, event| {
             if !event.pressed {
                 return Handled::No;
             }
             let modifiers = event.modifiers;
             let secondary = modifiers.control || modifiers.meta;
+            let undo = matches!(&event.key, Key::Character(key) if key.eq_ignore_ascii_case("z"));
+            if undo && secondary && !modifiers.shift && !modifiers.alt {
+                draft.undo(editor, &input_store);
+                return Handled::Yes;
+            }
             if event.key == Key::Tab && modifiers.shift && !secondary && !modifiers.alt {
                 if !event.repeat {
                     shortcuts.run("cycle-mode");
@@ -1575,6 +1588,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     state.engine_tick.clone(),
                     &state.composer_focus,
                 ))
+                .child(state.draft.edit_view(&state.store, rows.clone()))
                 .child(state.draft.files_view())
                 .child(show(
                     {

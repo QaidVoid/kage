@@ -41,6 +41,7 @@ use super::StoreCell;
 use super::brand;
 use super::bridge::{AppState, TranscriptRow};
 use super::detail::{self, TodoState, todos_of_call};
+use super::draft::ComposerDraft;
 use super::images;
 use super::minimap::EntriesRef;
 use super::reply::Reply;
@@ -472,7 +473,8 @@ fn row_builder(
     let current = openers.current.clone();
     let actions = UserActions {
         store: Rc::clone(&state.store),
-        composer: state.composer_text.clone(),
+        draft: state.draft.clone(),
+        prompt: state.composer_focus.clone(),
         rewind_open: state.rewind_dialog_open.clone(),
         rewind_index: state.rewind_index.clone(),
         fold: detail.fold.clone(),
@@ -905,7 +907,8 @@ impl RowShape {
 #[derive(Clone)]
 struct UserActions {
     store: Rc<StoreCell>,
-    composer: RwSignal<smudge::text::TextDocument>,
+    draft: ComposerDraft,
+    prompt: smudge::core::element::FocusTarget,
     rewind_open: RwSignal<bool>,
     rewind_index: RwSignal<usize>,
     /// The rows' fold state, shared with the detail rows.
@@ -1183,8 +1186,7 @@ fn user_action_strip(
     hovered: RwSignal<bool>,
 ) -> AnyElement {
     let copy_text = text.to_owned();
-    let edit_text = text.to_owned();
-    let edit_composer = actions.composer.clone();
+    let editing = actions.clone();
     let fork_store = Rc::clone(&actions.store);
     let rewind_store = Rc::clone(&actions.store);
     let rewind_set_index = actions.rewind_index.clone();
@@ -1208,10 +1210,14 @@ fn user_action_strip(
                     let value = value.clone();
                     smudge::core::clipboard::with(move |clipboard| clipboard.set(value));
                 });
-                let value = edit_text.clone();
-                let edit_composer = edit_composer.clone();
+                let editing = editing.clone();
                 let edit = action_button("pencil", "Edit and resend", move || {
-                    edit_composer.set(smudge::text::TextDocument::from(value.as_str()));
+                    let held = editing.draft.get();
+                    let text = editing.store.borrow_mut().edit_prompt(index, held);
+                    if let Some(text) = text {
+                        editing.draft.replace(text);
+                        editing.prompt.request_focus(None);
+                    }
                 });
                 let fork_store = Rc::clone(&fork_store);
                 let fork = action_button("git-fork", "Fork from here", move || {

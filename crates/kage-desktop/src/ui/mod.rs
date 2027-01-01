@@ -718,7 +718,7 @@ pub(crate) fn install_pump(state: &Rc<AppState>) -> RwSignal<crate::theme::Theme
     let package_dialog = state.package_dialog.clone();
     let share_offer = state.share_offer.clone();
     let vim_enabled = state.vim_enabled.clone();
-    let draft = state.composer_text.clone();
+    let draft = state.draft.clone();
     let prefs_seen = Cell::new(store.borrow().prefs_rev());
     let sender = channel(move |()| {
         let Some(store) = weak_store.upgrade() else {

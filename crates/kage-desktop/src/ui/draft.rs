@@ -8,19 +8,28 @@ use kage_client::Draft;
 use kage_client::paste::{self, Paste};
 use smudge::core::semantics::Role;
 use smudge::prelude::*;
-use smudge::text::TextDocument;
+use smudge::text::{CaretRange, Editor, TextDocument};
 
 use super::StoreCell;
 use super::kage_palette::{KAGE_HOVER, KAGE_MUTED};
+
+/// What the line over the composer says while an earlier prompt is edited.
+const EDIT_NOTE: &str =
+    "Sending replaces your earlier message and what came after it. Files stay as they are.";
 
 /// The composer's draft, shared by everything that reads or replaces it.
 #[derive(Clone)]
 pub struct ComposerDraft {
     text: RwSignal<TextDocument>,
+    /// Where the caret stands, which the composer binds to its field.
+    pub(super) caret: RwSignal<CaretRange>,
     pastes: RwSignal<Vec<Paste>>,
     /// The text as it was before the next edit, so an edit that adds a
     /// large text at once is told from one kage made itself.
     settled: Rc<RefCell<String>>,
+    /// The drafts [`Self::replace`] took off the screen, the last one at
+    /// the end.
+    replaced: Rc<RefCell<Vec<Draft>>>,
 }
 
 impl ComposerDraft {
@@ -29,8 +38,10 @@ impl ComposerDraft {
     pub fn new(text: RwSignal<TextDocument>) -> Self {
         Self {
             text,
+            caret: RwSignal::new(CaretRange::default()),
             pastes: RwSignal::new(Vec::new()),
             settled: Rc::default(),
+            replaced: Rc::default(),
         }
     }
 
@@ -43,9 +54,61 @@ impl ComposerDraft {
         }
     }
 
-    /// Shows `draft` instead of what the composer holds.
+    /// Shows `draft` instead of what the composer holds, with the caret at
+    /// its end. Undo does not bring the earlier draft back.
     pub fn set(&self, draft: Draft) {
+        self.replaced.borrow_mut().clear();
+        let end = draft.text.len();
+        self.show(draft, end);
+    }
+
+    /// Shows `draft` instead of what the composer holds, as
+    /// [`Self::set`] does, but [`Self::undo`] takes it back.
+    pub fn replace(&self, draft: Draft) {
+        self.replaced.borrow_mut().push(self.get());
+        let end = draft.text.len();
+        self.show(draft, end);
+    }
+
+    /// Adds `text` to the end of the draft, apart from the word before it.
+    /// [`Self::undo`] takes it back.
+    pub fn append(&self, text: &str) {
+        let mut draft = self.get();
+        if !draft.text.is_empty() && !draft.text.ends_with(char::is_whitespace) {
+            draft.text.push(' ');
+        }
+        draft.text.push_str(text);
+        self.replace(draft);
+    }
+
+    /// Takes back the last edit made in `editor`, or what was last put in
+    /// place of the draft once no edit is left, which ends the editing of
+    /// an earlier prompt.
+    pub(super) fn undo(&self, editor: &Editor, store: &StoreCell) {
+        let before = editor.text();
+        editor.undo();
+        if editor.text() == before && !self.cancel_edit(store) {
+            let earlier = self.replaced.borrow_mut().pop();
+            if let Some(earlier) = earlier {
+                let end = earlier.text.len();
+                self.show(earlier, end);
+            }
+        }
+    }
+
+    /// Puts back what the composer held before an earlier prompt of the
+    /// active session was edited. Reports whether one was.
+    fn cancel_edit(&self, store: &StoreCell) -> bool {
+        let edits = store.borrow().edits_prompt();
+        if let Some(earlier) = edits.then(|| store.borrow_mut().cancel_edit()).flatten() {
+            self.set(earlier);
+        }
+        edits
+    }
+
+    fn show(&self, draft: Draft, caret: usize) {
         self.settled.borrow_mut().clone_from(&draft.text);
+        self.caret.set(CaretRange::at(caret));
         self.pastes.set(draft.pastes);
         self.text.set(TextDocument::from(draft.text));
     }
@@ -69,9 +132,9 @@ impl ComposerDraft {
     }
 
     /// The draft with a large text that was just added in one edit held as
-    /// a file, or without the control sequences a paste brought along.
-    /// `None` when the last edit was neither.
-    fn tidied(&self) -> Option<Draft> {
+    /// a file, or without the control sequences a paste brought along, and
+    /// where its caret goes. `None` when the last edit was neither.
+    fn tidied(&self) -> Option<(Draft, usize)> {
         let new = self.text.get().to_string();
         let old = self.settled.replace(new.clone());
         if let Some(added) = paste::large_insert(&old, &new) {
@@ -79,13 +142,17 @@ impl ComposerDraft {
             let id = pastes.iter().map(|paste| paste.id).max().unwrap_or(0) + 1;
             let held = Paste::new(id, paste::clean(&new[added.clone()]));
             let text = [&new[..added.start], &held.placeholder(), &new[added.end..]].concat();
+            let caret = added.start + held.placeholder().len();
             pastes.push(held);
-            return Some(Draft { text, pastes });
+            return Some((Draft { text, pastes }, caret));
         }
         let stray = |c: char| c.is_control() && c != '\n' && c != '\t';
-        new.contains(stray).then(|| Draft {
-            text: paste::clean(&new),
-            pastes: self.pastes.read(Clone::clone),
+        new.contains(stray).then(|| {
+            let clean = Draft {
+                text: paste::clean(&new),
+                pastes: self.pastes.read(Clone::clone),
+            };
+            (clean, self.caret.read(|caret| caret.caret))
         })
     }
 
@@ -132,10 +199,37 @@ impl ComposerDraft {
         });
         let draft = self.clone();
         RenderEffect::new(move || {
-            if let Some(next) = edited.get() {
-                draft.set(next);
+            if let Some((next, caret)) = edited.get() {
+                draft.show(next, caret);
             }
         });
+    }
+
+    /// Says that sending takes the place of an earlier prompt, with a way
+    /// out. Nothing while none is edited. `tick` moves with the store.
+    pub(super) fn edit_view(
+        &self,
+        store: &Rc<StoreCell>,
+        tick: RwSignal<Vec<super::bridge::TranscriptRow>>,
+    ) -> AnyElement {
+        let (draft, store) = (self.clone(), Rc::clone(store));
+        let edits = Rc::clone(&store);
+        show(
+            move || {
+                tick.with(|_| ());
+                edits.borrow().edits_prompt()
+            },
+            move || {
+                let (draft, store) = (draft.clone(), Rc::clone(&store));
+                super::composer::above_card(held_line(
+                    EDIT_NOTE,
+                    action("Cancel", move || {
+                        draft.cancel_edit(&store);
+                    }),
+                ))
+            },
+        )
+        .into_any()
     }
 
     /// The pastes the prompt sends as files, each with its size and what
@@ -169,15 +263,25 @@ fn file_line(draft: &ComposerDraft, paste: &Paste) -> Element<Panel> {
         let draft = draft.clone();
         move || draft.release(id, put_in)
     };
+    held_line(says, action("Put in prompt", release(true))).child(action("Remove", release(false)))
+}
+
+/// A line over the prompt box that says what sending does, and what can be
+/// done about it.
+fn held_line(says: impl Into<String>, press: impl IntoElement) -> Element<Panel> {
     row()
         .gap(Size {
             width: 6.0,
             height: 0.0,
         })
         .align_items(Align::Center)
-        .child(label(says).font_size(12.0).text_color(KAGE_MUTED))
-        .child(action("Put in prompt", release(true)))
-        .child(action("Remove", release(false)))
+        .child(
+            label(says.into())
+                .shrink(1.0)
+                .font_size(12.0)
+                .text_color(KAGE_MUTED),
+        )
+        .child(press)
 }
 
 fn action(name: &'static str, press: impl Fn() + 'static) -> Element<Panel> {

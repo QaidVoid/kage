@@ -866,6 +866,58 @@ fn text_typed_while_a_session_opens_goes_along_and_is_not_sent() {
 }
 
 #[test]
+fn undo_brings_back_the_prompt_a_suggestion_took_the_place_of() {
+    let (mut app, state) = shell();
+    click_at(&mut app, 56.0, 48.0);
+    type_text(&mut app, "my own words");
+    click(&mut app, "Find the failing tests and fix them");
+    type_text(&mut app, "!");
+    let shown = || state.composer_text.get().to_string();
+    assert_eq!(shown(), "Find the failing tests and fix them!");
+    chord(&mut app, "z");
+    assert_eq!(shown(), "Find the failing tests and fix them");
+    chord(&mut app, "z");
+    assert_eq!(shown(), "my own words");
+}
+
+#[test]
+fn an_edited_message_takes_the_place_of_the_earlier_one() {
+    let (mut app, state) = shell();
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "for later");
+    let edit = |app: &mut App| {
+        click_right_of(app, FIRST_PROMPT, 400.0);
+        click(app, "Edit and resend");
+        state.refresh();
+        app.frame();
+        type_text(app, "!");
+    };
+    let shown = || state.composer_text.get().to_string();
+    edit(&mut app);
+    assert_eq!(shown(), format!("{FIRST_PROMPT}!"));
+    click(&mut app, "Cancel");
+    assert_eq!(shown(), "for later");
+
+    edit(&mut app);
+    key(&mut app, Key::Enter);
+    assert_eq!(shown(), "for later");
+    let (asked, params) = request(
+        state.store.borrow_mut().take_outgoing(),
+        "_kage/session/rewind",
+    );
+    assert_eq!(params["before"]["text"], FIRST_PROMPT);
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: asked,
+        result: json!({"prompt": [{"type": "text", "text": FIRST_PROMPT}]}),
+    }));
+    app.frame();
+    let (_, params) = request(state.store.borrow_mut().take_outgoing(), "session/prompt");
+    assert_eq!(params["prompt"][0]["text"], format!("{FIRST_PROMPT}!"));
+    assert_eq!(shown(), "for later");
+}
+
+#[test]
 fn a_prompt_whose_session_does_not_open_comes_back() {
     let (mut app, state) = shell();
     click_at(&mut app, 56.0, 48.0);

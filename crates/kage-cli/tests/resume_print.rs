@@ -94,12 +94,12 @@ fn read_request(stream: &TcpStream) -> std::io::Result<Value> {
     Ok(serde_json::from_slice(&body).unwrap())
 }
 
-fn tool_turn(path: &str) -> String {
-    let arguments = json!({"path": path, "content": "changed"}).to_string();
+fn tool_turn(name: &str, input: &Value) -> String {
+    let arguments = input.to_string();
     format!(
         "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
         json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1",
-            "type":"function","function":{"name":"write","arguments":arguments}}]}}]}),
+            "type":"function","function":{"name":name,"arguments":arguments}}]}}]}),
         json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
             "usage":{"prompt_tokens":1,"completion_tokens":1}})
     )
@@ -141,9 +141,13 @@ impl Env {
     }
 
     fn with_thinking(self, level: &str) -> Self {
+        self.with_setting(&format!("ui.thinking_level = \"{level}\""))
+    }
+
+    fn with_setting(self, line: &str) -> Self {
         let path = self.dir.path().join("config/kage/kage.config.stav");
         let mut text = std::fs::read_to_string(&path).unwrap();
-        let _ = writeln!(text, "ui.thinking_level = \"{level}\"");
+        let _ = writeln!(text, "{line}");
         std::fs::write(&path, text).unwrap();
         self
     }
@@ -221,7 +225,8 @@ fn thinking(level: &str) -> SessionEntry {
 
 #[test]
 fn print_resume_keeps_plan_mode_and_thinking_level() {
-    let env = Env::new(vec![tool_turn("target.txt"), text_turn("done")]);
+    let write = json!({"path": "target.txt", "content": "changed"});
+    let env = Env::new(vec![tool_turn("write", &write), text_turn("done")]);
     let (session, _) = env.session(&[
         thinking("high"),
         custom("kage:plan_mode", json!({"on": true})),
@@ -328,6 +333,47 @@ fn print_resume_without_session_leaves_the_recording_unchanged() {
         recorded_before,
         "the control run did not record the resumed turn"
     );
+}
+
+/// The result sent to the model is within the limits of the config and has
+/// the last lines of the command. The session keeps all of them.
+#[cfg(unix)]
+#[test]
+fn a_long_command_is_cut_to_the_configured_limit_and_saved_with_the_session() {
+    let command = "i=1; while [ $i -le 3000 ]; do echo \"row $i\"; i=$((i+1)); done; exit 3";
+    let env = Env::new(vec![
+        tool_turn("shell", &json!({"command": command})),
+        text_turn("done"),
+    ])
+    .with_setting("tools.max_output_lines = 40")
+    .with_setting("permissions.tools.shell.default = \"allow\"");
+    let (session, path) = env.session(&[]);
+    let output = env.resume(&session, "run it", false);
+    assert!(
+        output.status.success(),
+        "resume failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let requests = env.provider.requests();
+    let messages = requests[1]["messages"].as_array().unwrap();
+    let result = messages.iter().find(|m| m["role"] == "tool").unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert_eq!(result.lines().count(), 40, "{result}");
+    assert!(result.starts_with("stdout:\nrow 1\n"), "{result}");
+    assert!(result.contains("\nrow 2999\nrow 3000\n"), "{result}");
+    assert!(result.contains("exit: 3"), "{result}");
+
+    let saved = path.with_extension("").join("output/call_1.txt");
+    assert!(result.contains(saved.to_str().unwrap()), "{result}");
+    let saved = std::fs::read_to_string(saved).unwrap();
+    for row in 1..=3_000 {
+        assert!(
+            saved.contains(&format!("\nrow {row}\n")),
+            "{row} is missing"
+        );
+    }
 }
 
 #[test]

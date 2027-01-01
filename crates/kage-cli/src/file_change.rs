@@ -66,7 +66,7 @@ fn change(path: &str, tool: &str, input: &Value, old: &str) -> FileChange {
         return note(format!("This call leaves the text of {path} as it is."));
     }
     let unified = diff.unified(path);
-    if unified.len() > kage_core::MAX_TOOL_RESULT_BYTES {
+    if unified.len() > kage_core::MAX_STRUCTURED_BYTES {
         return note(format!(
             "The change to {path} is too large to show: {} lines added, {} removed.",
             diff.added, diff.removed

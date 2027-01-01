@@ -116,6 +116,7 @@ pub(crate) fn execute_print_run(
             compaction_threshold: layered.loop_settings.compaction_threshold,
             compaction_reserve_tokens: layered.loop_settings.compaction_reserve_tokens,
             max_provider_retries: layered.loop_settings.max_provider_retries,
+            output: layered.tools.output,
             ..LoopConfig::default()
         },
         mcp,

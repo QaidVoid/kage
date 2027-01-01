@@ -1,5 +1,6 @@
 //! Knobs controlling one agent-loop run.
 
+use kage_core::OutputLimits;
 use serde::{Deserialize, Serialize};
 
 /// How the loop drains queued steering and follow-up messages from a hook.
@@ -66,6 +67,9 @@ pub struct LoopConfig {
     /// never carries a dangling tool call.
     #[serde(default)]
     pub max_turns: Option<u32>,
+    /// The most text one tool call puts into the conversation.
+    #[serde(default)]
+    pub output: OutputLimits,
 }
 
 fn default_compaction_reserve_tokens() -> u32 {
@@ -88,6 +92,7 @@ impl Default for LoopConfig {
             followup_mode: SteeringMode::OneAtATime,
             max_provider_retries: default_max_provider_retries(),
             max_turns: None,
+            output: OutputLimits::default(),
         }
     }
 }
@@ -114,6 +119,10 @@ mod tests {
             followup_mode: SteeringMode::OneAtATime,
             max_provider_retries: 2,
             max_turns: Some(10),
+            output: OutputLimits {
+                bytes: 9_000,
+                lines: 100,
+            },
         };
         let s = serde_json::to_string(&cfg).unwrap();
         let back: LoopConfig = serde_json::from_str(&s).unwrap();

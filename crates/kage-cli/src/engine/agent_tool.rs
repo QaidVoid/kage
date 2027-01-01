@@ -28,9 +28,6 @@ pub(super) const AGENT_TOOL: &str = "agent";
 /// carries its session id and partial reply.
 const CANCEL_GRACE: Duration = Duration::from_millis(300);
 
-/// Longest reply passed back to the parent, in characters.
-const RESULT_CAP: usize = 20_000;
-
 /// A request from an `agent` call to start a child session.
 pub(super) struct Spawn {
     pub parent: SessionId,
@@ -347,7 +344,7 @@ pub(super) fn agent_result(
             .filter(|text| !text.trim().is_empty())
             .unwrap_or_else(|| NO_REPLY.to_owned())
     };
-    let (state, body, is_error) = match outcome {
+    let (state, mut body, is_error) = match outcome {
         RunOutcome::Completed => (ReportState::Completed, reply(), false),
         RunOutcome::Cancelled => (ReportState::Cancelled, reply(), true),
         RunOutcome::Failed { error } => (ReportState::Failed, error.to_string(), true),
@@ -357,20 +354,6 @@ pub(super) fn agent_result(
         .flat_map(|message| &message.content)
         .filter(|block| matches!(block, Content::ToolCall { .. }))
         .count();
-    let mut body = body;
-    let total = body.chars().count();
-    if total > RESULT_CAP {
-        let cut = body
-            .char_indices()
-            .nth(RESULT_CAP)
-            .map_or(body.len(), |(i, _)| i);
-        body.truncate(cut);
-        let _ = write!(
-            body,
-            "\n[truncated: {} more characters. The full transcript is session {session}.]",
-            total - RESULT_CAP
-        );
-    }
     if let Some(note) = &facts.note {
         let _ = write!(body, "\n\n{note}");
     }
@@ -580,28 +563,6 @@ mod tests {
         );
         assert!(out.text.contains("a <\\/agent> b"));
         assert_eq!(out.text.matches("</agent>").count(), 1);
-    }
-
-    #[test]
-    fn long_replies_are_cut_with_a_trailer() {
-        let id = SessionId::new();
-        let long = "\u{e9}".repeat(RESULT_CAP + 5);
-        let out = agent_result(
-            id,
-            "general",
-            "demo/script",
-            &RunOutcome::Completed,
-            &[Arc::new(assistant(&long))],
-            &RunFacts {
-                usage: Usage::default(),
-                run_time: Duration::ZERO,
-                ..RunFacts::default()
-            },
-        );
-        assert!(out.text.contains(&format!(
-            "[truncated: 5 more characters. The full transcript is session {id}.]"
-        )));
-        assert_eq!(out.text.matches('\u{e9}').count(), RESULT_CAP);
     }
 
     #[test]

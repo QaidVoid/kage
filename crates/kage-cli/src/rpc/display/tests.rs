@@ -11,7 +11,7 @@ use kage_core::display::{
 use kage_core::event::TOOL_CANCELLED_TEXT;
 use kage_core::sync::lock;
 use kage_core::{
-    CancelFlag, Content, MAX_TOOL_RESULT_BYTES, MediaSource, Message, Risk, Role,
+    CancelFlag, Content, MAX_STRUCTURED_BYTES, MediaSource, Message, OutputLimits, Risk, Role,
     ThinkingSignature, TokenUsage, ToolCallId, ToolMedia, ToolOutput,
 };
 use kage_jsonrpc::Inbound;
@@ -673,9 +673,9 @@ fn details_too_long_for_one_message_give_way_to_the_text() {
         mime: "image/png".into(),
         data: format!("{}{}", &PNG[..20], "A".repeat(4 * 1024 * 1024 - 20)),
     }];
-    let names: Vec<String> = (0..5_000).map(|n| format!("f{n}")).collect();
+    let names: Vec<String> = (0..1_900).map(|n| format!("f{n}")).collect();
     let mut listing = recorded_call(ToolId::Find);
-    listing.input["path"] = json!("dir/".repeat(425));
+    listing.input["path"] = json!("dir/".repeat(1_150));
     listing.output.text = names.join("\n");
     listing.output.structured = Some(json!({"matches": names.len(), "truncated": false}));
     let counted = json!([{"label": "matches", "value": names.len()}]);
@@ -1064,7 +1064,8 @@ fn only_a_single_real_image_becomes_an_image_body() {
 
 #[test]
 fn details_do_not_restore_what_the_loop_cut() {
-    let lines = MAX_TOOL_RESULT_BYTES / 5 + 100;
+    let limits = OutputLimits::default();
+    let lines = limits.lines + 100;
     let long = Recorded {
         output: ToolOutput {
             text: vec!["a.rs"; lines].join("\n"),
@@ -1077,14 +1078,14 @@ fn details_do_not_restore_what_the_loop_cut() {
     wide.output.structured = Some(json!({
         "path": "src/a.rs",
         "replacements": 1,
-        "diff": "x".repeat(MAX_TOOL_RESULT_BYTES),
+        "diff": "x".repeat(MAX_STRUCTURED_BYTES),
     }));
     for call in [long, wide] {
         let (events, model) = dispatch(&call);
         let shown = live(Some(VERSION), &events).shown().remove(0);
         assert_eq!(model[0]["output"], shown.text, "{}", call.name);
         assert_ne!(shown.text, call.output.text, "{}", call.name);
-        assert!(shown.text.len() <= MAX_TOOL_RESULT_BYTES, "{}", call.name);
+        assert!(limits.fit(&shown.text), "{}", call.name);
         let details = serde_json::to_value(shown.details).unwrap();
         assert_eq!(details["body"], json!({"kind": "text"}), "{}", call.name);
         assert_eq!(

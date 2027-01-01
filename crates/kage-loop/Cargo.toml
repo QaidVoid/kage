@@ -25,3 +25,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 kage-provider = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

@@ -198,7 +198,8 @@ impl super::CliAcpAgent {
         // next completed run.
         spec.has_title = replay_has_title;
         spec.initial_usage = Some(initial_usage);
-        let plan = crate::engine::restore_replay(&mut spec.cx, &mut replay);
+        let limits = spec.loop_cfg.output;
+        let plan = crate::engine::restore_replay(&mut spec.cx, &mut replay, limits);
         settings.restore(&mut spec, plan);
         spec.swarm = replay.swarm_mode.unwrap_or(false);
         if let Some(writer) = writer {

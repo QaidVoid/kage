@@ -17,7 +17,7 @@
 //! resumed run never sends a provider a dangling `tool_use`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -27,8 +27,8 @@ use kage_core::event::{TOOL_CANCELLED_TEXT, edited_note};
 use kage_core::permissions::PermissionAction;
 use kage_core::secrets;
 use kage_core::{
-    CancelFlag, Content, LoopError, LoopEvent, MediaSource, Message, MessageId, Modality, Role,
-    ToolCallId, ToolOutput, ToolUpdate,
+    CancelFlag, Content, Keep, LoopError, LoopEvent, MAX_STRUCTURED_BYTES, MediaSource, Message,
+    MessageId, Modality, OutputLimits, Role, ToolCallId, ToolOutput, ToolUpdate,
 };
 use kage_tools::{ProgressSink, ToolContext, ToolError, ToolRegistry};
 
@@ -38,25 +38,54 @@ use crate::stream::PendingToolCall;
 
 /// What every tool call of a run starts with besides its input: whether
 /// file paths stay under the workdir, the environment processes start
-/// with, and the session the run belongs to.
+/// with, the session the run belongs to, and how much of its result enters
+/// the conversation.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ToolScope {
     pub(crate) confine_paths: bool,
     pub(crate) env: Environment,
     pub(crate) session: Option<kage_core::SessionId>,
     pub(crate) read_rules: Arc<BTreeMap<String, PermissionAction>>,
+    pub(crate) limits: OutputLimits,
+    /// Where the whole text of a longer result goes.
+    pub(crate) output_dir: Option<PathBuf>,
 }
 
 impl ToolScope {
     /// The scope of the run `cx` describes, whose tools keep to
-    /// `read_rules`.
-    pub(crate) fn of(cx: &AgentContext, read_rules: BTreeMap<String, PermissionAction>) -> Self {
+    /// `read_rules` and whose results to `limits`.
+    pub(crate) fn of(
+        cx: &AgentContext,
+        read_rules: BTreeMap<String, PermissionAction>,
+        limits: OutputLimits,
+    ) -> Self {
         Self {
             confine_paths: cx.confine_paths,
             env: cx.env.clone(),
             session: cx.session,
             read_rules: Arc::new(read_rules),
+            limits,
+            output_dir: cx.output_dir.clone(),
         }
+    }
+
+    /// The finished `output` of `call` as events and history carry it: the
+    /// `note` of an edited call first, then the text within the limits.
+    fn finish(
+        &self,
+        tools: &ToolRegistry,
+        call: &PendingToolCall,
+        note: Option<String>,
+        output: ToolOutput,
+    ) -> ToolOutput {
+        let keep = tools
+            .get(&call.name)
+            .map_or_else(Keep::default, |tool| tool.keeps());
+        let mut output = bound_extras(noted(output, note));
+        output.text = self
+            .limits
+            .apply(output.text, keep, self.output_dir.as_deref(), &call.id.0);
+        output
     }
 }
 
@@ -441,26 +470,24 @@ fn noted(mut output: ToolOutput, note: Option<String>) -> ToolOutput {
     output
 }
 
-/// Cap a finished output for events and history. Text goes through
-/// [`kage_core::cap_tool_result`]; a structured payload whose serialized
-/// form exceeds [`kage_core::MAX_TOOL_RESULT_BYTES`] is replaced by a
-/// marker carrying the dropped byte count, so a multi-megabyte value can
-/// neither bloat memory nor travel in the `ToolCallEnd` event without a
+/// A finished output with what comes beside its text bounded. A structured
+/// value whose serialized form exceeds [`MAX_STRUCTURED_BYTES`] is replaced
+/// by a marker carrying the dropped byte count, so a multi-megabyte value
+/// can neither bloat memory nor travel in the `ToolCallEnd` event without a
 /// record. Media are limited to [`MAX_TOOL_MEDIA_COUNT`] items and
-/// [`MAX_TOOL_MEDIA_BYTES`] encoded bytes in total. History itself only
-/// ever carries the capped text and kept media.
-fn cap_output(mut output: ToolOutput) -> ToolOutput {
+/// [`MAX_TOOL_MEDIA_BYTES`] encoded bytes in total. The text says what was
+/// left out.
+fn bound_extras(mut output: ToolOutput) -> ToolOutput {
     let mut text = output.text;
     let structured = match output.structured {
         Some(value) => match serde_json::to_string(&value) {
-            Ok(json) if json.len() <= kage_core::MAX_TOOL_RESULT_BYTES => Some(value),
+            Ok(json) if json.len() <= MAX_STRUCTURED_BYTES => Some(value),
             Ok(json) => {
                 let omitted = json.len();
                 let _ = std::fmt::Write::write_fmt(
                     &mut text,
                     format_args!(
-                        "\n[structured output truncated: {omitted} bytes omitted; the {}-byte limit was exceeded]",
-                        kage_core::MAX_TOOL_RESULT_BYTES
+                        "\n[structured output truncated: {omitted} bytes omitted; the {MAX_STRUCTURED_BYTES}-byte limit was exceeded]"
                     ),
                 );
                 Some(serde_json::json!({
@@ -484,6 +511,12 @@ fn cap_output(mut output: ToolOutput) -> ToolOutput {
             && media_bytes.saturating_add(bytes) <= MAX_TOOL_MEDIA_BYTES
         {
             media_bytes = media_bytes.saturating_add(bytes);
+            if !kept_in_history(&part.mime) {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut text,
+                    format_args!("\n[{} output is not kept]", part.mime),
+                );
+            }
             media.push(part);
         } else {
             dropped += 1;
@@ -496,7 +529,7 @@ fn cap_output(mut output: ToolOutput) -> ToolOutput {
         );
     }
     ToolOutput {
-        text: kage_core::cap_tool_result(text),
+        text,
         structured,
         media,
         ..output
@@ -571,12 +604,20 @@ pub(crate) fn unrun_results<F: FnMut(LoopEvent)>(
         .collect()
 }
 
+/// Whether history holds media of this type. The text of a result names
+/// those it does not.
+fn kept_in_history(mime: &str) -> bool {
+    matches!(
+        Modality::of_mime(mime),
+        Some(Modality::Image | Modality::Audio)
+    )
+}
+
 /// The history message holding `call_id`'s `output`: its result block,
 /// then each image and audio clip the tool produced, so it is stored,
 /// shown and sent with the result. A kind of media history cannot hold
-/// yet is named in the result text instead.
+/// yet ([`kept_in_history`]) is left out.
 fn result_message(call_id: ToolCallId, output: ToolOutput, parent: MessageId) -> Message {
-    let mut text = output.text;
     let mut media = Vec::new();
     for part in output.media {
         match Modality::of_mime(&part.mime) {
@@ -588,17 +629,12 @@ fn result_message(call_id: ToolCallId, output: ToolOutput, parent: MessageId) ->
                 source: MediaSource::Base64 { data: part.data },
                 mime: part.mime,
             }),
-            _ => {
-                let _ = std::fmt::Write::write_fmt(
-                    &mut text,
-                    format_args!("\n[{} output is not kept]", part.mime),
-                );
-            }
+            _ => {}
         }
     }
     let mut content = vec![Content::ToolResultBlock {
         call_id,
-        output: text,
+        output: output.text,
         is_error: output.is_error,
     }];
     content.extend(media);
@@ -699,7 +735,7 @@ pub(crate) fn dispatch_tool_calls<F: FnMut(LoopEvent)>(
                 synthesized_output(error.as_ref().unwrap_or(&LoopError::Cancelled)),
             ),
         };
-        let output = cap_output(noted(output, note));
+        let output = scope.finish(tools, &call, note, output);
         all_terminate &= output.terminate;
 
         emit(LoopEvent::ToolCallEnd {
@@ -784,7 +820,7 @@ pub(crate) fn dispatch_tool_calls_parallel<F: FnMut(LoopEvent)>(
                 hooks.after_tool_call(&call.name, synthesized_output(&kind))
             }
         };
-        let output = cap_output(noted(output, notes[index].take()));
+        let output = scope.finish(tools, call, notes[index].take(), output);
         all_terminate &= output.terminate;
         emit(LoopEvent::ToolCallEnd {
             id: call.id.clone(),
@@ -883,6 +919,7 @@ fn execute(
         .with_env(scope.env.clone())
         .with_session(scope.session)
         .with_read_rules(&scope.read_rules)
+        .with_output(scope.limits, scope.output_dir.as_deref())
         .with_caller(tools.caller());
     if scope.confine_paths {
         cx = cx.with_confine();

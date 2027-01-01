@@ -490,6 +490,9 @@ trusted. A `deny` verdict refuses the call, and so does
 working directory, which asks in a session, is refused too, unless a
 rule in `permissions.edit` or a `permissions.tools.<name>` entry allows it.
 
+A result over the limits of `tools.max_output_bytes` and
+`tools.max_output_lines` is cut, and the rest is not kept.
+
 Point any MCP client's server command at `kage mcp serve`. Tool
 failures and refusals come back as a normal result with
 `isError: true`, so the calling agent sees the message. Only unknown

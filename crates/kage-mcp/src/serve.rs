@@ -26,9 +26,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kage_core::CancelFlag;
 use kage_core::permissions::PermissionAction;
 use kage_core::secrets::redact;
+use kage_core::{CancelFlag, OutputLimits};
 use kage_jsonrpc::{Inbound, Peer, RpcError, connect};
 use kage_tools::ToolRegistry;
 use kage_tools::tool::{Tool, ToolContext};
@@ -67,6 +67,7 @@ enum Prepared {
 /// `workdir` scopes filesystem tools; the binary passes the process
 /// working directory. `gate` is consulted before every call, and searches
 /// leave out the files `read_rules`, the user's `permissions.read`, protect.
+/// The text of a result is cut to `limits`.
 ///
 /// # Errors
 ///
@@ -77,6 +78,7 @@ pub fn serve<R, W>(
     workdir: &Path,
     gate: ServeGate<'_>,
     read_rules: &BTreeMap<String, PermissionAction>,
+    limits: OutputLimits,
     reader: R,
     writer: W,
 ) -> std::io::Result<()>
@@ -107,7 +109,7 @@ where
         match msg {
             Inbound::Request { id, method, params } => {
                 if method == "tools/call" {
-                    match prepare_call(registry, workdir, gate, read_rules, &params) {
+                    match prepare_call(registry, workdir, gate, read_rules, limits, &params) {
                         Prepared::Now(response) => {
                             if peer.respond(&id, Ok(response)).is_err() {
                                 break;
@@ -234,6 +236,7 @@ fn prepare_call(
     workdir: &Path,
     gate: ServeGate<'_>,
     read_rules: &BTreeMap<String, PermissionAction>,
+    limits: OutputLimits,
     params: &serde_json::Value,
 ) -> Prepared {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -258,7 +261,9 @@ fn prepare_call(
     let worker = match thread::Builder::new()
         .name("kage-mcp-tool".to_owned())
         .spawn(move || {
-            let cx = ToolContext::new(&workdir, &worker_cancel).with_read_rules(&read_rules);
+            let cx = ToolContext::new(&workdir, &worker_cancel)
+                .with_read_rules(&read_rules)
+                .with_output(limits, None);
             run_tool(tool.as_ref(), &cx, arguments)
         }) {
         Ok(worker) => worker,
@@ -276,10 +281,14 @@ fn run_tool(
     arguments: serde_json::Value,
 ) -> serde_json::Value {
     match tool.execute(arguments, cx) {
-        Ok(out) => serde_json::json!({
-            "content": [{ "type": "text", "text": redact(out.text) }],
-            "isError": out.is_error,
-        }),
+        Ok(out) => {
+            let limits = cx.output_limits();
+            let text = limits.apply(redact(out.text), tool.keeps(), None, tool.name());
+            serde_json::json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": out.is_error,
+            })
+        }
         Err(e) => error_result(redact(e.to_string())),
     }
 }
@@ -406,6 +415,7 @@ mod tests {
                 &wd,
                 &gate,
                 &BTreeMap::new(),
+                OutputLimits::default(),
                 BufReader::new(srv_r),
                 srv_w,
             )
@@ -576,6 +586,7 @@ mod tests {
                 &wd,
                 &gate,
                 &BTreeMap::new(),
+                OutputLimits::default(),
                 BufReader::new(srv_r),
                 srv_w,
             )
@@ -679,6 +690,7 @@ mod tests {
                 &wd,
                 &gate,
                 &BTreeMap::new(),
+                OutputLimits::default(),
                 BufReader::new(srv_r),
                 srv_w,
             )

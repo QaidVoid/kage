@@ -11,7 +11,9 @@ use kage_core::agents::{AgentDef, Isolation};
 use kage_core::environment::Environment;
 use kage_core::protocol::{HostEvent, NoticeLevel, RunOutcome, SwarmMember, Usage};
 use kage_core::sync::lock;
-use kage_core::{CancelFlag, Content, Message, MessageId, Role, SessionId, ToolCallId, ToolOutput};
+use kage_core::{
+    CancelFlag, Content, Keep, Message, MessageId, Role, SessionId, ToolCallId, ToolOutput,
+};
 use kage_loop::{AgentContext, TokenBudget};
 use kage_provider::ProviderRegistry;
 use kage_tools::ToolRegistry;
@@ -784,8 +786,12 @@ impl super::Dispatcher {
         let Some(session) = self.sessions.get_mut(&parent) else {
             return;
         };
-        let aggregate =
-            swarm_tool::render(swarm_tool::RESULT_CAP, &description, &members, &outputs);
+        let save = |whole: &str| {
+            let dir = session.output_dir()?;
+            kage_core::tool_output::save(&dir, "swarm", whole).ok()
+        };
+        let limits = session.loop_cfg.output;
+        let aggregate = swarm_tool::render(limits, save, &description, &members, &outputs);
         let summary = aggregate.text.lines().next().unwrap_or_default().to_owned();
         let text = format!(
             "[swarm resume] The user continued members of an earlier swarm. Their \
@@ -904,7 +910,10 @@ impl super::Dispatcher {
                 let Some(session) = self.sessions.get(&parent) else {
                     return;
                 };
-                lock(&session.inbox).push_back(output.text);
+                let dir = session.output_dir();
+                let limits = session.loop_cfg.output;
+                let text = limits.apply(output.text, Keep::Start, dir.as_deref(), "agent");
+                lock(&session.inbox).push_back(text);
                 if wake {
                     self.wake(parent);
                 }
@@ -1476,7 +1485,7 @@ fn resumed_spec(
         setup,
     );
     spec.initial_usage = Some(initial_usage);
-    spec.cx.history = replay.history;
+    spec.cx.history = super::recorded_history(replay.history, from.loop_cfg.output);
     spec.cx.budget = TokenBudget {
         used_input: replay.usage_total.input,
         used_output: replay.usage_total.output,

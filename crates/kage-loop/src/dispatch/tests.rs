@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use kage_core::tool_output::was_cut;
 use kage_core::{Risk, ToolCallId, ToolMedia};
 use kage_tools::Tool;
 
@@ -587,40 +588,133 @@ fn media_past_the_byte_cap_is_dropped_with_a_marker() {
     );
 }
 
+/// `output` as the loop finishes it for an unknown tool.
+fn finished(output: ToolOutput) -> ToolOutput {
+    let call = pending("none", serde_json::Value::Null);
+    ToolScope::default().finish(&ToolRegistry::new(), &call, None, output)
+}
+
+/// Says the numbers from 1 to `lines`, one on each line, and keeps the part
+/// `keep` names.
+#[derive(Debug)]
+struct CountTool {
+    lines: usize,
+    keep: Keep,
+}
+
+impl Tool for CountTool {
+    fn name(&self) -> &'static str {
+        "count"
+    }
+    fn description(&self) -> &'static str {
+        "count"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn risk(&self) -> Risk {
+        Risk::Read
+    }
+    fn keeps(&self) -> Keep {
+        self.keep
+    }
+    fn execute(
+        &self,
+        _input: serde_json::Value,
+        _cx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError> {
+        let lines: Vec<String> = (1..=self.lines).map(|n| n.to_string()).collect();
+        Ok(ToolOutput {
+            text: lines.join("\n") + "\n",
+            ..ToolOutput::default()
+        })
+    }
+}
+
+/// The event and the message of a result carry the same cut text, and the
+/// file holds what the tool said.
+#[test]
+fn a_long_result_is_cut_and_kept_whole_in_the_output_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let scope = ToolScope {
+        limits: OutputLimits {
+            bytes: 10_000,
+            lines: 41,
+        },
+        output_dir: Some(dir.path().join("output")),
+        ..ToolScope::default()
+    };
+    for (keep, last_of_the_start) in [(Keep::Start, "\n26\n[... "), (Keep::End, "\n10\n[... ")] {
+        let tools = ToolRegistry::new().with(Arc::new(CountTool { lines: 900, keep }));
+        let (ended, output) = counted(&tools, &scope);
+        assert_eq!(output, ended);
+        assert_eq!(output.lines().count(), 41, "{output}");
+        assert!(output.contains(last_of_the_start), "{output}");
+        assert!(output.ends_with("\n899\n900\n"), "{output}");
+        let named = output.split("The whole output is in ").nth(1).unwrap();
+        let (file, _) = named.split_once(". Read the part").unwrap();
+        let whole = std::fs::read_to_string(file).unwrap();
+        assert_eq!(whole.lines().count(), 900);
+        assert!(whole.starts_with("1\n2\n") && whole.ends_with("\n900\n"));
+    }
+}
+
+/// The text the event and the message of one `count` call carry.
+fn counted(tools: &ToolRegistry, scope: &ToolScope) -> (String, String) {
+    let mut ended = String::new();
+    let outcome = dispatch_tool_calls(
+        vec![pending("count", serde_json::json!({}))],
+        tools,
+        std::path::Path::new("/"),
+        &CancelFlag::new(),
+        scope,
+        &[],
+        MessageId::new(),
+        &mut NoopHooks,
+        &mut |event| {
+            if let LoopEvent::ToolCallEnd { output, .. } = event {
+                ended = output.text;
+            }
+        },
+    );
+    let Content::ToolResultBlock { output, .. } = &outcome.results[0].content[0] else {
+        panic!("{:?}", outcome.results);
+    };
+    (ended, output.clone())
+}
+
 #[test]
 fn media_marker_does_not_push_text_past_the_cap() {
-    let output = cap_output(ToolOutput {
+    let limit = OutputLimits::default().bytes;
+    let output = finished(ToolOutput {
         is_error: false,
-        text: "a".repeat(kage_core::MAX_TOOL_RESULT_BYTES),
+        text: "a".repeat(limit),
         structured: None,
         terminate: false,
         media: vec![media_of("image/png", "a".repeat(MAX_TOOL_MEDIA_BYTES + 1))],
     });
-    assert!(
-        output.text.len() <= kage_core::MAX_TOOL_RESULT_BYTES,
-        "{}",
-        output.text.len()
-    );
+    assert!(output.text.len() <= limit, "{}", output.text.len());
     assert!(output.text.contains("media omitted"), "{}", output.text);
 }
 
 #[test]
 fn agent_shaped_output_is_capped_with_its_frame_intact() {
-    let output = cap_output(ToolOutput {
+    let limit = OutputLimits::default().bytes;
+    let output = finished(ToolOutput {
         is_error: false,
         text: format!(
             "<agent name=\"plugin\" session=\"s\" state=\"completed\">\n{}\n</agent>",
-            "x".repeat(kage_core::MAX_TOOL_RESULT_BYTES)
+            "x".repeat(limit)
         ),
         structured: None,
         terminate: false,
         media: Vec::new(),
     });
-    assert!(output.text.len() <= kage_core::MAX_TOOL_RESULT_BYTES);
+    assert!(output.text.len() <= limit);
     assert!(kage_core::is_agent_result(&output.text));
     assert!(output.text.starts_with("<agent "));
     assert!(output.text.ends_with("</agent>"));
-    assert!(output.text.contains("bytes of output omitted"));
+    assert!(was_cut(&output.text));
 }
 
 #[test]
@@ -1854,7 +1948,7 @@ fn dispatch_rejects_a_relative_workdir_escape() {
         &tools,
         cx.workdir.as_path(),
         &CancelFlag::new(),
-        &ToolScope::of(&cx, BTreeMap::new()),
+        &ToolScope::of(&cx, BTreeMap::new(), OutputLimits::default()),
         &[],
         MessageId::new(),
         &mut NoopHooks,
@@ -1876,7 +1970,7 @@ fn dispatch_rejects_a_relative_workdir_escape() {
         &tools,
         cx.workdir.as_path(),
         &CancelFlag::new(),
-        &ToolScope::of(&cx, BTreeMap::new()),
+        &ToolScope::of(&cx, BTreeMap::new(), OutputLimits::default()),
         &[],
         MessageId::new(),
         &mut NoopHooks,
@@ -2495,7 +2589,7 @@ impl Tool for StructuredTool {
 #[test]
 fn oversized_structured_output_is_summarized_with_a_marker() {
     let tools = ToolRegistry::new().with(Arc::new(StructuredTool));
-    let big = serde_json::json!({"bytes": kage_core::MAX_TOOL_RESULT_BYTES * 2});
+    let big = serde_json::json!({"bytes": MAX_STRUCTURED_BYTES * 2});
     let small = serde_json::json!({"bytes": 8});
 
     let mut big_events = Vec::new();
@@ -2539,7 +2633,7 @@ fn oversized_structured_output_is_summarized_with_a_marker() {
         .as_u64()
         .expect("the marker records the dropped bytes");
     let expected = serde_json::to_string(&serde_json::json!({
-        "blob": "x".repeat(kage_core::MAX_TOOL_RESULT_BYTES * 2)
+        "blob": "x".repeat(MAX_STRUCTURED_BYTES * 2)
     }))
     .unwrap()
     .len();
@@ -2666,7 +2760,7 @@ fn a_tool_s_video_is_named_in_the_text_and_not_kept() {
         }],
         ..ToolOutput::default()
     };
-    let message = result_message(ToolCallId::new("c1"), output, MessageId::new());
+    let message = result_message(ToolCallId::new("c1"), finished(output), MessageId::new());
     assert_eq!(message.role, Role::ToolResult);
     assert!(matches!(
         &message.content[0],

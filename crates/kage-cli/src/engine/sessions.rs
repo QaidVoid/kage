@@ -586,7 +586,7 @@ impl super::Dispatcher {
         } else {
             fallback = super::model_fallback(&replay.model, &session.state.model);
         }
-        let plan = super::restore_replay(&mut cx, &mut replay);
+        let plan = super::restore_replay(&mut cx, &mut replay, session.loop_cfg.output);
         session.swarm_mode = replay.swarm_mode.unwrap_or(false);
         session.gate.resume_plan(plan);
         let new_id = replay.header.session;
@@ -670,7 +670,7 @@ impl super::Dispatcher {
         // The copy names its own agents by fresh ids, which the model
         // reads from here on.
         let mut cx = idle.cx.clone();
-        cx.history = stored.history;
+        cx.history = super::recorded_history(stored.history, session.loop_cfg.output);
         let initial_usage = session.usage;
         let recorder = super::Recorder::new(writer, session.plugins.clone());
         self.reseat(
@@ -951,7 +951,7 @@ impl super::Dispatcher {
                 fallback = super::model_fallback(&replay.model, &session.state.model);
             }
             let mut cx = super::clone_shallow(&idle.cx);
-            let plan = super::restore_replay(&mut cx, &mut replay);
+            let plan = super::restore_replay(&mut cx, &mut replay, session.loop_cfg.output);
             session.swarm_mode = replay.swarm_mode.unwrap_or(false);
             session.packages = super::session_effects::PackageState::default();
             session.gate.resume_plan(plan);

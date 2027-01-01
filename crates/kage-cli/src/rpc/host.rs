@@ -989,6 +989,7 @@ fn startup_options(config: &Config) -> (LoopConfig, Option<ThinkingLevel>) {
     let (loop_cfg, thinking) = crate::tui::startup_options(&Arc::new(Mutex::new(store)));
     let loop_cfg = LoopConfig {
         parallel_tools: false,
+        output: config.tools.output,
         ..loop_cfg
     };
     (loop_cfg, thinking)

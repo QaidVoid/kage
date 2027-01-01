@@ -1,10 +1,13 @@
 //! Agent conversation message and content block types.
 
 use std::fmt;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
+
+use crate::tool_output::{Keep, OutputLimits};
 
 /// Unique identifier for a message in a session.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -438,12 +441,20 @@ impl ShellRun {
     }
 }
 
-/// The most bytes of output one tool result keeps in a conversation,
-/// about 25k tokens. Every turn resends the whole history, so one
-/// unbounded result (a grep over minified bundles, a read of a
-/// generated file) costs its size on every request, in memory and in
-/// the session file.
-pub const MAX_TOOL_RESULT_BYTES: usize = 100_000;
+/// `message` with each tool result cut to `limits`, as a live run cuts it
+/// but without a file for the rest.
+#[must_use]
+pub fn within_limits(mut message: Arc<Message>, limits: OutputLimits) -> Arc<Message> {
+    let over = |block: &Content| matches!(block, Content::ToolResultBlock { output, .. } if !limits.fit(output));
+    if message.content.iter().any(over) {
+        for block in &mut Arc::make_mut(&mut message).content {
+            if let Content::ToolResultBlock { output, .. } = block {
+                *output = limits.cut(output, Keep::Start, None);
+            }
+        }
+    }
+    message
+}
 
 /// Whether `output` is an `agent` call's `<agent>` element or a `swarm`
 /// call's aggregate of `<swarm>` elements. Their tools bound their own
@@ -462,60 +473,8 @@ pub fn is_agent_result(output: &str) -> bool {
         })
 }
 
-/// `text` cut to at most [`MAX_TOOL_RESULT_BYTES`]: the first two
-/// thirds and the last third, joined by a line saying how much was left
-/// out. Text within the limit comes back unchanged.
-#[must_use]
-pub fn cap_tool_result(text: String) -> String {
-    if text.len() <= MAX_TOOL_RESULT_BYTES {
-        return text;
-    }
-    let boundary = |mut at: usize| {
-        while !text.is_char_boundary(at) {
-            at -= 1;
-        }
-        at
-    };
-    // Room is left for the note, so a capped result is within the limit
-    // and capping it again changes nothing.
-    let budget = MAX_TOOL_RESULT_BYTES - 128;
-    let head = boundary(budget * 2 / 3);
-    let tail = boundary(text.len() - budget / 3);
-    let omitted = tail - head;
-    format!(
-        "{}\n\n[... {omitted} bytes of output omitted; narrow the request to see them ...]\n\n{}",
-        &text[..head],
-        &text[tail..]
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn tool_results_over_the_limit_keep_their_head_and_tail() {
-        let short = "fine".to_owned();
-        assert_eq!(super::cap_tool_result(short.clone()), short);
-        let long = format!(
-            "{}{}",
-            "a".repeat(super::MAX_TOOL_RESULT_BYTES),
-            "\u{e9}".repeat(50_000)
-        );
-        let capped = super::cap_tool_result(long.clone());
-        assert!(
-            capped.len() < super::MAX_TOOL_RESULT_BYTES + 200,
-            "{}",
-            capped.len()
-        );
-        assert!(capped.starts_with("aaa") && capped.ends_with("\u{e9}"));
-        assert!(capped.contains("bytes of output omitted"));
-        assert!(capped.len() <= super::MAX_TOOL_RESULT_BYTES);
-        assert_eq!(
-            super::cap_tool_result(capped.clone()),
-            capped,
-            "capping is idempotent"
-        );
-    }
-
     use super::*;
 
     #[test]

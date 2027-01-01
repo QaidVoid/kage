@@ -68,6 +68,7 @@ pub(crate) fn run_serve(tools: &[String]) -> ExitCode {
         &workdir,
         &gate,
         &permissions.read,
+        config.tools.output,
         BufReader::new(std::io::stdin()),
         std::io::stdout(),
     ) {

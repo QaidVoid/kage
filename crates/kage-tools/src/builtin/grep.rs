@@ -104,7 +104,7 @@ impl Tool for GrepTool {
             return Err(ToolError::Cancelled);
         }
         let root = match &input.path {
-            Some(p) => cx.resolve_path(Path::new(p))?,
+            Some(p) => cx.resolve_to_read(Path::new(p))?,
             None => cx.workdir().to_path_buf(),
         };
         std::fs::metadata(&root).map_err(ToolError::io_at("search", &root))?;

@@ -11,6 +11,9 @@
 //! timeout_ms = 300000            # default timeout for a command
 //! ```
 //!
+//! `tools.max_output_bytes` and `tools.max_output_lines` limit what one
+//! call of any tool puts into the conversation.
+//!
 //! The built-in file, shell and web tools also take their limits (see
 //! the per-tool structs), and the media tools their endpoint. Any other
 //! registered tool, such as `agent`, `ask_user_question`, a plugin tool
@@ -26,6 +29,7 @@ use serde_json::Value;
 
 use crate::config::{MediaToolConfig, SpeechToolConfig, config_error};
 use crate::error::Result;
+use crate::tool_output::OutputLimits;
 
 /// The largest `max_bytes` a tool table may set. Any context window is
 /// far below it, and it keeps a tool's `budget + 1` from overflowing a
@@ -52,6 +56,10 @@ pub struct ToolsConfig {
     /// real one. Renames of unknown tools are ignored.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rename: BTreeMap<String, String>,
+    /// The most text one call of any tool puts into the conversation
+    /// (`tools.max_output_bytes` and `tools.max_output_lines`).
+    #[serde(flatten, skip_serializing_if = "OutputLimits::is_default")]
+    pub output: OutputLimits,
     /// `tools.read`.
     #[serde(skip_serializing_if = "ReadToolConfig::is_default")]
     pub read: ReadToolConfig,
@@ -307,6 +315,7 @@ impl ToolsConfig {
     #[must_use]
     pub fn is_default(&self) -> bool {
         self.rename.is_empty()
+            && self.output.is_default()
             && self.read.is_default()
             && self.edit.is_default()
             && self.grep.is_default()
@@ -375,6 +384,7 @@ impl ToolsConfig {
     /// Reject values no tool could work with: an empty description, a
     /// zero limit, or a default above its own ceiling.
     pub fn validate(&self) -> Result<()> {
+        self.output.validate().map_err(config_error)?;
         for (name, toggle) in self.toggles() {
             if toggle
                 .description

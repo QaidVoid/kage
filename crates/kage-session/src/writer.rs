@@ -839,10 +839,10 @@ fn place(path: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// [`delete_locked`], then the session's own directory, which holds its
-/// agents (`<id>/agents/`). An agent's file has no such directory; its
-/// `agents` directory, and the session directory above it, go when the
-/// agent was the last one there. Every agent is attempted, and the first
-/// one that cannot be removed is returned.
+/// agents (`<id>/agents/`) and its whole tool outputs (`<id>/output/`). The
+/// `agents` directory of a deleted agent, and the session directory above
+/// it, go when the agent was the last one there. Every agent is attempted,
+/// and the first one that cannot be removed is returned.
 pub fn delete_with_agents(path: &Path) -> Result<(), SessionError> {
     if path
         .parent()
@@ -850,6 +850,7 @@ pub fn delete_with_agents(path: &Path) -> Result<(), SessionError> {
         .is_some_and(|name| name == crate::layout::AGENTS_DIR)
     {
         delete_locked(path)?;
+        delete_outputs(path);
         if let Some(agents) = path.parent()
             && std::fs::remove_dir(agents).is_ok()
             && let Some(home) = agents.parent()
@@ -880,13 +881,17 @@ pub fn delete_with_agents(path: &Path) -> Result<(), SessionError> {
         .map(|file| open_locked(file, false, Use::Remove))
         .collect::<Result<Vec<_>, _>>()?;
     delete_locked(path)?;
+    delete_outputs(path);
     let mut failure = None;
     for file in &agent_files {
-        if let Err(source) = std::fs::remove_file(file) {
-            failure.get_or_insert_with(|| SessionError::Io {
-                path: file.clone(),
-                source,
-            });
+        match std::fs::remove_file(file) {
+            Ok(()) => delete_outputs(file),
+            Err(source) => {
+                failure.get_or_insert_with(|| SessionError::Io {
+                    path: file.clone(),
+                    source,
+                });
+            }
         }
     }
     drop(claims);
@@ -896,6 +901,16 @@ pub fn delete_with_agents(path: &Path) -> Result<(), SessionError> {
     match failure {
         Some(err) => Err(err),
         None => Ok(()),
+    }
+}
+
+/// Removes the whole tool outputs of the deleted session or agent at `path`,
+/// and the directory named for it when nothing else is there.
+fn delete_outputs(path: &Path) {
+    let outputs = crate::layout::output_dir(path);
+    let _ = std::fs::remove_dir_all(&outputs);
+    if let Some(home) = outputs.parent() {
+        let _ = std::fs::remove_dir(home);
     }
 }
 
@@ -1327,6 +1342,28 @@ mod tests {
         delete_with_agents(&path).unwrap();
         assert!(!path.exists());
         assert!(dir.path().join("root/agents/kid.jsonl.lock").exists());
+    }
+
+    #[test]
+    fn deleting_a_session_removes_its_saved_outputs_and_those_of_its_agents() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("root.jsonl");
+        let agents = crate::layout::agents_dir(&path);
+        let sessions = [&path, &agents.join("one.jsonl"), &agents.join("two.jsonl")].map(|path| {
+            drop(SessionWriter::create(path, fresh_header()).unwrap());
+            let outputs = crate::layout::output_dir(path);
+            std::fs::create_dir_all(&outputs).unwrap();
+            std::fs::write(outputs.join("call_1.txt"), "everything").unwrap();
+            (path.clone(), outputs)
+        });
+        let [(_, root), (one, of_one), (_, of_two)] = &sessions;
+
+        delete_with_agents(one).unwrap();
+        assert!(!of_one.exists());
+        assert!(root.exists() && of_two.exists(), "the others stay");
+
+        delete_with_agents(&path).unwrap();
+        assert!(!root.exists() && !of_two.exists());
     }
 
     #[cfg(unix)]

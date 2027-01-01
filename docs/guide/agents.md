@@ -42,8 +42,10 @@ come back as error results, so the model knows the task did not
 finish. When a limit ended the run, a `limit` attribute says which:
 `turns`, `time` or `budget` (see [limits](#limits)). A worktree
 agent's reply ends with where its work is (see
-[worktree agents](#worktree-agents)). A reply over 20,000 characters is cut, and a trailer names the
-agent's session, which holds the full transcript.
+[worktree agents](#worktree-agents)). A reply that is too long for the
+conversation is cut like the result of any other tool, and kept whole in
+a file (see [how much of a result the model
+reads](/guide/config#how-much-of-a-result-the-model-reads)).
 
 The header also records the child's tool count, token usage, thinking
 level and run time (`tools`, `in`, `out`, `cache_read`, `cache_write`,
@@ -149,6 +151,11 @@ requeued with a growing backoff, at most five times within its
 budget, instead of failing at once. The
 same happens to all children when you cancel the session. A swarm
 call must be the only tool call in its message.
+
+When the aggregate is too long for the conversation, the longest replies
+are cut and every `<swarm>` and `<agent>` line stays. The last line then
+names the file that holds all replies (see [how much of a result the
+model reads](/guide/config#how-much-of-a-result-the-model-reads)).
 
 Use a swarm when many children can run the same kind of task over
 different inputs, such as the same fix across many crates or a review
@@ -482,9 +489,7 @@ A definition's `max_turns` and `timeout` take the place of
   count. Results and wake-ups do not reset it.
 
 An agent that waits for its own agents does not count against
-`agent_max_running`, so nested agents cannot stall the queue. A
-result over 20,000 characters is cut, as described in
-[how it works](#how-it-works).
+`agent_max_running`, so nested agents cannot stall the queue.
 
 ## agents in the TUI
 

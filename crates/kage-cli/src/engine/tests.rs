@@ -7851,6 +7851,41 @@ fn a_background_agent_returns_at_once_and_wakes_its_idle_parent() {
     assert!(nested["properties"]["background"].is_null(), "{nested}");
 }
 
+/// A report that arrives as a message is no result of a call, and is cut
+/// and kept whole like one.
+#[test]
+fn a_long_background_report_is_cut_and_kept_with_the_parents_session() {
+    let reply = vec!["all good"; 9_000].join("\n");
+    let (h, _main, _agents) = split_harness(
+        vec![
+            agent_turn(&[("call_a", background_task("test everything"))]),
+            text_turn("waiting for the tests"),
+            text_turn("the tests pass"),
+        ],
+        vec![tool_turn("gate"), text_turn(&reply)],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (recorder, path) = recorder_in(dir.path(), SessionId::new());
+    let parent = h.open_parent(
+        Some(recorder),
+        PermissionGate::new(PermissionsConfig::default()),
+        Some(background_setup(Background::Wake)),
+    );
+    prompt(&h.engine, parent, "go", Delivery::Steer);
+    wait_for(&h.events, run_ended_on(parent));
+    h.release.send(()).unwrap();
+    let events = wait_for(&h.events, run_ended_on(parent));
+
+    let reports = reports_on(&events, parent);
+    assert_eq!(reports[0].state, ReportState::Completed);
+    assert!(kage_core::OutputLimits::default().fit(&reports[0].body));
+    assert!(kage_core::tool_output::was_cut(&reports[0].body));
+    let outputs = kage_session::layout::output_dir(&path);
+    let saved: Vec<_> = std::fs::read_dir(outputs).unwrap().flatten().collect();
+    let whole = std::fs::read_to_string(saved[0].path()).unwrap();
+    assert_eq!(AgentReport::parse(&whole).unwrap().body, reply);
+}
+
 /// Runs until its run is cancelled.
 #[derive(Debug)]
 struct Stall;

@@ -89,7 +89,7 @@ impl Tool for ReadTool {
         cx: &ToolContext<'_>,
     ) -> Result<ToolOutput, ToolError> {
         let input: ReadInput = serde_json::from_value(input)?;
-        let path = cx.resolve_file(Path::new(&input.path))?;
+        let path = cx.resolve_file_to_read(Path::new(&input.path))?;
         if input.start_line == Some(0) || input.end_line == Some(0) {
             return Err(ToolError::InvalidInput(
                 "line numbers are 1-based; line numbers must be at least 1".into(),
@@ -436,6 +436,7 @@ mod tests {
     /// The default `tools.read.max_bytes`.
     const MAX_BYTES: usize = 2_000_000;
     use std::fs;
+    use std::path::PathBuf;
 
     use kage_core::CancelFlag;
 
@@ -941,6 +942,58 @@ mod tests {
             .execute(serde_json::json!({"path":"../outside-read.txt"}), &cx)
             .unwrap_err();
         assert!(matches!(err, ToolError::Path { .. }), "got {err:?}");
+    }
+
+    /// The note at a cut names a file outside the worktree of a confined
+    /// agent. It may read and search that one, but not the files around it,
+    /// and it may not write there.
+    #[test]
+    fn a_confined_agent_reads_the_saved_outputs_of_its_own_session() {
+        use kage_core::OutputLimits;
+        use kage_core::permissions::PermissionAction::Deny;
+
+        use crate::builtin::{grep::GrepTool, write::WriteTool};
+
+        let (root, work) = nested_workdir();
+        let own = root.path().join("sessions/own/output");
+        let other = root.path().join("sessions/other/output");
+        for dir in [&own, &other] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("call_1.txt"), "first\nneedle\n").unwrap();
+        }
+        fs::write(root.path().join("sessions/own.jsonl"), "needle").unwrap();
+        let cancel = CancelFlag::new();
+        let cx = ToolContext::new(&work, &cancel)
+            .with_confine()
+            .with_output(OutputLimits::default(), Some(&own));
+        let read = |path: PathBuf, cx: &ToolContext<'_>| {
+            let input = serde_json::json!({"path": path});
+            ReadTool::default().execute(input, cx)
+        };
+        let grep = |path: PathBuf| {
+            let input = serde_json::json!({"path": path, "pattern": "needle"});
+            GrepTool::default().execute(input, &cx)
+        };
+
+        let saved = own.join("call_1.txt");
+        assert_eq!(read(saved.clone(), &cx).unwrap().text, "first\nneedle\n");
+        assert!(grep(saved.clone()).unwrap().text.contains(":2:needle"));
+        for refused in [
+            other.join("call_1.txt"),
+            own.join("../../own.jsonl"),
+            root.path().join("sessions"),
+        ] {
+            let said = read(refused.clone(), &cx).unwrap_err().to_string();
+            assert!(said.contains("escapes workdir"), "{said}");
+            grep(refused).unwrap_err();
+        }
+        let input = serde_json::json!({"path": saved, "content": "changed"});
+        WriteTool.execute(input, &cx).unwrap_err();
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "first\nneedle\n");
+
+        let rules = [(format!("{}/**", own.display()), Deny)].into();
+        let said = read(saved, &cx.clone().with_read_rules(&rules)).unwrap_err();
+        assert!(said.to_string().contains("permissions.read denies it"));
     }
 
     #[test]

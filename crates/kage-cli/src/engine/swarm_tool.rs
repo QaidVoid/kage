@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,8 @@ use crossbeam_channel::select_biased;
 use kage_core::agent_report::AgentReport;
 use kage_core::agents::AgentDefs;
 use kage_core::protocol::{Command, CommandKind};
-use kage_core::{Risk, SessionId, ToolCallId, ToolOutput};
+use kage_core::tool_output::where_the_rest_is;
+use kage_core::{OutputLimits, Risk, SessionId, ToolCallId, ToolOutput};
 use kage_tools::{ExecMode, Tool, ToolContext, ToolError};
 use serde::Deserialize;
 use ulid::Ulid;
@@ -29,20 +31,13 @@ const PLACEHOLDER: &str = "{{item}}";
 /// is cancelling, so their states land in the aggregate.
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
-/// Longest whole swarm result, in bytes. Per-child replies are already
-/// capped at the `agent` tool's limit; when the aggregate is still over
-/// this, bodies are cut before any status line. It stays under the
-/// loop's own cap on tool results, which would otherwise cut the middle
-/// children's status lines out.
-pub(super) const RESULT_CAP: usize = kage_core::MAX_TOOL_RESULT_BYTES - 256;
-
 /// Longest item or description an aggregate repeats per child, in
-/// characters. Both land in every `<swarm>` element, so a long one
-/// would eat the bodies' share of the result cap.
-const ATTR_CHARS: usize = 160;
+/// characters, widest first. Both land in every `<swarm>` element, so a
+/// large fleet gets shorter ones and keeps room for its replies.
+const ATTR_CHARS: [usize; 3] = [160, 40, 10];
 
-/// Marks a body the result cap cut.
-const BODY_CUT: &str = "\n[body truncated to fit the result cap]";
+/// Marks a reply that was cut to its share of the result.
+const BODY_CUT: &str = "\n[cut here, the last line says where the rest is]";
 
 /// How long the tool waits for the engine's answer to a resume
 /// check. The engine answers on its own thread, so this only guards
@@ -329,7 +324,10 @@ impl Tool for SwarmTool {
             .timeout
             .saturating_mul(u32::try_from(total).unwrap_or(u32::MAX).saturating_add(1));
         let arrived = collect(total, &ids, backstop, &results, &self.engine, cx);
-        Ok(render(RESULT_CAP, &input.description, &members, &arrived))
+        let save =
+            |whole: &str| kage_core::tool_output::save(cx.output_dir()?, &call_id.0, whole).ok();
+        let limits = cx.output_limits();
+        Ok(render(limits, save, &input.description, &members, &arrived))
     }
 }
 
@@ -539,23 +537,24 @@ pub(super) struct Member {
 }
 
 /// One child's slot in the aggregate result: the lines around its
-/// reply and the reply itself, so a result over the cap loses body
+/// reply and the reply itself, so a result over the limits loses body
 /// before it loses status.
-struct Block {
-    open: String,
+struct Block<'a> {
+    item: &'a str,
+    header: String,
     body: String,
-    close: &'static str,
 }
 
-impl Block {
-    /// The bytes the block costs beyond its body, with the newline
-    /// that sets it apart from the one before.
-    fn overhead(&self) -> usize {
-        self.open.len() + self.close.len() + 2
-    }
-
-    fn render(&self, body: &str) -> String {
-        format!("{}\n{body}{}", self.open, self.close)
+impl Block<'_> {
+    /// The element around `body`, its two attributes cut to `chars`
+    /// characters.
+    fn render(&self, description: &str, chars: usize, body: &str) -> String {
+        format!(
+            "\n<swarm description=\"{}\" item=\"{}\">\n{}\n{body}\n</agent>\n</swarm>",
+            escape(&clip(description, chars)),
+            escape(&clip(self.item, chars)),
+            self.header
+        )
     }
 }
 
@@ -564,8 +563,12 @@ impl Block {
 /// never reported render as cancelled, session id included, and a
 /// hint names the resume path. The call is an error only when every
 /// child failed.
+///
+/// A result over `limits` keeps every status line and cuts the replies. Its
+/// last line then names the file `save` put the whole result in.
 pub(super) fn render(
-    cap: usize,
+    limits: OutputLimits,
+    save: impl FnOnce(&str) -> Option<PathBuf>,
     description: &str,
     members: &[Member],
     results: &[ToolOutput],
@@ -580,28 +583,23 @@ pub(super) fn render(
             slots[at] = Some(result);
         }
     }
-    let description = escape(&clip(description));
     let mut completed = 0;
     let mut failed = 0;
     let mut cancelled = 0;
     let mut blocks = Vec::with_capacity(members.len());
     for (member, slot) in members.iter().zip(slots) {
-        let swarm_open = format!(
-            "<swarm description=\"{description}\" item=\"{}\">",
-            escape(&clip(&member.item))
-        );
-        let (open, body, state) = match slot {
+        let (header, body, state) = match slot {
             Some(result) => {
                 let (header, rest) = result.text.split_once('\n').unwrap_or((&result.text, ""));
                 (
-                    format!("{swarm_open}\n{header}"),
+                    header.to_owned(),
                     rest.strip_suffix("\n</agent>").unwrap_or(rest).to_owned(),
                     state_in(result).unwrap_or("failed"),
                 )
             }
             None => (
                 format!(
-                    "{swarm_open}\n<agent name=\"{}\" session=\"{}\" state=\"cancelled\">",
+                    "<agent name=\"{}\" session=\"{}\" state=\"cancelled\">",
                     escape(&member.agent),
                     member.id
                 ),
@@ -615,59 +613,83 @@ pub(super) fn render(
             _ => cancelled += 1,
         }
         blocks.push(Block {
-            open,
+            item: &member.item,
+            header,
             body,
-            close: "\n</agent>\n</swarm>",
         });
     }
     let summary = format!("completed: {completed}, failed: {failed}, cancelled: {cancelled}");
     let hint = (failed + cancelled > 0).then_some(RESUME_HINT);
-    let mut budget = cap
-        .saturating_sub(summary.len())
-        .saturating_sub(hint.map_or(0, |hint| hint.len() + 1));
-    for block in &blocks {
-        budget = budget.saturating_sub(block.overhead());
-    }
-    let mut out = summary;
-    for (block, body) in blocks.iter().zip(fit_bodies(&blocks, budget)) {
-        let _ = write!(out, "\n{}", block.render(&body));
-    }
-    if let Some(hint) = hint {
-        let _ = write!(out, "\n{hint}");
+    let aggregate = |chars: usize, bodies: &[&str], last: Option<&str>| {
+        let elements = blocks.iter().zip(bodies);
+        let mut out = summary.clone();
+        out.extend(elements.map(|(block, body)| block.render(description, chars, body)));
+        for line in [hint, last].into_iter().flatten() {
+            let _ = write!(out, "\n{line}");
+        }
+        out
+    };
+    let bodies: Vec<&str> = blocks.iter().map(|block| block.body.as_str()).collect();
+    let mut text = aggregate(ATTR_CHARS[0], &bodies, None);
+    if !limits.fit(&text) {
+        let saved = save(&kage_core::secrets::redact(text));
+        let last = format!(
+            "[Some replies are cut. {}]",
+            where_the_rest_is(saved.as_deref())
+        );
+        let empty = vec![""; blocks.len()];
+        let bare = |chars| aggregate(chars, &empty, Some(&last));
+        let chars = ATTR_CHARS
+            .into_iter()
+            .find(|&chars| bare(chars).len() <= limits.bytes / 2)
+            .unwrap_or(ATTR_CHARS[2]);
+        let frame = bare(chars);
+        let fitted = fit_bodies(
+            &bodies,
+            limits.bytes.saturating_sub(frame.len()),
+            limits.lines.saturating_sub(frame.lines().count()),
+        );
+        let fitted: Vec<&str> = fitted.iter().map(String::as_str).collect();
+        text = aggregate(chars, &fitted, Some(&last));
     }
     ToolOutput {
-        text: out,
+        text,
         is_error: !members.is_empty() && failed == members.len(),
         ..ToolOutput::default()
     }
 }
 
-/// Each block's body within `budget` bytes in all. Short bodies go
-/// first and whole, so the long ones split what they leave; a body cut
-/// to its share ends with [`BODY_CUT`], or is dropped when the share
-/// cannot hold even that.
-fn fit_bodies(blocks: &[Block], mut budget: usize) -> Vec<String> {
-    let mut order: Vec<usize> = (0..blocks.len()).collect();
-    order.sort_by_key(|&at| blocks[at].body.len());
-    let mut bodies = vec![String::new(); blocks.len()];
+/// Each of `bodies` within `bytes` and `lines` in all, not counting the line
+/// every body has in any case. Short bodies go first and whole, so the long
+/// ones split what they leave; a body cut to its share ends with
+/// [`BODY_CUT`], or is dropped when the share cannot hold even that.
+fn fit_bodies(bodies: &[&str], mut bytes: usize, mut lines: usize) -> Vec<String> {
+    let more_lines = |body: &str| body.matches('\n').count();
+    let mut order: Vec<usize> = (0..bodies.len()).collect();
+    order.sort_by_key(|&at| bodies[at].len());
+    let mut fitted = vec![String::new(); bodies.len()];
     for (done, &at) in order.iter().enumerate() {
-        let share = budget / (blocks.len() - done);
-        let body = &blocks[at].body;
-        bodies[at] = if body.len() <= share {
-            body.clone()
-        } else if share >= BODY_CUT.len() {
+        let left = bodies.len() - done;
+        let (share, line_share) = (bytes / left, lines / left);
+        let body = bodies[at];
+        fitted[at] = if body.len() <= share && more_lines(body) <= line_share {
+            body.to_owned()
+        } else if share >= BODY_CUT.len() && line_share > 0 {
+            let first = body.match_indices('\n').nth(line_share - 1);
+            let body = first.map_or(body, |(end, _)| &body[..end]);
             format!("{}{BODY_CUT}", truncate(body, share - BODY_CUT.len()))
         } else {
             String::new()
         };
-        budget -= bodies[at].len();
+        bytes -= fitted[at].len();
+        lines -= more_lines(&fitted[at]);
     }
-    bodies
+    fitted
 }
 
-/// `value` cut to [`ATTR_CHARS`] characters, marked when cut.
-fn clip(value: &str) -> String {
-    match value.char_indices().nth(ATTR_CHARS) {
+/// `value` cut to `chars` characters, marked when cut.
+fn clip(value: &str, chars: usize) -> String {
+    match value.char_indices().nth(chars) {
         Some((at, _)) => format!("{}...", &value[..at]),
         None => value.to_owned(),
     }
@@ -896,6 +918,10 @@ mod tests {
         }
     }
 
+    fn unsaved(_: &str) -> Option<PathBuf> {
+        None
+    }
+
     fn two_members() -> (Vec<Member>, Vec<SessionId>) {
         let children = vec![SessionId::new(), SessionId::new()];
         let items = ["a".to_owned(), "b".to_owned()];
@@ -918,7 +944,13 @@ mod tests {
             agent_block(children[0], "completed", "did a"),
             agent_block(children[1], "failed", "boom"),
         ];
-        let out = render(RESULT_CAP, "fix things", &members, &results);
+        let out = render(
+            OutputLimits::default(),
+            unsaved,
+            "fix things",
+            &members,
+            &results,
+        );
         assert!(
             out.text
                 .starts_with("completed: 1, failed: 1, cancelled: 0\n"),
@@ -937,7 +969,7 @@ mod tests {
     #[test]
     fn render_marks_missing_children_cancelled() {
         let (members, children) = two_members();
-        let out = render(RESULT_CAP, "d", &members, &[]);
+        let out = render(OutputLimits::default(), unsaved, "d", &members, &[]);
         assert!(out.text.contains("completed: 0, failed: 0, cancelled: 2"));
         assert!(out.text.contains(&format!(
             "<agent name=\"general\" session=\"{}\" state=\"cancelled\">",
@@ -955,36 +987,54 @@ mod tests {
             agent_block(children[0], "failed", "x"),
             agent_block(children[1], "failed", "y"),
         ];
-        assert!(render(RESULT_CAP, "d", &members, &all_failed).is_error);
+        assert!(render(OutputLimits::default(), unsaved, "d", &members, &all_failed).is_error);
         let mixed = vec![
             agent_block(children[0], "completed", "x"),
             agent_block(children[1], "failed", "y"),
         ];
-        assert!(!render(RESULT_CAP, "d", &members, &mixed).is_error);
+        assert!(!render(OutputLimits::default(), unsaved, "d", &members, &mixed).is_error);
     }
 
     #[test]
-    fn truncation_keeps_every_status_line_and_cuts_bodies() {
+    fn a_long_result_keeps_every_status_line_and_names_the_file_with_the_replies() {
         let (members, children) = two_members();
-        let body = "x".repeat(500);
+        let reply = |name: &str| (0..900).fold(String::new(), |all, n| format!("{all}{name}{n}\n"));
         let results = vec![
-            agent_block(children[0], "completed", &body),
-            agent_block(children[1], "completed", &body),
+            agent_block(children[0], "completed", &reply("first ")),
+            agent_block(children[1], "completed", &reply("second ")),
         ];
-        let out = render(600, "d", &members, &results);
-        let count = |needle: &str| out.text.matches(needle).count();
-        assert_eq!(count("item=\"a\""), 1, "{}", out.text);
-        assert_eq!(count("item=\"b\""), 1);
-        assert_eq!(count("state=\"completed\""), 2);
-        assert_eq!(count(BODY_CUT.trim_start()), 2);
-        assert!(out.text.chars().count() < 1_000, "cut to the cap");
+        let dir = tempfile::tempdir().unwrap();
+        for limits in [
+            OutputLimits {
+                bytes: 4_000,
+                lines: 2_000,
+            },
+            OutputLimits {
+                bytes: 50_000,
+                lines: 40,
+            },
+        ] {
+            let save = |whole: &str| kage_core::tool_output::save(dir.path(), "call", whole).ok();
+            let out = render(limits, save, "d", &members, &results);
+            let count = |needle: &str| out.text.matches(needle).count();
+            assert!(limits.fit(&out.text), "{}", out.text);
+            assert_eq!(count("item=\"a\""), 1, "{}", out.text);
+            assert_eq!(count("item=\"b\""), 1);
+            assert_eq!(count("state=\"completed\""), 2);
+            assert_eq!(count(BODY_CUT), 2);
+            assert!(out.text.contains("\nfirst 9\n") && out.text.contains("\nsecond 9\n"));
+            let (_, last) = out.text.rsplit_once("The whole output is in ").unwrap();
+            let (file, _) = last.split_once(". Read").unwrap();
+            let whole = std::fs::read_to_string(file).unwrap();
+            assert!(whole.contains(&reply("first ")) && whole.contains(&reply("second ")));
+        }
     }
 
     #[test]
     fn a_result_without_an_agent_header_is_left_out() {
         let (members, _children) = two_members();
         let odd = agent_tool::error_output("the engine stopped".into());
-        let out = render(RESULT_CAP, "d", &members, &[odd]);
+        let out = render(OutputLimits::default(), unsaved, "d", &members, &[odd]);
         assert!(
             out.text
                 .starts_with("completed: 0, failed: 0, cancelled: 2\n")
@@ -997,7 +1047,7 @@ mod tests {
         let (members, children) = two_members();
         let refusal = agent_tool::refused(children[1], "general", "cannot fork: not recorded");
         let results = [refusal, agent_block(children[0], "completed", "did a")];
-        let out = render(RESULT_CAP, "d", &members, &results);
+        let out = render(OutputLimits::default(), unsaved, "d", &members, &results);
         assert!(
             out.text
                 .starts_with("completed: 1, failed: 1, cancelled: 0\n"),
@@ -1012,7 +1062,7 @@ mod tests {
             agent_tool::refused(children[0], "general", "no"),
             agent_tool::refused(children[1], "general", "no"),
         ];
-        assert!(render(RESULT_CAP, "d", &members, &both).is_error);
+        assert!(render(OutputLimits::default(), unsaved, "d", &members, &both).is_error);
     }
 
     #[test]
@@ -1025,7 +1075,8 @@ mod tests {
             agent: "general".into(),
         }];
         let out = render(
-            RESULT_CAP,
+            OutputLimits::default(),
+            unsaved,
             "d",
             &members,
             &[agent_block(id, "completed", "ok")],
@@ -1036,7 +1087,7 @@ mod tests {
             "{open}"
         );
         assert!(open.ends_with("...\">"), "{open}");
-        assert!(open.len() < ATTR_CHARS + 60, "{open}");
+        assert!(open.len() < ATTR_CHARS[0] + 60, "{open}");
     }
 
     #[test]
@@ -1060,9 +1111,13 @@ mod tests {
                 agent_block(m.id, "completed", &body)
             })
             .collect();
-        let out = render(RESULT_CAP, &"d".repeat(400), &members, &results);
-        assert!(out.text.len() <= RESULT_CAP, "{}", out.text.len());
+        let limits = OutputLimits::default();
+        let out = render(limits, unsaved, &"d".repeat(400), &members, &results);
+        assert!(limits.fit(&out.text), "{}", out.text.len());
         assert_eq!(out.text.matches("<swarm ").count(), 128);
+        for member in &members {
+            assert!(out.text.contains(&member.id.to_string()));
+        }
         assert!(out.text.contains(">\nshort\n</agent>"));
     }
 

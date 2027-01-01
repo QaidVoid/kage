@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kage_core::{Risk, ToolOutput, ToolUpdate, reaper, sync::lock};
+use kage_core::{Keep, Risk, ToolOutput, ToolUpdate, reaper, sync::lock};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -203,6 +203,10 @@ impl Tool for ShellTool {
 
     fn risk(&self) -> Risk {
         Risk::Exec
+    }
+
+    fn keeps(&self) -> Keep {
+        Keep::End
     }
 
     fn execution_mode(&self) -> Option<ExecMode> {

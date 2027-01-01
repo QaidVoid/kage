@@ -451,7 +451,10 @@ mod tests {
                 text(Role::Assistant, "left behind"),
                 branch,
                 calls(&["c1"], "read"),
-                result("c1", &"long ".repeat(kage_core::MAX_TOOL_RESULT_BYTES / 4)),
+                result(
+                    "c1",
+                    &"long ".repeat(kage_core::OutputLimits::WIDEST.bytes / 4),
+                ),
                 calls(&["a1", "a2"], "agent"),
                 result("a1", "<agent session=\"x\">found it</agent>"),
                 result("a2", "<agent session=\"y\">nothing there</agent>"),

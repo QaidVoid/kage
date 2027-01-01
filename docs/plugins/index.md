@@ -494,8 +494,11 @@ fn count(path: Str, answers: List<Answer>) -> ToolReply = match answers[0] {
 A tool can call every tool of the session: `read`, `write`, `shell`,
 `web_fetch`, the tools of MCP servers and those of other packages. Each
 call follows your permission rules and asks you when they say so. A
-denied call is a `failed` answer. A tool that another tool called cannot
-call more tools. One call can ask 64 times, for at most 32 calls each
+denied call is a `failed` answer. An answer holds what the model would
+read of the same call, so a long one is cut and names the file with the
+rest ([how much of a result the model
+reads](/guide/config#how-much-of-a-result-the-model-reads)). A tool that
+another tool called cannot call more tools. One call can ask 64 times, for at most 32 calls each
 time.
 
 A tool declares:

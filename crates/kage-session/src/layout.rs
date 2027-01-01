@@ -6,6 +6,8 @@
 //!   <project>/                            one directory per project
 //!     <id>.jsonl                          a session a person started
 //!     <id>/agents/<agent-id>.jsonl        its agents, nested agents included
+//!     <id>/output/<call-id>.txt           whole tool outputs that were cut
+//!     <id>/agents/<agent-id>/output/      those of an agent
 //! ```
 //!
 //! A project directory is named for the repository the session started
@@ -22,6 +24,10 @@ use sha2::{Digest, Sha256};
 /// The directory that holds a root session's agents, inside the
 /// directory named for the session id.
 pub const AGENTS_DIR: &str = "agents";
+
+/// The directory that holds the whole tool outputs of a session, inside
+/// the directory named for the session id.
+const OUTPUT_DIR: &str = "output";
 
 pub use kage_core::config::SessionGrouping as Grouping;
 
@@ -48,6 +54,15 @@ pub fn agents_dir(parent: &Path) -> PathBuf {
     }
     let id = parent.file_stem().unwrap_or_default();
     dir.join(id).join(AGENTS_DIR)
+}
+
+/// The directory with the whole text of the tool outputs that were too long
+/// for the conversation of the session or agent at `session`.
+#[must_use]
+pub fn output_dir(session: &Path) -> PathBuf {
+    let dir = session.parent().unwrap_or(Path::new("."));
+    dir.join(session.file_stem().unwrap_or_default())
+        .join(OUTPUT_DIR)
 }
 
 /// The file of the agent `id` of the session at `parent`: in

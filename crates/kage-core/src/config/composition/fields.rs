@@ -282,6 +282,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("sessions", "title_max_chars")
         | ("server", "startup_timeout_secs")
         | ("model", "context" | "max_output")
+        | ("tools", "max_output_bytes" | "max_output_lines")
         | ("media" | "speech", "timeout_secs") => integer(value),
         ("loop", "compaction_threshold")
         | ("cost", "input" | "output" | "cache_read" | "cache_write") => value.is_number(),

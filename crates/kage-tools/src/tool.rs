@@ -5,10 +5,12 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kage_core::fsutil::Over;
+use kage_core::fsutil::{Over, expand_tilde};
 use kage_core::permissions::PermissionAction;
 use kage_core::permissions::paths::PathRules;
-use kage_core::{CancelFlag, Message, Risk, ToolCallId, ToolOutput, ToolUpdate};
+use kage_core::{
+    CancelFlag, Keep, Message, OutputLimits, Risk, ToolCallId, ToolOutput, ToolUpdate,
+};
 
 use crate::ToolError;
 use crate::path::{is_sensitive, resolve_reachable, resolve_under};
@@ -102,6 +104,14 @@ pub trait Tool: Send + Sync + std::fmt::Debug {
         false
     }
 
+    /// Which part of a result stays when it is too long for the
+    /// conversation. Return [`Keep::End`] for a tool whose last lines say
+    /// how it went, as those of a command do. The default keeps more of the
+    /// start.
+    fn keeps(&self) -> Keep {
+        Keep::Start
+    }
+
     /// Run the tool, returning either a structured output or a typed error.
     ///
     /// User-visible failures (file missing, command exited non-zero, etc.)
@@ -135,6 +145,8 @@ pub struct ToolContext<'a> {
     session: Option<kage_core::SessionId>,
     caller: Option<Arc<dyn ToolCaller>>,
     read_rules: Option<Arc<PathRules>>,
+    limits: OutputLimits,
+    output_dir: Option<&'a Path>,
 }
 
 impl std::fmt::Debug for ToolContext<'_> {
@@ -166,7 +178,33 @@ impl<'a> ToolContext<'a> {
             session: None,
             caller: None,
             read_rules: None,
+            limits: OutputLimits::default(),
+            output_dir: None,
         }
+    }
+
+    /// Say how much text one result may put into the conversation, and the
+    /// folder that keeps the whole text of longer ones, if there is one.
+    #[must_use]
+    pub fn with_output(mut self, limits: OutputLimits, dir: Option<&'a Path>) -> Self {
+        self.limits = limits;
+        self.output_dir = dir;
+        self
+    }
+
+    /// The most text a result may put into the conversation. What is longer
+    /// is cut after the call, so a tool that can answer in parts keeps each
+    /// part within it.
+    #[must_use]
+    pub fn output_limits(&self) -> OutputLimits {
+        self.limits
+    }
+
+    /// The folder that keeps the whole text of results that were too long,
+    /// `None` outside a recorded session.
+    #[must_use]
+    pub fn output_dir(&self) -> Option<&Path> {
+        self.output_dir
     }
 
     /// Keep the tool from the files `rules`, the `permissions.read` of the
@@ -324,18 +362,47 @@ impl<'a> ToolContext<'a> {
         }
     }
 
-    /// Resolve a file the tool reads or writes, as
-    /// [`Self::resolve_path`] does, refusing one that holds secrets
-    /// (see [`crate::path::is_sensitive`]) by its own name or, through
-    /// a symlink, by its target's, and one the user's `permissions.read`
-    /// denies.
+    /// Resolve a path the tool only reads, as [`Self::resolve_path`] does.
+    /// A confined context also reaches the whole outputs of its own session,
+    /// by the absolute path that the note at a cut names.
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`Self::resolve_path`] returns.
+    pub fn resolve_to_read(&self, candidate: &Path) -> Result<PathBuf, ToolError> {
+        let resolved = self.resolve_path(candidate);
+        match self.output_dir {
+            Some(dir) if resolved.is_err() && expand_tilde(candidate).is_absolute() => {
+                resolve_under(dir, candidate).or(resolved)
+            }
+            _ => resolved,
+        }
+    }
+
+    /// Resolve a file the tool writes, as [`Self::resolve_path`] does,
+    /// refusing one that holds secrets (see [`crate::path::is_sensitive`])
+    /// by its own name or, through a symlink, by its target's, and one the
+    /// user's `permissions.read` denies.
     ///
     /// # Errors
     ///
     /// Whatever [`Self::resolve_path`] returns, or [`ToolError::Path`]
     /// for a sensitive or denied file.
     pub fn resolve_file(&self, candidate: &Path) -> Result<PathBuf, ToolError> {
-        let resolved = self.resolve_path(candidate)?;
+        self.admit_file(candidate, self.resolve_path(candidate)?)
+    }
+
+    /// Resolve a file the tool only reads, as [`Self::resolve_to_read`]
+    /// does, refusing what [`Self::resolve_file`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve_file`].
+    pub fn resolve_file_to_read(&self, candidate: &Path) -> Result<PathBuf, ToolError> {
+        self.admit_file(candidate, self.resolve_to_read(candidate)?)
+    }
+
+    fn admit_file(&self, candidate: &Path, resolved: PathBuf) -> Result<PathBuf, ToolError> {
         if is_sensitive(candidate) || is_sensitive(&resolved) {
             return Err(ToolError::Path {
                 path: candidate.to_owned(),
@@ -355,18 +422,22 @@ impl<'a> ToolContext<'a> {
         Ok(resolved)
     }
 
-    /// Open a path that [`Self::resolve_path`] returned.
+    /// Open a path that [`Self::resolve_path`] or [`Self::resolve_to_read`]
+    /// returned.
     ///
-    /// Confined contexts anchor the open beneath the workdir, so a
-    /// workspace ancestor replaced after resolution cannot redirect the
-    /// read outside it. Unconfined contexts open the path normally.
+    /// Confined contexts anchor the open beneath the workdir, or beneath the
+    /// folder of whole outputs for a file there, so an ancestor replaced
+    /// after resolution cannot redirect the read outside it. Unconfined
+    /// contexts open the path normally.
     ///
     /// # Errors
     ///
     /// The filesystem error from opening the path.
     pub fn open_file(&self, path: &Path) -> Result<std::fs::File, ToolError> {
         let opened = if self.confine {
-            crate::path::open_confined(self.workdir, path)
+            let holds = |dir: &&Path| dir.canonicalize().is_ok_and(|dir| path.starts_with(dir));
+            let root = self.output_dir.filter(holds).unwrap_or(self.workdir);
+            crate::path::open_confined(root, path)
         } else {
             std::fs::File::open(path)
         };

@@ -10,6 +10,7 @@
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
+use kage_core::ToolOutput;
 use kage_core::agent_report::{AgentReport, unescape};
 use kage_core::diff::unified_hunks;
 use kage_core::display::{
@@ -18,7 +19,7 @@ use kage_core::display::{
 };
 use kage_core::event::TOOL_CANCELLED_TEXT;
 use kage_core::permissions::named_path;
-use kage_core::{MAX_TOOL_RESULT_BYTES, ToolOutput};
+use kage_core::tool_output::was_cut;
 use serde_json::Value;
 
 use crate::engine::component_catalog::{Catalog, ComponentId, ToolId};
@@ -616,8 +617,7 @@ fn is_cut(output: &ToolOutput) -> bool {
         .structured
         .as_ref()
         .is_some_and(|made| made.get("bytes_omitted").is_some());
-    let marker = " bytes of output omitted; narrow the request to see them ...]";
-    dropped || (output.text.len() > MAX_TOOL_RESULT_BYTES - 256 && output.text.contains(marker))
+    dropped || was_cut(&output.text)
 }
 
 fn amount(count: usize) -> u64 {

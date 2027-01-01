@@ -76,8 +76,8 @@ use kage_core::protocol::{
 };
 use kage_core::sync::lock;
 use kage_core::{
-    CancelFlag, Content, LoopError, Message, Prompt, Role, SessionId, ThinkingLevel, TokenUsage,
-    ToolCallId, ToolOutput,
+    CancelFlag, Content, LoopError, Message, OutputLimits, Prompt, Role, SessionId, ThinkingLevel,
+    TokenUsage, ToolCallId, ToolOutput,
 };
 use kage_loop::{AgentContext, LoopConfig};
 use kage_mcp::{McpError, McpManager};
@@ -756,6 +756,12 @@ impl Session {
         self.state.permission_mode = Some(self.gate.mode());
         self.state.plan = self.gate.plan();
         self.state.shells = u32::try_from(self.shells.len()).unwrap_or(u32::MAX);
+    }
+
+    /// The folder that keeps whole tool outputs, when the session is
+    /// recorded.
+    fn output_dir(&self) -> Option<PathBuf> {
+        self.path.as_deref().map(kage_session::layout::output_dir)
     }
 }
 
@@ -1759,14 +1765,10 @@ impl Dispatcher {
         if session.unsaved.load(Ordering::Relaxed) {
             notice(&self.bus, id, NoticeLevel::Warning, UNSAVED.to_owned());
         }
-        if let Some(link) = session.link.as_mut()
-            && let Some(path) = link.lazy_history.take()
-        {
-            apply_forked_snapshot(&self.bus, id, &path, &mut cx);
-            link.inherited_until = cx.history.last().map(|m| m.id);
-        }
+        apply_forked_snapshot(&self.bus, id, session, &mut cx);
         cx.model = bare_model;
         cx.session = Some(id);
+        cx.output_dir = session.output_dir();
         fit_context(&mut cx, &self.registry, &model, session.output_cap);
         if std::mem::take(&mut session.thinking_changed) {
             cx.thinking_level = session.state.thinking;
@@ -2644,10 +2646,16 @@ fn asker(bus: &Arc<Bus>, asks: &Asks, next: &Arc<AtomicU64>, session: SessionId)
 /// run start. The snapshot sits in the child's own session file from
 /// spawn on, so a child queued behind the running limit holds
 /// kilobytes instead of the whole parent transcript.
-fn apply_forked_snapshot(bus: &Bus, id: SessionId, path: &Path, cx: &mut AgentContext) {
-    match kage_session::replay(path) {
+fn apply_forked_snapshot(bus: &Bus, id: SessionId, session: &mut Session, cx: &mut AgentContext) {
+    let Some(link) = session.link.as_mut() else {
+        return;
+    };
+    let Some(path) = link.lazy_history.take() else {
+        return;
+    };
+    match kage_session::replay(&path) {
         Ok(replay) => {
-            cx.history = replay.history;
+            cx.history = recorded_history(replay.history, session.loop_cfg.output);
             cx.budget = kage_loop::TokenBudget {
                 used_input: replay.usage_total.input,
                 used_output: replay.usage_total.output,
@@ -2663,6 +2671,7 @@ fn apply_forked_snapshot(bus: &Bus, id: SessionId, path: &Path, cx: &mut AgentCo
             format!("Could not load the forked conversation: {err}"),
         ),
     }
+    link.inherited_until = cx.history.last().map(|m| m.id);
 }
 
 /// What each prompt says once kage stopped saving its session.
@@ -2811,19 +2820,29 @@ fn clone_shallow(cx: &AgentContext) -> AgentContext {
         env: cx.env.clone(),
         budget: cx.budget,
         session: None,
+        output_dir: None,
     }
+}
+
+/// A recorded conversation as the model reads it again, with the results of
+/// tools cut to `limits`.
+fn recorded_history(history: Vec<Arc<Message>>, limits: OutputLimits) -> Vec<Arc<Message>> {
+    let cut = |message| kage_core::message::within_limits(message, limits);
+    history.into_iter().map(cut).collect()
 }
 
 /// Restores the conversation, token totals and thinking level a replay
 /// saved, and returns the plan mode the session ended in, or `None` when it
 /// kept the one it started with. A session that never changed its thinking
 /// level keeps the one of `cx`. Every way to open a saved session uses this,
-/// so each restores the same. The conversation moves out of `replay`.
+/// so each restores the same. The conversation moves out of `replay`, its
+/// tool results within `limits`.
 pub(crate) fn restore_replay(
     cx: &mut AgentContext,
     replay: &mut kage_session::ReplayResult,
+    limits: OutputLimits,
 ) -> Option<bool> {
-    cx.history = std::mem::take(&mut replay.history);
+    cx.history = recorded_history(std::mem::take(&mut replay.history), limits);
     cx.budget = kage_loop::TokenBudget {
         used_input: replay.usage_total.input,
         used_output: replay.usage_total.output,

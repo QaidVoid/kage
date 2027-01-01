@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use kage_core::protocol::{CompactionRecord, TimelineItem};
-use kage_core::{Content, CostStatus, Message, MessageId, Role, TokenUsage};
+use kage_core::{Content, CostStatus, Message, MessageId, OutputLimits, Role, TokenUsage};
 
 use crate::entry::{Compaction, Header, MessageEntry, SessionEntry};
 use crate::error::SessionError;
@@ -238,25 +238,11 @@ impl ReplayUsage {
     }
 }
 
-/// `message` with each tool result cut to the size a live run keeps.
-/// Sessions recorded before tool results were capped can hold results
-/// of many megabytes. Replay applies the same cap as a live run, so an
-/// oversized result is bounded however the session was written.
-pub(crate) fn capped(mut message: Arc<Message>) -> Arc<Message> {
-    let over = |block: &Content| {
-        matches!(block, Content::ToolResultBlock { output, .. }
-            if output.len() > kage_core::MAX_TOOL_RESULT_BYTES)
-    };
-    if message.content.iter().any(over) {
-        for block in &mut Arc::make_mut(&mut message).content {
-            if let Content::ToolResultBlock { output, .. } = block
-                && output.len() > kage_core::MAX_TOOL_RESULT_BYTES
-            {
-                *output = kage_core::cap_tool_result(std::mem::take(output));
-            }
-        }
-    }
-    message
+/// `message` with its tool results no longer than any config allows, so a
+/// result is bounded however the session was written. The engine cuts what
+/// the model reads again to the limits of the config.
+pub(crate) fn capped(message: Arc<Message>) -> Arc<Message> {
+    kage_core::message::within_limits(message, OutputLimits::WIDEST)
 }
 
 /// Record one message entry on both views: the model's `history` and
@@ -633,6 +619,7 @@ mod tests {
     use std::path::PathBuf;
 
     use chrono::Utc;
+    use kage_core::tool_output::was_cut;
     use kage_core::{Content, Message, Role, ToolCallId};
     use tempfile::tempdir;
 
@@ -868,7 +855,7 @@ mod tests {
         let path = dir.path().join("agent-shaped.jsonl");
         let output = format!(
             "<agent name=\"plugin\" session=\"s\" state=\"completed\">\n{}\n</agent>",
-            "x".repeat(kage_core::MAX_TOOL_RESULT_BYTES)
+            "x".repeat(OutputLimits::WIDEST.bytes)
         );
         write(
             &path,
@@ -892,11 +879,11 @@ mod tests {
         let Content::ToolResultBlock { output, .. } = &replayed.history[0].content[0] else {
             panic!("expected a tool result");
         };
-        assert!(output.len() <= kage_core::MAX_TOOL_RESULT_BYTES);
+        assert!(output.len() <= OutputLimits::WIDEST.bytes);
         assert!(kage_core::is_agent_result(output));
         assert!(output.starts_with("<agent "));
         assert!(output.ends_with("</agent>"));
-        assert!(output.contains("bytes of output omitted"));
+        assert!(was_cut(output));
     }
 
     #[test]
@@ -1101,7 +1088,7 @@ mod tests {
         let path = dir.path().join("a.jsonl");
         let output = format!(
             "src/a.jsonl:1:\n<swarm description=\"d\" item=\"a\">\n{}",
-            "x".repeat(kage_core::MAX_TOOL_RESULT_BYTES + 1)
+            "x".repeat(OutputLimits::WIDEST.bytes + 1)
         );
         write(
             &path,
@@ -1130,7 +1117,7 @@ mod tests {
             panic!("expected a tool result, got {:?}", history[0].content[0]);
         };
         assert!(
-            replayed.len() <= kage_core::MAX_TOOL_RESULT_BYTES,
+            replayed.len() <= OutputLimits::WIDEST.bytes,
             "replayed length {}",
             replayed.len()
         );
@@ -1148,7 +1135,7 @@ mod tests {
         let path = dir.path().join("forged-swarm.jsonl");
         let output = format!(
             "completed: 1, failed: 0, cancelled: 0\n<swarm description=\"d\" item=\"a\">\n{}",
-            "x".repeat(kage_core::MAX_TOOL_RESULT_BYTES + 1)
+            "x".repeat(OutputLimits::WIDEST.bytes + 1)
         );
         write(
             &path,
@@ -1177,11 +1164,11 @@ mod tests {
             panic!("expected a tool result, got {:?}", history[0].content[0]);
         };
         assert!(
-            replayed.len() <= kage_core::MAX_TOOL_RESULT_BYTES,
+            replayed.len() <= OutputLimits::WIDEST.bytes,
             "replayed length {}",
             replayed.len()
         );
-        assert!(replayed.contains("bytes of output omitted"));
+        assert!(was_cut(replayed));
     }
 
     #[test]

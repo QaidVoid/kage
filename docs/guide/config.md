@@ -382,6 +382,33 @@ a Brave search is clamped to 20 whatever the config says.
 | | `max_count` | 20 | the most results a call may ask for |
 | | `timeout_ms` | 20000 | whole-request timeout |
 
+### how much of a result the model reads
+
+Every request sends the whole conversation again, so a long result costs
+its size on each step that follows. Two settings limit what one call of
+any tool puts into the conversation, those of plugins, MCP servers and
+agents included:
+
+```stav
+tools.max_output_bytes = 50000       # from 4000 to 2000000
+tools.max_output_lines = 2000        # at least 20
+```
+
+A result that is over either of them keeps its start and its end, with
+one line between them that says how much was left out. Most tools keep
+the first two thirds and the last third. A shell command keeps the first
+quarter and the last three quarters, because errors come last.
+
+Nothing is lost in a recorded session. kage first writes the whole
+result to a file in the folder of the session,
+`<session-id>/output/<call-id>.txt`, which only you can read, and the
+line names that file. The model can then `read` the part it needs or
+`grep` in it. An agent in its own worktree can read the outputs of its
+own session too. kage keeps the newest 50 files of each session and
+deletes all of them with the session. Without a recording, as in
+`kage -p --no-session`, the rest of the result is gone and the line says
+so.
+
 The shell program and the environment scrub stay in `shell`.
 Every value in a typed table can also come from the environment, such
 as `KAGE_TOOLS__SHELL__TIMEOUT_MS=300000` or
@@ -402,7 +429,8 @@ once the registry is built.
 
 kage refuses to start on a value no tool could use: an empty
 `description`, a zero limit, a `max_bytes` above `max_bytes_limit`, a
-`max_bytes` above 1 GiB, or a `count` above `max_count`. Disabling
+`max_bytes` above 1 GiB, a `count` above `max_count`, or a
+`max_output_bytes` or `max_output_lines` outside its range. Disabling
 `exit_plan` leaves plan mode with no way out but `/plan`, and disabling
 `todo_list`, `agent` or `swarm` takes those features away from the
 model, so do that on purpose. `kage mcp serve --tools` refuses a tool
@@ -836,8 +864,10 @@ under the project-local `<workdir>/.kage/skills/` and
 Sessions are filed in one directory per project under
 `~/.local/share/kage/sessions/`, named for the project's last two path
 components and a hash of its path, such as `kage-personal-1a2b3c4d5e`.
-A session's agents nest under it in `<session-id>/agents/`. Media the
-sessions produce is shared in `sessions/blobs/`.
+A session's agents nest under it in `<session-id>/agents/`, and tool
+results too long for the conversation are kept whole in
+`<session-id>/output/`. Media the sessions produce is shared in
+`sessions/blobs/`.
 
 ```stav
 sessions = {

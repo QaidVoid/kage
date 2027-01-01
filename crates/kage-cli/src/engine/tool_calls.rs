@@ -9,7 +9,8 @@ use kage_tools::{ToolCaller, ToolContext, ToolError, ToolRegistry};
 use crate::permissions::PermissionGate;
 
 /// Runs the tools of one run for each other, each call through the
-/// permission gate of the run.
+/// permission gate of the run. What a tool gets back is within the limits of
+/// what the model gets from the same call.
 pub(super) struct GatedCalls {
     tools: ToolRegistry,
     gate: PermissionGate,
@@ -53,6 +54,10 @@ impl ToolCaller for GatedCalls {
         if let Some(refusal) = self.gate.clone().before_tool_call(&id, name, &mut input) {
             return Ok(refusal);
         }
-        tool.execute(input, &cx.clone().with_call_id(&id))
+        let mut output = tool.execute(input, &cx.clone().with_call_id(&id))?;
+        output.text = cx
+            .output_limits()
+            .apply(output.text, tool.keeps(), cx.output_dir(), &id.0);
+        Ok(output)
     }
 }

@@ -36,6 +36,7 @@ pub mod sse;
 pub mod sync;
 pub mod templates;
 pub mod thinking;
+pub mod tool_output;
 pub mod tool_spec;
 pub mod tools_config;
 pub mod trust;
@@ -56,8 +57,8 @@ pub use event::{
     ToolMedia, ToolOutput, ToolUpdate,
 };
 pub use message::{
-    Content, MAX_TOOL_RESULT_BYTES, MediaSource, Message, MessageId, Prompt, Role,
-    ThinkingSignature, ToolCallId, ToolResultParts, cap_tool_result, is_agent_result, tool_results,
+    Content, MediaSource, Message, MessageId, Prompt, Role, ThinkingSignature, ToolCallId,
+    ToolResultParts, is_agent_result, tool_results,
 };
 pub use modality::{Modalities, Modality};
 pub use model_id::{canonical_model, qualify_model, split_model};
@@ -68,6 +69,7 @@ pub use templates::{
     Template, TemplateError, load_template_file, load_templates_dir, render_template,
 };
 pub use thinking::{Effort, Efforts, REASONING_FIELDS, Reasoning, ReasoningField, ThinkingLevel};
+pub use tool_output::{Keep, MAX_STRUCTURED_BYTES, OutputLimits};
 pub use tool_spec::ToolSpec;
 
 #[cfg(test)]

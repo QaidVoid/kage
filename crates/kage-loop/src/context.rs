@@ -137,6 +137,11 @@ pub struct AgentContext {
     /// by conversation and on every [`kage_tools::ToolContext`]. `None`
     /// outside a session.
     pub session: Option<kage_core::SessionId>,
+    /// The folder that keeps the whole text of tool results that were too
+    /// long for the conversation. The host sets it for a recorded session.
+    /// `None` cuts them without keeping the rest.
+    #[serde(skip)]
+    pub output_dir: Option<PathBuf>,
 }
 
 impl AgentContext {
@@ -166,6 +171,7 @@ impl AgentContext {
             env: kage_core::environment::Environment::inherit(),
             budget: TokenBudget::default(),
             session: None,
+            output_dir: None,
         }
     }
 

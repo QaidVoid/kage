@@ -27,9 +27,14 @@ thread_local! {
             "moon": {"env": "MOON_KEY", "source": "env", "name": "Moon"},
             "lab": {"env": "", "source": "unneeded", "name": "Lab"},
             "sun": {"env": "SUN_KEY", "source": "missing", "name": "Sun"},
+            "kept": {"env": "KEPT_KEY", "source": "auth", "name": "Kept"},
             "deepseek": {"env": "DEEPSEEK_API_KEY", "source": "env", "name": "DeepSeek"}
         },
-        "providers": {"custom": {"sun": {
+        "providers": {"custom": {"kept": {
+            "base_url": "https://kept/v1",
+            "api_key_env": "KEPT_KEY",
+            "models": [{"id": "k1"}]
+        }, "sun": {
             "base_url": "https://sun/v1",
             "api_key_env": "SUN_KEY",
             "models": [{"id": "s1"}]
@@ -94,8 +99,8 @@ fn write_config(path: &[Value], value: Option<Value>) {
 
 /// Answers what the engine would: the config snapshot, a directory of
 /// one provider, a refused connection test, and config writes, which
-/// land in the snapshot. Returns the config writes and plugin removals it
-/// saw.
+/// land in the snapshot. Returns what it was asked to write, test or
+/// remove.
 fn answer(store: &mut Store) -> Vec<Value> {
     let mut writes = Vec::new();
     loop {
@@ -107,6 +112,9 @@ fn answer(store: &mut Store) -> Vec<Value> {
             let Frame::Request { id, method, params } = frame else {
                 continue;
             };
+            if method == "_kage/config/test" {
+                writes.push(params.clone());
+            }
             let result = match method.as_str() {
                 "_kage/config/get" => CONFIG.with(|config| config.borrow().clone()),
                 "_kage/providers/directory" => json!({"providers": [
@@ -146,6 +154,19 @@ fn answer(store: &mut Store) -> Vec<Value> {
                     );
                     writes.push(params);
                     CONFIG.with(|config| config.borrow().clone())
+                }
+                "_kage/auth/set" => {
+                    CONFIG.with(|config| {
+                        let provider = params["provider"].as_str().expect("a provider");
+                        let source = if params["key"].is_null() {
+                            "missing"
+                        } else {
+                            "auth"
+                        };
+                        config.borrow_mut()["providerKeys"][provider]["source"] = json!(source);
+                    });
+                    writes.push(params);
+                    json!({})
                 }
                 "_kage/plugins/remove" => {
                     CONFIG.with(|config| {
@@ -713,4 +734,82 @@ fn an_mcp_server_that_cannot_start_is_not_saved_and_says_why() {
         assert!(writes.is_empty(), "{writes:?}");
         assert!(find(&app, said).is_some(), "missing {said:?}");
     }
+}
+
+#[test]
+fn a_key_is_used_only_while_it_is_the_picked_source() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "sun");
+    click(&mut app, &state, "paste");
+    type_over(&mut app, &state, "Paste the key", "secret");
+    click(&mut app, &state, "none");
+    let tested = click(&mut app, &state, "Test connection");
+    assert_eq!(
+        tested[0]["provider"]["apiKeyEnv"], "",
+        "no key is asked for"
+    );
+    assert!(tested[0]["provider"].get("apiKey").is_none(), "{tested:?}");
+    let writes = click(&mut app, &state, "Save");
+    assert_eq!(writes.len(), 1, "the typed key is not saved: {writes:?}");
+    assert_eq!(writes[0]["value"]["api_key_env"], "");
+}
+
+#[test]
+fn a_saved_key_shows_and_can_be_removed() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "kept");
+    let saved = "A key is saved. Paste another to replace it.";
+    assert!(find(&app, saved).is_some());
+    let writes = click(&mut app, &state, "Save");
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        writes[0]["value"]["api_key_env"], "KEPT_KEY",
+        "the variable the form does not show stays"
+    );
+
+    click(&mut app, &state, "kept");
+    click(&mut app, &state, "Remove saved key");
+    let writes = click(&mut app, &state, "Remove key");
+    assert_eq!(writes, [json!({"provider": "kept", "key": null})]);
+    assert!(find(&app, saved).is_none());
+    assert!(find(&app, "Remove saved key").is_none());
+}
+
+#[test]
+fn a_provider_form_says_what_it_cannot_save_until_it_is_corrected() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "lab");
+    type_over(&mut app, &state, "old | Old | 50000", "old");
+    for (value, text, said) in [
+        (
+            "old",
+            "old | Old | 50k",
+            "Write the context of old as a number of tokens.",
+        ),
+        (
+            "old | Old | 50k",
+            " ",
+            "Add at least one model. Test connection finds the ones it serves.",
+        ),
+    ] {
+        type_over(&mut app, &state, value, text);
+        let writes = click(&mut app, &state, "Save");
+        assert!(writes.is_empty(), "{writes:?}");
+        assert!(find(&app, said).is_some(), "missing {said:?}");
+    }
+    type_over(&mut app, &state, "Name: value", "X-Team");
+    assert!(
+        find(
+            &app,
+            "Add at least one model. Test connection finds the ones it serves."
+        )
+        .is_none(),
+        "an edit clears the reason"
+    );
+    type_over(&mut app, &state, " ", "old");
+    click(&mut app, &state, "Save");
+    assert!(
+        find(&app, "Write each header as Name: value, not as X-Team.").is_some(),
+        "the line is not dropped"
+    );
 }

@@ -393,29 +393,35 @@ pub fn provider_rows(
 ///
 /// A line whose id `start` already lists keeps that entry's other
 /// fields, such as prices and limits the form does not show.
-#[must_use]
-pub fn model_entries(lines: &str, start: &[serde_json::Value]) -> Vec<serde_json::Value> {
+///
+/// # Errors
+///
+/// Says which model has a context that is not a number.
+pub fn model_entries(
+    lines: &str,
+    start: &[serde_json::Value],
+) -> Result<Vec<serde_json::Value>, String> {
     lines
         .lines()
-        .filter_map(|line| {
-            let mut parts = line.split('|').map(str::trim);
-            let id = parts.next().filter(|id| !id.is_empty())?;
+        .filter(|line| !line_id(line).is_empty())
+        .map(|line| {
+            let mut parts = line.split('|').map(str::trim).skip(1);
+            let id = line_id(line);
             let mut model = start
                 .iter()
                 .find(|model| model["id"] == id)
                 .and_then(serde_json::Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            model.insert("id".to_owned(), serde_json::json!(id));
-            model.remove("name");
-            model.remove("context");
-            if let Some(name) = parts.next().filter(|name| !name.is_empty()) {
-                model.insert("name".to_owned(), serde_json::json!(name));
-            }
-            if let Some(context) = parts.next().and_then(|c| c.parse::<u64>().ok()) {
-                model.insert("context".to_owned(), serde_json::json!(context));
-            }
-            Some(serde_json::Value::Object(model))
+            put(&mut model, "id", Some(serde_json::json!(id)));
+            put(&mut model, "name", parts.next().and_then(unless_empty));
+            let context = parts.next().filter(|context| !context.is_empty());
+            let context = context
+                .map(|context| context.parse::<u64>())
+                .transpose()
+                .map_err(|_| format!("Write the context of {id} as a number of tokens."))?;
+            put(&mut model, "context", context.map(|n| serde_json::json!(n)));
+            Ok(serde_json::Value::Object(model))
         })
         .collect()
 }
@@ -686,7 +692,7 @@ mod tests {
             "context": 1000,
             "cost": {"input": 1.0, "output": 2.0},
         })];
-        let models = model_entries("m1 | New\nm2 | Two | 8000", &start);
+        let models = model_entries("m1 | New\nm2 | Two | 8000", &start).unwrap();
         assert_eq!(
             models,
             [
@@ -705,7 +711,7 @@ mod tests {
         ];
         let lines = model_lines(&models);
         assert_eq!(lines, "qwen3\nbig |  | 32000");
-        assert_eq!(model_entries(&lines, &[]), models);
+        assert_eq!(model_entries(&lines, &[]).unwrap(), models);
     }
 
     #[test]

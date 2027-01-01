@@ -699,6 +699,16 @@ fn restoring_an_archived_session_clears_its_row() {
     );
 }
 
+/// Types `text` into the field whose hint is `placeholder`.
+fn fill(app: &mut App, placeholder: &str, text: &str) {
+    let field = bounds(app, placeholder);
+    click(app, field);
+    app.handle_event(InputEvent::ImeCommit {
+        text: text.to_owned(),
+    });
+    settle(app);
+}
+
 #[test]
 fn saving_a_provider_closes_the_form_once_the_write_lands() {
     let state = AppState::new(store_with_options());
@@ -710,22 +720,13 @@ fn saving_a_provider_closes_the_form_once_the_write_lands() {
     click(&mut app, add);
     let custom = bounds(&app, "Custom");
     click(&mut app, custom);
-    let field = app
-        .semantics_nodes()
-        .into_iter()
-        .find(|node| {
-            matches!(
-                node.role,
-                smudge::core::semantics::Role::TextInput
-                    | smudge::core::semantics::Role::MultilineTextInput
-            )
-        })
-        .expect("the provider name field");
-    click(&mut app, field.bounds);
-    app.handle_event(InputEvent::ImeCommit {
-        text: "lab".to_owned(),
-    });
-    settle(&mut app);
+    for (field, text) in [
+        ("https://", "http://lab:8080"),
+        ("provider-name", "lab"),
+        ("id | name | context", "small"),
+    ] {
+        fill(&mut app, field, text);
+    }
 
     let save = bounds(&app, "Save");
     click(&mut app, save);
@@ -778,22 +779,9 @@ fn saving_an_mcp_server_closes_the_form_once_the_write_lands() {
 
     let add = bounds(&app, "Add server");
     click(&mut app, add);
-    let field = app
-        .semantics_nodes()
-        .into_iter()
-        .find(|node| {
-            matches!(
-                node.role,
-                smudge::core::semantics::Role::TextInput
-                    | smudge::core::semantics::Role::MultilineTextInput
-            )
-        })
-        .expect("the server name field");
-    click(&mut app, field.bounds);
-    app.handle_event(InputEvent::ImeCommit {
-        text: "lab".to_owned(),
-    });
-    settle(&mut app);
+    for (field, text) in [("server-name", "lab"), ("command", "lab-server")] {
+        fill(&mut app, field, text);
+    }
 
     let save = bounds(&app, "Save");
     click(&mut app, save);

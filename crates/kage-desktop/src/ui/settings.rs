@@ -2649,6 +2649,7 @@ impl ProviderPanel {
         self.env_hint.set(row.key_env.clone().unwrap_or_default());
         self.key_from.set(
             match row.key_source.as_deref() {
+                Some("auth") => "paste",
                 Some("missing") if env.is_empty() => "paste",
                 Some("unneeded") => "none",
                 _ => "env",
@@ -2745,17 +2746,72 @@ impl ProviderPanel {
             .collect()
     }
 
-    fn parsed_headers(&self) -> std::collections::BTreeMap<String, String> {
-        self.headers
-            .get()
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
-            .filter(|(name, _)| !name.is_empty())
-            .collect()
+    /// The field of the API key. It says so when a key is saved, and then
+    /// offers to remove it.
+    fn key_row(&self) -> Element<Panel> {
+        let (hint, shown, this) = (self.clone(), self.clone(), self.clone());
+        settings_row(
+            "API key",
+            "kage keeps it apart from your settings, in kage.auth.stav.",
+            column()
+                .width(pct(100.0))
+                .gap(Size {
+                    width: 0.0,
+                    height: 8.0,
+                })
+                .child(framed(
+                    text_input(self.key.clone())
+                        .password(true)
+                        .placeholder(move || {
+                            if hint.key_is_saved() {
+                                "A key is saved. Paste another to replace it.".to_owned()
+                            } else {
+                                "Paste the key".to_owned()
+                            }
+                        }),
+                ))
+                .child(show(
+                    move || shown.key_is_saved(),
+                    move || {
+                        let this = this.clone();
+                        ask_first(
+                            "Remove saved key",
+                            "kage forgets this key. To use the provider again, paste the key again.",
+                            "Remove key",
+                            move || this.store.borrow_mut().save_key(&this.id.get(), None),
+                        )
+                    },
+                )),
+        )
+    }
+
+    /// Whether the engine holds a key for the provider.
+    fn key_is_saved(&self) -> bool {
+        self.providers.with(|_| ());
+        let snapshot = self.snapshot();
+        let key = snapshot.key_state(&self.id.get());
+        key.is_some_and(|key| key.source == "auth")
+    }
+
+    /// The key typed in the form, when it is where the key comes from.
+    fn typed_key(&self) -> Option<String> {
+        let key = self.key.get().trim().to_owned();
+        (self.key_from.get() == "paste" && !key.is_empty()).then_some(key)
     }
 
     fn test_connection(&self) {
+        let headers = match headers(&self.headers.get()) {
+            Ok(headers) => headers,
+            Err(why) => {
+                self.save.refuse(why);
+                return;
+            }
+        };
+        let api_key_env = match self.key_from.get().as_str() {
+            "none" => Some(String::new()),
+            "env" => Some(self.key_env.get()).filter(|env| !env.is_empty()),
+            _ => None,
+        };
         let request = self
             .store
             .borrow_mut()
@@ -2763,18 +2819,56 @@ impl ProviderPanel {
                 id: self.id.get(),
                 kind: Some(self.kind.get()),
                 base_url: Some(self.url.get()).filter(|url| !url.is_empty()),
-                api_key_env: Some(self.key_env.get()).filter(|env| !env.is_empty()),
-                api_key: Some(self.key.get()).filter(|key| !key.trim().is_empty()),
+                api_key_env,
+                api_key: self.typed_key(),
                 models_url: None,
-                headers: self.parsed_headers(),
+                headers,
             });
         self.test.set(Some(request));
     }
 
+    /// Puts what the form shows into `entry`.
+    fn fill(&self, entry: &mut super::settings_data::Entry) -> Result<(), String> {
+        let registered = self.registered.get();
+        let url = self.url.get().trim().to_owned();
+        if !(is_http_url(&url) || (registered && url.is_empty())) {
+            return Err(URL_WRONG.to_owned());
+        }
+        put(entry, "base_url", unless_empty(url));
+        let keyless = entry.get("api_key_env") == Some(&serde_json::json!(""));
+        match self.key_from.get().as_str() {
+            "none" => put(entry, "api_key_env", Some(serde_json::json!(""))),
+            "env" => put(entry, "api_key_env", unless_empty(self.key_env.get())),
+            _ if self.typed_key().is_some() || keyless => put(entry, "api_key_env", None),
+            _ => {}
+        }
+        put(
+            entry,
+            "headers",
+            unless_empty(headers(&self.headers.get())?),
+        );
+        if registered {
+            return Ok(());
+        }
+        put(entry, "kind", Some(serde_json::json!(self.kind.get())));
+        let known = entry
+            .get("models")
+            .and_then(serde_json::Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let models = super::settings_data::model_entries(&self.models.get(), known)?;
+        if models.is_empty() && !entry.contains_key("models_url") {
+            return Err(
+                "Add at least one model. Test connection finds the ones it serves.".to_owned(),
+            );
+        }
+        put(entry, "models", Some(serde_json::json!(models)));
+        Ok(())
+    }
+
+    /// Saves what the form holds, or says why it cannot.
     fn save_form(&self) {
         let id = self.id.get();
         let registered = self.registered.get();
-        let url = self.url.get();
         if !registered
             && (id.is_empty()
                 || !id
@@ -2782,12 +2876,7 @@ impl ProviderPanel {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
         {
             self.save
-                .refuse("Name the provider with lowercase letters, digits or dashes.".to_owned());
-            return;
-        }
-        if !url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
-            self.save
-                .refuse("The base URL must start with http:// or https://.".to_owned());
+                .refuse("Name the provider with lowercase letters, digits or dashes.");
             return;
         }
         let path = super::settings_data::provider_path(&id, registered);
@@ -2800,16 +2889,10 @@ impl ProviderPanel {
             ));
             return;
         }
-        if self.key_from.get() == "paste"
-            && self.key.get().trim().is_empty()
-            && self
-                .snapshot()
-                .key_state(&id)
-                .map(|key| key.source.as_str())
-                != Some("auth")
-        {
+        let key = self.typed_key();
+        if self.key_from.get() == "paste" && key.is_none() && !self.key_is_saved() {
             self.save
-                .refuse("Paste the API key, or pick another key source.".to_owned());
+                .refuse("Paste the API key, or pick another key source.");
             return;
         }
         let mut entry = if fresh {
@@ -2817,39 +2900,15 @@ impl ProviderPanel {
         } else {
             saved.unwrap_or_default()
         };
-        put(&mut entry, "base_url", unless_empty(url));
-        let env = self.key_env.get();
-        put(
-            &mut entry,
-            "api_key_env",
-            match self.key_from.get().as_str() {
-                "none" => Some(serde_json::json!("")),
-                "env" if !env.is_empty() => Some(serde_json::json!(env)),
-                _ => None,
-            },
-        );
-        put(&mut entry, "headers", unless_empty(self.parsed_headers()));
-        if !registered {
-            put(&mut entry, "kind", Some(serde_json::json!(self.kind.get())));
-            let parsed = super::settings_data::model_entries(
-                &self.models.get(),
-                entry
-                    .get("models")
-                    .and_then(serde_json::Value::as_array)
-                    .map_or(&[], Vec::as_slice),
-            );
-            put(&mut entry, "models", Some(serde_json::json!(parsed)));
+        if let Err(why) = self.fill(&mut entry) {
+            self.save.refuse(why);
+            return;
         }
         super::settings_data::drop_snapshot_defaults(&mut entry);
-        let value = if entry.is_empty() {
-            None
-        } else {
-            Some(serde_json::Value::Object(entry))
-        };
+        let value = (!entry.is_empty()).then_some(serde_json::Value::Object(entry));
         let request = self.store.borrow_mut().config_set(&path, value);
-        let pasted = self.key.get();
-        if !pasted.trim().is_empty() {
-            self.store.borrow_mut().save_key(&id, Some(pasted));
+        if key.is_some() {
+            self.store.borrow_mut().save_key(&id, key);
         }
         self.save.sent(request);
     }
@@ -2857,8 +2916,8 @@ impl ProviderPanel {
     fn delete(&self) {
         let id = self.id.get();
         let path = super::settings_data::provider_path(&id, self.registered.get());
-        let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        let request = self.store.borrow_mut().config_set(&path_refs, None);
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        let request = self.store.borrow_mut().config_set(&path, None);
         self.store.borrow_mut().save_key(&id, None);
         self.save.sent(request);
     }
@@ -3273,6 +3332,21 @@ impl ProviderPanel {
     }
 
     fn form(&self) -> AnyElement {
+        let edited = self.clone();
+        self.save.clear_on_edit(move || {
+            [
+                &edited.id,
+                &edited.kind,
+                &edited.url,
+                &edited.key_from,
+                &edited.key_env,
+                &edited.key,
+                &edited.headers,
+                &edited.models,
+            ]
+            .map(RwSignal::get)
+            .join("\0")
+        });
         let this = self.clone();
         let new = self.fresh.get();
         let registered = self.registered.get();
@@ -3371,8 +3445,8 @@ impl ProviderPanel {
                         move || {
                             settings_row(
                                 "Name",
-                                "The id in kage.config.stav and model names.",
-                                framed(text_input(id.clone())),
+                                "Its models show as name/model.",
+                                framed(text_input(id.clone()).placeholder("provider-name")),
                             )
                         }
                     }))
@@ -3389,7 +3463,7 @@ impl ProviderPanel {
                     .child(settings_row(
                         "Base URL",
                         "The endpoint root.",
-                        framed(text_input(self.url.clone())),
+                        framed(text_input(self.url.clone()).placeholder("https://")),
                     ))
                     .child(settings_row(
                         "Key source",
@@ -3430,20 +3504,18 @@ impl ProviderPanel {
                             move || this.key_from.get() == "paste"
                         },
                         {
-                            let key = self.key.clone();
-                            move || {
-                                settings_row(
-                                    "API key",
-                                    "Stored in the engine's credential store.",
-                                    framed(text_input(key.clone()).password(true)),
-                                )
-                            }
+                            let this = this.clone();
+                            move || this.key_row()
                         },
                     ))
                     .child(settings_row(
                         "Headers",
                         "One Name: value per line.",
-                        framed(text_area(self.headers.clone()).min_lines(2)),
+                        framed(
+                            text_area(self.headers.clone())
+                                .placeholder("Name: value")
+                                .min_lines(2),
+                        ),
                     ))
                     .child(show(move || !registered, {
                         let models = self.models.clone();
@@ -3451,7 +3523,11 @@ impl ProviderPanel {
                             settings_row(
                                 "Models",
                                 "One per line: id | name | context.",
-                                framed(text_area(models.clone()).min_lines(2)),
+                                framed(
+                                    text_area(models.clone())
+                                        .placeholder("id | name | context")
+                                        .min_lines(2),
+                                ),
                             )
                         }
                     })),
@@ -3662,23 +3738,18 @@ impl ProviderPanel {
         let path = ["acp", "agents", &name];
         let mut entry = saved_entry(self.store.borrow().config(), &path).unwrap_or_default();
         put(&mut entry, "command", Some(serde_json::json!(command)));
-        let args: Vec<String> = self
-            .acp_args
-            .get()
-            .lines()
-            .map(str::trim)
-            .filter(|arg| !arg.is_empty())
-            .map(str::to_owned)
-            .collect();
-        put(&mut entry, "args", unless_empty(args));
-        let env: std::collections::BTreeMap<String, String> = self
-            .acp_env
-            .get()
-            .lines()
-            .filter_map(|line| line.split_once('='))
-            .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
-            .filter(|(key, _)| !key.is_empty())
-            .collect();
+        let env = match variables(&self.acp_env.get()) {
+            Ok(env) => env,
+            Err(why) => {
+                self.acp_save.refuse(why);
+                return;
+            }
+        };
+        put(
+            &mut entry,
+            "args",
+            unless_empty(filled_lines(&self.acp_args.get())),
+        );
         put(&mut entry, "env", unless_empty(env));
         let request = self
             .store
@@ -3706,6 +3777,17 @@ impl ProviderPanel {
     fn acp_form(&self) -> AnyElement {
         let open = self.acp_open.clone();
         self.acp_save.close_when_saved(move || open.set(None));
+        let edited = self.clone();
+        self.acp_save.clear_on_edit(move || {
+            [
+                &edited.acp_name,
+                &edited.acp_command,
+                &edited.acp_args,
+                &edited.acp_env,
+            ]
+            .map(RwSignal::get)
+            .join("\0")
+        });
         let name = self.acp_open.get().unwrap_or_default();
         let adding = name.is_empty();
         let save = self.clone();
@@ -3755,7 +3837,7 @@ impl ProviderPanel {
                             settings_row(
                                 "Name",
                                 "Picked as acp:<name> in the model list.",
-                                framed(text_input(name.clone())),
+                                framed(text_input(name.clone()).placeholder("agent-name")),
                             )
                         }
                     }))
@@ -3772,7 +3854,11 @@ impl ProviderPanel {
                     .child(settings_row(
                         "Env",
                         "One KEY=value per line.",
-                        framed(text_area(self.acp_env.clone()).min_lines(2)),
+                        framed(
+                            text_area(self.acp_env.clone())
+                                .placeholder("KEY=value")
+                                .min_lines(2),
+                        ),
                     )),
             )
             .child(self.acp_save.view())

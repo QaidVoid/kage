@@ -11,15 +11,16 @@ fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(-32602, message.into())
 }
 
-/// Removes plugin `req.name` from `dir` with its lock entry.
-pub(super) fn remove(dir: &Path, req: &PluginRemoveRequest) -> Result<(), RpcError> {
+/// Removes plugin `req.name` from `dir` as `kage plugin remove` does, with
+/// its grants in the settings at `config`.
+pub(super) fn remove(dir: &Path, config: &Path, req: &PluginRemoveRequest) -> Result<(), RpcError> {
     package::check_name(&req.name).map_err(invalid)?;
-    match kage_kura::remove(dir, &req.name) {
+    match crate::plugin_cmd::remove(dir, config, &req.name) {
         Ok(true) => Ok(()),
         Ok(false) => Err(invalid(format!(
             "no plugin named {} is installed",
             req.name
         ))),
-        Err(e) => Err(RpcError::internal(e.to_string())),
+        Err(e) => Err(RpcError::internal(e)),
     }
 }

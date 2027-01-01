@@ -42,7 +42,7 @@ use crate::transport::stdio::engine_program;
 mod directory;
 
 use super::brand;
-use super::bridge::{AppState, McpRow, OptionRow, PluginRow, ProviderRow, ToolRuleRow};
+use super::bridge::{AppState, McpRow, OptionRow, ProviderRow, ToolRuleRow};
 #[cfg(not(target_arch = "wasm32"))]
 use super::images;
 use super::settings_data::{put, saved_entry, unless_empty};
@@ -1313,13 +1313,7 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
         Section::Permissions => {
             permissions(store, &handles.permission_mode, &handles.tool_rules).into_any()
         }
-        Section::Plugins => plugins(
-            store,
-            &handles.plugin_dir,
-            &handles.plugins,
-            &handles.engine_tick,
-        )
-        .into_any(),
+        Section::Plugins => plugins(store, &handles.engine_tick).into_any(),
         Section::Connection => connection(store).into_any(),
         Section::Keyboard => super::keyboard::page(
             store,
@@ -2326,6 +2320,53 @@ fn step_button(
                 include_str!("../../assets/icons/plus.svg")
             },
             move || ColorValue::from(if at_bound() { KAGE_FAINT } else { KAGE_MUTED }),
+        ))
+}
+
+/// A button that puts `question` in its place when it is pressed, with a
+/// button called `yes` that runs `action` and one that goes back.
+fn ask_first(
+    button: &'static str,
+    question: &'static str,
+    yes: &'static str,
+    action: impl Fn() + 'static,
+) -> Element<Panel> {
+    let asking = RwSignal::new(false);
+    let (closed, opened, ask) = (asking.clone(), asking.clone(), asking.clone());
+    let action = Rc::new(action);
+    column()
+        .width(pct(100.0))
+        .child(show(
+            move || !closed.get(),
+            move || {
+                let ask = ask.clone();
+                row().child(form_button(button, Press::Danger, move || ask.set(true)))
+            },
+        ))
+        .child(show(
+            move || opened.get(),
+            move || {
+                let (action, done, back) = (Rc::clone(&action), asking.clone(), asking.clone());
+                column()
+                    .width(pct(100.0))
+                    .gap(Size {
+                        width: 0.0,
+                        height: 8.0,
+                    })
+                    .child(label(question).font_size(12.0).text_color(KAGE_INK))
+                    .child(
+                        row()
+                            .gap(Size {
+                                width: 8.0,
+                                height: 0.0,
+                            })
+                            .child(form_button(yes, Press::Danger, move || {
+                                done.set(false);
+                                action();
+                            }))
+                            .child(form_button("Cancel", Press::Plain, move || back.set(false))),
+                    )
+            },
         ))
 }
 
@@ -5195,33 +5236,27 @@ fn options_for(store: &Rc<StoreCell>, id: &str) -> Option<kage_client::wire::Ses
     store.borrow().composer_option(id)
 }
 
+/// What the config snapshot says about plugins, as text that changes when
+/// they do. It follows `engine_tick`.
+fn plugins_now(store: &Rc<StoreCell>, engine_tick: &RwSignal<u64>) -> String {
+    engine_tick.get();
+    let store = store.borrow();
+    let part = |name: &str| store.config().and_then(|config| config.get(name)).cloned();
+    format!("{:?}{:?}", part("plugins"), part("installedPlugins"))
+}
+
+/// The config snapshot of the engine, empty until it arrived.
+fn snapshot_of(store: &Rc<StoreCell>) -> super::settings_data::Snapshot {
+    store
+        .borrow()
+        .config()
+        .map(super::settings_data::Snapshot::parse)
+        .unwrap_or_default()
+}
+
 /// Plugins: the directory, the installed plugins with their load switch
 /// and capability grants, and the plugin registry's packages below.
-fn plugins(
-    store: &Rc<StoreCell>,
-    plugin_dir: &RwSignal<Option<String>>,
-    plugins: &RwSignal<Vec<PluginRow>>,
-    engine_tick: &RwSignal<u64>,
-) -> AnyElement {
-    let dir = plugin_dir.read(|dir| dir.clone()).unwrap_or_else(|| {
-        std::path::Path::new(&crate::prefs::display_config_dir())
-            .join("plugins")
-            .to_string_lossy()
-            .into_owned()
-    });
-    let loaded = {
-        let store = Rc::clone(store);
-        let plugins = plugins.clone();
-        move || {
-            plugins.with(|_| ());
-            let snapshot = store
-                .borrow()
-                .config()
-                .map(super::settings_data::Snapshot::parse)
-                .unwrap_or_default();
-            loaded_line(&snapshot)
-        }
-    };
+fn plugins(store: &Rc<StoreCell>, engine_tick: &RwSignal<u64>) -> AnyElement {
     let open_plugin = RwSignal::new(None::<String>);
     let registry_request = RwSignal::new(Some(store.borrow_mut().ask_registry(false)));
     let registry_filter = RwSignal::new(String::new());
@@ -5231,139 +5266,89 @@ fn plugins(
         width: 0.0,
         height: 8.0,
     });
-    content = content.child(
-        settings_box()
-            .child(
-                row()
-                    .width(pct(100.0))
-                    .padding_xy(Size {
-                        width: 16.0,
-                        height: 10.0,
-                    })
-                    .gap(Size {
-                        width: 12.0,
-                        height: 0.0,
-                    })
-                    .align_items(Align::Center)
-                    .child(settings_icon(
-                        include_str!("../../assets/icons/folder.svg"),
-                        KAGE_FAINT,
-                    ))
-                    .child(
-                        column()
-                            .grow(1.0)
-                            .min_width(px(0.0))
-                            .child(
-                                label("Plugin directory")
-                                    .font_size(13.0)
-                                    .text_color(KAGE_INK),
-                            )
-                            .child(
-                                label("Installed plugins live here, one directory each.")
-                                    .font_size(12.0)
-                                    .text_color(KAGE_MUTED),
-                            ),
-                    )
-                    .child(mono_text(dir, 12.0).text_color(KAGE_INK).max_lines(Some(1))),
-            )
-            .child(
-                row()
-                    .width(pct(100.0))
-                    .padding_xy(Size {
-                        width: 16.0,
-                        height: 10.0,
-                    })
-                    .gap(Size {
-                        width: 12.0,
-                        height: 0.0,
-                    })
-                    .align_items(Align::Start)
-                    .border_edges(Edges {
-                        top: 1.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                        left: 0.0,
-                    })
-                    .border_color(KAGE_SUBTLE)
-                    .child(settings_icon(
-                        include_str!("../../assets/icons/list-todo.svg"),
-                        KAGE_FAINT,
-                    ))
-                    .child(
-                        column()
-                            .grow(1.0)
-                            .min_width(px(0.0))
-                            .child(label("Loaded plugins").font_size(13.0).text_color(KAGE_INK))
-                            .child(label(loaded).font_size(12.0).text_color(KAGE_MUTED)),
-                    ),
-            ),
-    );
-
-    // The plugin rows: name, version, load state, the grant chips and a
-    // remove button. The grants open under the row.
-    let list_open = open_plugin.clone();
-    let list_store = Rc::clone(store);
-    let list = move || {
-        let store = &list_store;
-        let snapshot = store
-            .borrow()
-            .config()
-            .map(super::settings_data::Snapshot::parse)
-            .unwrap_or_default();
-        if snapshot.installed_plugins.is_empty() {
-            return column().into_any();
+    let key = {
+        let (store, tick, open) = (Rc::clone(store), engine_tick.clone(), open_plugin.clone());
+        move || format!("{}|{:?}", plugins_now(&store, &tick), open.get())
+    };
+    let (list_store, list_open) = (Rc::clone(store), open_plugin.clone());
+    content = content.child(rebuild_on(key, move || {
+        let snapshot = snapshot_of(&list_store);
+        let mut list = column()
+            .width(pct(100.0))
+            .gap(Size {
+                width: 0.0,
+                height: 8.0,
+            })
+            .child(plugin_folder(&snapshot));
+        if !snapshot.installed_plugins.is_empty() {
+            let mut rows = settings_box();
+            for plugin in &snapshot.installed_plugins {
+                rows = rows.child(plugin_row(&list_store, &snapshot, plugin, &list_open));
+            }
+            list = list.child(rows);
         }
-        let mut rows = settings_box();
-        for plugin in &snapshot.installed_plugins {
-            let name = plugin.name.clone();
-            let version = plugin.version.clone().unwrap_or_default();
-            let from_registry = plugin.from_registry;
-            let enabled = plugin.enabled;
-            let grants: Vec<String> = snapshot
-                .plugins
-                .capabilities
-                .get(&name)
-                .cloned()
-                .unwrap_or_default();
-            let toggle_store = Rc::clone(store);
-            let toggle_snapshot = snapshot.clone();
-            let toggle_name = name.clone();
-            let switch_value = RwSignal::new(enabled);
-            let open = list_open.clone();
-            let expanded = open.get().as_deref() == Some(name.as_str());
-            let mut detail = vec![if enabled {
-                "loads".to_owned()
-            } else {
-                "disabled".to_owned()
-            }];
-            if !version.is_empty() {
-                detail.push(version.clone());
-            }
-            if from_registry {
-                detail.push("from kura".to_owned());
-            }
-            let mut name_line = row()
-                .gap(Size {
-                    width: 6.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .child(
-                    mono_text(name.clone(), 12.0)
-                        .text_color(KAGE_INK)
-                        .max_lines(Some(1)),
-                );
-            for cap in &grants {
-                name_line = name_line.child(small_badge(cap.clone(), Tone::plain()));
-            }
-            let chevron = if expanded {
-                include_str!("../../assets/icons/chevron-down.svg")
-            } else {
-                include_str!("../../assets/icons/chevron-right.svg")
-            };
-            let press_open = open.clone();
-            let press_name = name.clone();
-            let mut plugin_row = row()
+        list.into_any()
+    }));
+    let refresh = registry_request.clone();
+    let refresh_store = Rc::clone(store);
+    content = content
+        .child(settings_action_group("From kura", "Refresh", move || {
+            refresh.set(Some(refresh_store.borrow_mut().ask_registry(true)));
+        }))
+        .child(framed(
+            text_input(registry_filter.clone()).placeholder("Filter packages"),
+        ));
+    let kura_key = {
+        let store = Rc::clone(store);
+        let tick = engine_tick.clone();
+        let request = registry_request.clone();
+        let filter = registry_filter.clone();
+        let open = open_plugin.clone();
+        let install = registry_install.clone();
+        move || {
+            let now = plugins_now(&store, &tick);
+            let data = store.borrow();
+            let read = request.get().map(|id| data.registry(id).map(Result::is_ok));
+            let installed = install
+                .get()
+                .map(|(name, id)| (name, data.registry_install(id).map(Result::is_ok)));
+            format!(
+                "{read:?}|{}|{:?}|{installed:?}|{now}",
+                filter.get(),
+                open.get(),
+            )
+        }
+    };
+    let kura_store = Rc::clone(store);
+    content = content.child(rebuild_on(kura_key, move || {
+        kura_section(
+            &kura_store,
+            &snapshot_of(&kura_store),
+            registry_request.clone(),
+            registry_filter.clone(),
+            open_plugin.clone(),
+            registry_install.clone(),
+        )
+    }));
+    content
+        .child(note(
+            "Open sessions switch to changed plugins once they are idle. Blocks a plugin draws carry its name as an owner badge.",
+        ))
+        .into_any()
+}
+
+/// Where plugins are installed and which of them load.
+fn plugin_folder(snapshot: &super::settings_data::Snapshot) -> Element<Panel> {
+    let dir = snapshot.plugins.dir.clone().unwrap_or_else(|| {
+        std::path::Path::new(&crate::prefs::display_config_dir())
+            .join("plugins")
+            .to_string_lossy()
+            .into_owned()
+    });
+    let loaded = loaded_line(snapshot);
+    settings_box()
+        .child(
+            row()
                 .width(pct(100.0))
                 .padding_xy(Size {
                     width: 16.0,
@@ -5374,6 +5359,39 @@ fn plugins(
                     height: 0.0,
                 })
                 .align_items(Align::Center)
+                .child(settings_icon(
+                    include_str!("../../assets/icons/folder.svg"),
+                    KAGE_FAINT,
+                ))
+                .child(
+                    column()
+                        .grow(1.0)
+                        .min_width(px(0.0))
+                        .child(
+                            label("Plugin directory")
+                                .font_size(13.0)
+                                .text_color(KAGE_INK),
+                        )
+                        .child(
+                            label("Installed plugins live here, one directory each.")
+                                .font_size(12.0)
+                                .text_color(KAGE_MUTED),
+                        ),
+                )
+                .child(mono_text(dir, 12.0).text_color(KAGE_INK).max_lines(Some(1))),
+        )
+        .child(
+            row()
+                .width(pct(100.0))
+                .padding_xy(Size {
+                    width: 16.0,
+                    height: 10.0,
+                })
+                .gap(Size {
+                    width: 12.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Start)
                 .border_edges(Edges {
                     top: 1.0,
                     right: 0.0,
@@ -5381,65 +5399,169 @@ fn plugins(
                     left: 0.0,
                 })
                 .border_color(KAGE_SUBTLE)
-                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                .activate_on_keys()
-                .accessible_label(name.clone())
-                .cursor(Cursor::Pointer)
-                .on_press(move || {
-                    press_open.set(if expanded {
-                        None
-                    } else {
-                        Some(press_name.clone())
-                    });
-                })
-                .child(settings_icon(chevron, KAGE_FAINT))
+                .child(settings_icon(
+                    include_str!("../../assets/icons/list-todo.svg"),
+                    KAGE_FAINT,
+                ))
                 .child(
                     column()
                         .grow(1.0)
                         .min_width(px(0.0))
-                        .child(name_line)
-                        .child(
-                            label(detail.join(" \u{b7} "))
-                                .font_size(12.0)
-                                .max_lines(Some(1))
-                                .text_color(KAGE_MUTED),
-                        ),
-                )
-                .child(toggle_switch(&name, switch_value.clone()));
-            if expanded {
-                let mut chips = row()
-                    .wrap(true)
-                    .gap(Size {
-                        width: 6.0,
-                        height: 6.0,
-                    })
-                    .align_items(Align::Center);
-                let plain = super::settings_data::CAPABILITIES.map(str::to_owned);
-                let scoped = grants.iter().filter(|have| !plain.contains(have)).cloned();
-                for cap in plain.iter().cloned().chain(scoped) {
-                    let granted = grants.contains(&cap);
-                    let write_store = Rc::clone(&toggle_store);
-                    let write_name = name.clone();
-                    let write_grants = grants.clone();
-                    let shown = cap.clone();
-                    chips = chips.child(grant_chip(shown, granted, move || {
-                        let mut next: Vec<String> = write_grants
-                            .iter()
-                            .filter(|have| **have != cap)
-                            .cloned()
-                            .collect();
-                        if !granted {
-                            next.push(cap.clone());
-                        }
-                        let value = (!next.is_empty()).then(|| serde_json::json!(next));
-                        write_store
-                            .borrow_mut()
-                            .config_set(&["plugins", "capabilities", &write_name], value);
-                    }));
+                        .child(label("Loaded plugins").font_size(13.0).text_color(KAGE_INK))
+                        .child(label(loaded).font_size(12.0).text_color(KAGE_MUTED)),
+                ),
+        )
+}
+
+/// One installed plugin: its name, version, load state, grants and switch.
+/// Pressing it opens what it may be granted and the button that removes it.
+fn plugin_row(
+    store: &Rc<StoreCell>,
+    snapshot: &super::settings_data::Snapshot,
+    plugin: &super::settings_data::InstalledPlugin,
+    open: &RwSignal<Option<String>>,
+) -> Element<Panel> {
+    let name = plugin.name.clone();
+    let version = plugin.version.clone().unwrap_or_default();
+    let from_registry = plugin.from_registry;
+    let enabled = plugin.enabled;
+    let grants: Vec<String> = snapshot
+        .plugins
+        .capabilities
+        .get(&name)
+        .cloned()
+        .unwrap_or_default();
+    let toggle_store = Rc::clone(store);
+    let toggle_snapshot = snapshot.clone();
+    let toggle_name = name.clone();
+    let switch_value = RwSignal::new(enabled);
+    let expanded = open.get().as_deref() == Some(name.as_str());
+    let mut detail = vec![if enabled {
+        "loads".to_owned()
+    } else {
+        "disabled".to_owned()
+    }];
+    if !version.is_empty() {
+        detail.push(version.clone());
+    }
+    if from_registry {
+        detail.push("from kura".to_owned());
+    }
+    let mut name_line = row()
+        .gap(Size {
+            width: 6.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .child(
+            mono_text(name.clone(), 12.0)
+                .text_color(KAGE_INK)
+                .max_lines(Some(1)),
+        );
+    for cap in &grants {
+        name_line = name_line.child(small_badge(cap.clone(), Tone::plain()));
+    }
+    let chevron = if expanded {
+        include_str!("../../assets/icons/chevron-down.svg")
+    } else {
+        include_str!("../../assets/icons/chevron-right.svg")
+    };
+    let press_open = open.clone();
+    let press_name = name.clone();
+    let mut plugin_row = row()
+        .width(pct(100.0))
+        .padding_xy(Size {
+            width: 16.0,
+            height: 10.0,
+        })
+        .gap(Size {
+            width: 12.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .border_edges(Edges {
+            top: 1.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .border_color(KAGE_SUBTLE)
+        .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+        .activate_on_keys()
+        .role(Role::Button)
+        .accessible_label(name.clone())
+        .cursor(Cursor::Pointer)
+        .on_press(move || {
+            press_open.set(if expanded {
+                None
+            } else {
+                Some(press_name.clone())
+            });
+        })
+        .child(settings_icon(chevron, KAGE_FAINT))
+        .child(
+            column()
+                .grow(1.0)
+                .min_width(px(0.0))
+                .child(name_line)
+                .child(
+                    label(detail.join(" \u{b7} "))
+                        .font_size(12.0)
+                        .max_lines(Some(1))
+                        .text_color(KAGE_MUTED),
+                ),
+        )
+        .child(toggle_switch(&format!("Load {name}"), switch_value.clone()));
+    if expanded {
+        let mut chips = row()
+            .wrap(true)
+            .gap(Size {
+                width: 6.0,
+                height: 6.0,
+            })
+            .align_items(Align::Center);
+        let plain = super::settings_data::CAPABILITIES.map(str::to_owned);
+        let scoped = grants.iter().filter(|have| !plain.contains(have)).cloned();
+        for cap in plain.iter().cloned().chain(scoped) {
+            let granted = grants.contains(&cap);
+            let write_store = Rc::clone(&toggle_store);
+            let write_name = name.clone();
+            let write_grants = grants.clone();
+            let shown = cap.clone();
+            chips = chips.child(grant_chip(shown, granted, move || {
+                let mut next: Vec<String> = write_grants
+                    .iter()
+                    .filter(|have| **have != cap)
+                    .cloned()
+                    .collect();
+                if !granted {
+                    next.push(cap.clone());
                 }
-                let remove_store = Rc::clone(&toggle_store);
-                let remove_name = name.clone();
-                plugin_row = column()
+                let value = (!next.is_empty()).then(|| serde_json::json!(next));
+                write_store
+                    .borrow_mut()
+                    .config_set(&["plugins", "capabilities", &write_name], value);
+            }));
+        }
+        let remove_store = Rc::clone(&toggle_store);
+        let remove_name = name.clone();
+        let (question, yes) = if plugin.linked {
+            (
+                "The folder of this plugin is a link. Only the link goes, and its files stay. What you granted it is taken back.",
+                "Remove link",
+            )
+        } else if from_registry {
+            (
+                "This deletes its folder and takes back what you granted it. You can install it again from kura, without changes you made to it.",
+                "Delete folder",
+            )
+        } else {
+            (
+                "This deletes its folder and takes back what you granted it. kage did not install it, so it cannot bring it back.",
+                "Delete folder",
+            )
+        };
+        plugin_row = column()
                     .width(pct(100.0))
                     .child(plugin_row)
                     .child(
@@ -5460,97 +5582,33 @@ fn plugins(
                                     .text_color(KAGE_MUTED),
                             )
                             .child(chips)
-                            .child(
-                                row().child(form_button("Remove plugin", Press::Danger, move || {
-                                        remove_store.borrow_mut().remove_plugin(&remove_name);
-                                    })),
-                            ),
+                            .child(ask_first(
+                                "Remove plugin",
+                                question,
+                                yes,
+                                move || {
+                                    remove_store.borrow_mut().remove_plugin(&remove_name);
+                                },
+                            )),
                     );
-            }
-            rows = rows.child(plugin_row);
-            // The switch writes the disabled list, and drops the deprecated
-            // allowlist once it is touched, as the egui page did.
-            let last = RwSignal::new(enabled);
-            commit(switch_value.clone(), move |on| {
-                if last.get() == on {
-                    return;
-                }
-                last.set(on);
-                let list = super::settings_data::toggled_disabled(
-                    &toggle_snapshot.installed_plugins,
-                    &toggle_snapshot.plugins.disabled,
-                    &toggle_name,
-                    on,
-                );
-                let value = (!list.is_empty()).then(|| serde_json::json!(list));
-                let mut data = toggle_store.borrow_mut();
-                data.config_set(&["plugins", "disabled"], value);
-                if !toggle_snapshot.plugins.enabled.is_empty() {
-                    data.config_set(&["plugins", "enabled"], None);
-                }
-            });
+    }
+    // The switch writes the disabled list, and drops the deprecated
+    // allowlist once it is touched, as the egui page did.
+    commit(switch_value.clone(), move |on| {
+        let list = super::settings_data::toggled_disabled(
+            &toggle_snapshot.installed_plugins,
+            &toggle_snapshot.plugins.disabled,
+            &toggle_name,
+            on,
+        );
+        let value = (!list.is_empty()).then(|| serde_json::json!(list));
+        let mut data = toggle_store.borrow_mut();
+        data.config_set(&["plugins", "disabled"], value);
+        if !toggle_snapshot.plugins.enabled.is_empty() {
+            data.config_set(&["plugins", "enabled"], None);
         }
-        rows.into_any()
-    };
-    let list_key = {
-        let plugins = plugins.clone();
-        let open = open_plugin.clone();
-        move || format!("{:?}|{:?}", plugins.get(), open.get())
-    };
-    content = content.child(rebuild_on(list_key, list));
-    let refresh = registry_request.clone();
-    let refresh_store = Rc::clone(store);
-    content = content
-        .child(settings_action_group("From kura", "Refresh", move || {
-            refresh.set(Some(refresh_store.borrow_mut().ask_registry(true)));
-        }))
-        .child(framed(
-            text_input(registry_filter.clone()).placeholder("Filter packages"),
-        ));
-    let kura_key = {
-        let store = Rc::clone(store);
-        let tick = engine_tick.clone();
-        let plugins = plugins.clone();
-        let request = registry_request.clone();
-        let filter = registry_filter.clone();
-        let open = open_plugin.clone();
-        let install = registry_install.clone();
-        move || {
-            tick.get();
-            let data = store.borrow();
-            let read = request.get().map(|id| data.registry(id).map(Result::is_ok));
-            let installed = install
-                .get()
-                .map(|(name, id)| (name, data.registry_install(id).map(Result::is_ok)));
-            format!(
-                "{read:?}|{}|{:?}|{installed:?}|{}",
-                filter.get(),
-                open.get(),
-                plugins.with(Vec::len)
-            )
-        }
-    };
-    let kura_store = Rc::clone(store);
-    content = content.child(rebuild_on(kura_key, move || {
-        let snapshot = kura_store
-            .borrow()
-            .config()
-            .map(super::settings_data::Snapshot::parse)
-            .unwrap_or_default();
-        kura_section(
-            &kura_store,
-            &snapshot,
-            registry_request.clone(),
-            registry_filter.clone(),
-            open_plugin.clone(),
-            registry_install.clone(),
-        )
-    }));
-    content
-        .child(note(
-            "Open sessions switch to changed plugins once they are idle. Blocks a plugin draws carry its name as an owner badge.",
-        ))
-        .into_any()
+    });
+    plugin_row
 }
 
 /// One capability a plugin may be granted, accent-filled with a check when

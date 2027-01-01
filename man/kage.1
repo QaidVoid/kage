@@ -289,10 +289,13 @@ Discard local changes to a package being updated
 Grant newly asked\-for capabilities without asking
 .TP
 \fBkage plugin remove\fR
-Remove a plugin, script or package. A linked package loses only its link
+Remove a plugin with everything you granted it. Asks before its folder is deleted. A linked package loses only its link
 .TP
 \fINAME\fR
 Plugin name
+.TP
+\fB\-\-yes\fR
+Delete the folder without asking
 .TP
 \fBkage plugin grant\fR
 Grant a plugin capabilities in `plugins.capabilities`. Without names, grants everything a package\*(Aqs kage.plugin.stav declares

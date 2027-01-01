@@ -12,7 +12,7 @@ use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use kage_core::config::{Config, PluginsConfig};
+use kage_core::config::{Config, PluginsConfig, files};
 use kage_kura::{Index, Lock, Registry};
 use kage_plugin::package;
 use semver::Version;
@@ -94,7 +94,7 @@ impl Ctx {
                 force,
                 grant,
             } => self.update(&names, force, grant),
-            PluginAction::Remove { name } => self.remove(&name),
+            PluginAction::Remove { name, yes } => self.remove(&name, yes),
             PluginAction::Grant { name, capabilities } => self.grant(&name, &capabilities),
             PluginAction::Revoke { name, capabilities } => self.revoke(&name, &capabilities),
             PluginAction::Enable { name } => self.set_loads(&name, true),
@@ -344,8 +344,25 @@ impl Ctx {
         Ok(ok)
     }
 
-    fn remove(&self, name: &str) -> Result<bool, String> {
-        if kage_kura::remove(&self.plugins_dir, name).map_err(|e| e.to_string())? {
+    fn remove(&self, name: &str, yes: bool) -> Result<bool, String> {
+        package::check_name(name)?;
+        let dir = self.plugins_dir.join(name);
+        if !yes && package::is_package(&dir) && !dir.is_symlink() {
+            let lock = Lock::load(&self.plugins_dir).map_err(|e| e.to_string())?;
+            let after = match lock.plugins.get(name) {
+                None => "kage did not install it, so it cannot bring it back.".to_owned(),
+                Some(locked) if !locked.changed_files(&dir).is_empty() => {
+                    "Your changes to it are lost.".to_owned()
+                }
+                Some(_) => format!("`kage plugin install {name}` brings it back."),
+            };
+            if !ask(&format!("Delete {}? {after}", dir.display())) {
+                return Err(format!(
+                    "{name} is still there. `kage plugin remove {name} --yes` deletes it without asking"
+                ));
+            }
+        }
+        if remove(&self.plugins_dir, &self.config_path, name)? {
             println!("removed {name}");
             Ok(true)
         } else {
@@ -512,6 +529,30 @@ impl Ctx {
         let keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
         crate::rpc::config_set::set(&self.config_path, &keys, value).map_err(|e| e.message)
     }
+}
+
+/// Removes package `name` from `plugins_dir`, with what the settings at
+/// `config_path` grant it and whether they turn it off, so a later package
+/// of that name starts with no rights. Returns whether there was one.
+pub(crate) fn remove(plugins_dir: &Path, config_path: &Path, name: &str) -> Result<bool, String> {
+    if !kage_kura::remove(plugins_dir, name).map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
+    files::edit(config_path, |settings| {
+        settings.set(&["plugins", "capabilities", name], None)?;
+        let disabled = ["plugins", "disabled"];
+        let mut names: Vec<String> = settings
+            .current(&disabled)
+            .and_then(|names| serde_json::from_value(names).ok())
+            .unwrap_or_default();
+        names.retain(|entry| entry != name);
+        settings.set(
+            &disabled,
+            (!names.is_empty()).then(|| json!(names)).as_ref(),
+        )
+    })
+    .map_err(|e| format!("{name} is removed, but its grants are still in the settings: {e}"))?;
+    Ok(true)
 }
 
 /// The registry `plugins.registry` in the user config names, kura

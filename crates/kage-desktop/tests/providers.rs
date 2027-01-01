@@ -57,7 +57,12 @@ thread_local! {
         "permissions": {
             "tools": {"grep": {"default": "ask", "allow": [], "deny": ["*secret*"]}},
             "commands": {"echo": "deny"}
-        }
+        },
+        "plugins": {"capabilities": {"notes": ["tools"]}},
+        "installedPlugins": [
+            {"name": "notes", "enabled": true},
+            {"name": "web", "enabled": true, "version": "1.0.0", "fromRegistry": true}
+        ]
     }));
 }
 
@@ -89,7 +94,8 @@ fn write_config(path: &[Value], value: Option<Value>) {
 
 /// Answers what the engine would: the config snapshot, a directory of
 /// one provider, a refused connection test, and config writes, which
-/// land in the snapshot. Returns the `_kage/config/set` writes it saw.
+/// land in the snapshot. Returns the config writes and plugin removals it
+/// saw.
 fn answer(store: &mut Store) -> Vec<Value> {
     let mut writes = Vec::new();
     loop {
@@ -140,6 +146,17 @@ fn answer(store: &mut Store) -> Vec<Value> {
                     );
                     writes.push(params);
                     CONFIG.with(|config| config.borrow().clone())
+                }
+                "_kage/plugins/remove" => {
+                    CONFIG.with(|config| {
+                        let mut config = config.borrow_mut();
+                        let installed = config["installedPlugins"].as_array_mut();
+                        installed
+                            .expect("a list")
+                            .retain(|plugin| plugin["name"] != params["name"]);
+                    });
+                    writes.push(params);
+                    json!({})
                 }
                 _ => continue,
             };
@@ -614,4 +631,20 @@ fn adding_a_rule_that_exists_keeps_it_and_says_so() {
         let said = format!("There is a rule for {rule} already. Change it in the list.");
         assert!(find(&app, &said).is_some(), "{add}");
     }
+}
+
+#[test]
+fn removing_a_plugin_asks_first_and_takes_its_row_away() {
+    let (mut app, state) = mount_at(5);
+    click(&mut app, &state, "notes");
+    let writes = click(&mut app, &state, "Remove plugin");
+    assert!(writes.is_empty(), "nothing is deleted yet: {writes:?}");
+    click(&mut app, &state, "Cancel");
+    assert!(find(&app, "Delete folder").is_none());
+
+    click(&mut app, &state, "Remove plugin");
+    let writes = click(&mut app, &state, "Delete folder");
+    assert_eq!(writes, [json!({"name": "notes"})]);
+    assert!(find(&app, "notes").is_none(), "the row is gone");
+    assert!(find(&app, "web").is_some(), "the other plugin stays");
 }

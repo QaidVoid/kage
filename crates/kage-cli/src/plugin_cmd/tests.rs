@@ -159,6 +159,30 @@ fn update_rechecks_the_selected_package_after_fetching_the_index() {
 }
 
 #[test]
+fn removing_a_package_takes_its_grants_and_its_disabled_entry_along() {
+    let root = tempfile::tempdir().unwrap();
+    let (plugins, config) = (
+        root.path().join("plugins"),
+        root.path().join("kage.config.stav"),
+    );
+    install(&plugins, SOURCE, "web", 1);
+    std::fs::write(
+        &config,
+        "plugins.disabled = [\"other\", \"web\"]\n\
+         plugins.capabilities = { \"web\" = [\"tools\"], \"other\" = [\"mcp\"] }\n",
+    )
+    .unwrap();
+
+    assert!(super::remove(&plugins, &config, "web").unwrap());
+
+    assert!(!plugins.join("web").exists());
+    let saved = super::Config::load(&config).unwrap().plugins;
+    assert_eq!(saved.disabled, ["other"]);
+    assert_eq!(saved.capabilities.keys().collect::<Vec<_>>(), ["other"]);
+    assert!(!super::remove(&plugins, &config, "web").unwrap());
+}
+
+#[test]
 fn a_spec_names_a_package_and_maybe_a_version() {
     assert_eq!(parse_spec("web").unwrap(), ("web", None));
     let (name, version) = parse_spec("web@1.2.3").unwrap();

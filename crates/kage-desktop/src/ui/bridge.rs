@@ -176,17 +176,6 @@ impl ToolRuleRow {
     }
 }
 
-/// One plugin listed on the Plugins settings page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginRow {
-    /// The plugin's name, its file stem.
-    pub name: String,
-    /// Whether it loads, when the config or installed list says.
-    pub enabled: Option<bool>,
-    /// The capabilities kage.config.stav grants it.
-    pub grants: Vec<String>,
-}
-
 /// One row of the transcript view.
 ///
 /// A user turn, a tool call or a notice is a plain line. Assistant text is
@@ -332,8 +321,6 @@ pub struct AppState {
     pub permission_mode: RwSignal<Option<String>>,
     /// The configured tool rules, by tool name.
     pub tool_rules: RwSignal<Vec<ToolRuleRow>>,
-    /// The installed plugins and the grants kage.config.stav gives them.
-    pub plugins: RwSignal<Vec<PluginRow>>,
     /// Counts the engine events applied to the store and the preference
     /// changes. A view that reads store data with no signal of its own
     /// tracks this to redraw.
@@ -343,8 +330,6 @@ pub struct AppState {
     keys_seen: Cell<u64>,
     /// The command whose new key the Keyboard page waits for.
     pub recording: RwSignal<Option<Recording>>,
-    /// The plugin directory the engine uses.
-    pub plugin_dir: RwSignal<Option<String>>,
     /// Whether the engine's config snapshot has arrived yet.
     pub config_ready: RwSignal<bool>,
     /// The connection state, kept beside its label for the setup screen.
@@ -510,12 +495,10 @@ impl AppState {
             mcp_servers: RwSignal::new(Vec::new()),
             permission_mode: RwSignal::new(None),
             tool_rules: RwSignal::new(Vec::new()),
-            plugins: RwSignal::new(Vec::new()),
             engine_tick: RwSignal::new(0),
             keys: RwSignal::new(shortcuts),
             keys_seen: Cell::new(shortcuts_rev),
             recording: RwSignal::new(None),
-            plugin_dir: RwSignal::new(None),
             config_ready: RwSignal::new(false),
             connect: RwSignal::new(connect),
             gate_report: RwSignal::new(gate_report),
@@ -656,8 +639,6 @@ impl AppState {
         let Some(config) = config else {
             self.mcp_servers.set(Vec::new());
             self.tool_rules.set(Vec::new());
-            self.plugins.set(Vec::new());
-            self.plugin_dir.set(None);
             return;
         };
         let live = store.active_session().map(|session| &session.mcp);
@@ -726,59 +707,6 @@ impl AppState {
                 })
                 .unwrap_or_default(),
         );
-        let plugins = config.get("plugins").and_then(serde_json::Value::as_object);
-        self.plugin_dir.set(
-            plugins
-                .and_then(|plugins| plugins.get("dir"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
-        );
-        let capabilities = plugins
-            .and_then(|plugins| plugins.get("capabilities"))
-            .and_then(serde_json::Value::as_object);
-        let disabled = plugins
-            .and_then(|plugins| plugins.get("disabled"))
-            .and_then(serde_json::Value::as_array);
-        let mut plugins: Vec<PluginRow> = store
-            .external_agent_names()
-            .into_iter()
-            .map(|name| PluginRow {
-                name,
-                enabled: None,
-                grants: Vec::new(),
-            })
-            .collect();
-        if let Some(capabilities) = capabilities {
-            for (name, grants) in capabilities {
-                let row = match plugins.iter_mut().find(|row| row.name == *name) {
-                    Some(row) => row,
-                    None => {
-                        plugins.push(PluginRow {
-                            name: name.clone(),
-                            enabled: None,
-                            grants: Vec::new(),
-                        });
-                        plugins.last_mut().expect("just pushed")
-                    }
-                };
-                row.grants = string_list(Some(grants));
-            }
-        }
-        if let Some(disabled) = disabled {
-            for name in disabled.iter().filter_map(serde_json::Value::as_str) {
-                if let Some(row) = plugins.iter_mut().find(|row| row.name == name) {
-                    row.enabled = Some(false);
-                } else {
-                    plugins.push(PluginRow {
-                        name: name.to_owned(),
-                        enabled: Some(false),
-                        grants: Vec::new(),
-                    });
-                }
-            }
-        }
-        plugins.sort_by(|left, right| left.name.cmp(&right.name));
-        self.plugins.set(plugins);
     }
 
     /// Refreshes the sidebar, transcript and settings from the store.
@@ -1325,13 +1253,9 @@ pub struct SettingsState {
     pub permission_mode: RwSignal<Option<String>>,
     /// The tool rules in the config snapshot.
     pub tool_rules: RwSignal<Vec<ToolRuleRow>>,
-    /// The installed plugins and their grants.
-    pub plugins: RwSignal<Vec<PluginRow>>,
     /// Counts the engine events applied to the store and the preference
     /// changes.
     pub engine_tick: RwSignal<u64>,
-    /// The engine's plugin directory, when the snapshot names one.
-    pub plugin_dir: RwSignal<Option<String>>,
     /// Whether the config snapshot has arrived.
     pub config_ready: RwSignal<bool>,
     /// The theme System draws on a dark desktop.
@@ -1454,11 +1378,9 @@ impl AppState {
             mcp_servers: self.mcp_servers.clone(),
             permission_mode: self.permission_mode.clone(),
             tool_rules: self.tool_rules.clone(),
-            plugins: self.plugins.clone(),
             keys: self.keys.clone(),
             recording: self.recording.clone(),
             engine_tick: self.engine_tick.clone(),
-            plugin_dir: self.plugin_dir.clone(),
             config_ready: self.config_ready.clone(),
             system_dark_theme: self.system_dark_theme.clone(),
             system_light_theme: self.system_light_theme.clone(),

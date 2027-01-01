@@ -116,8 +116,11 @@ block the update.
 ```sh
 kage plugin disable web         # keep it, but do not load it
 kage plugin enable web
-kage plugin remove web          # delete it (a linked package loses only the link)
+kage plugin remove web          # delete it with everything you granted it
 ```
+
+`remove` asks before it deletes the folder, and `--yes` deletes it without
+asking. A linked package loses only its link.
 
 `disable` and `enable` edit `plugins.disabled` in your config. They
 work for any package, installed from kura or not.

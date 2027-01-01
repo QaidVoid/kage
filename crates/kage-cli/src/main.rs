@@ -614,11 +614,14 @@ pub(crate) enum PluginAction {
         #[arg(long)]
         grant: bool,
     },
-    /// Remove a plugin, script or package. A linked package loses only
-    /// its link.
+    /// Remove a plugin with everything you granted it. Asks before its
+    /// folder is deleted. A linked package loses only its link.
     Remove {
         /// Plugin name.
         name: String,
+        /// Delete the folder without asking.
+        #[arg(long)]
+        yes: bool,
     },
     /// Grant a plugin capabilities in `plugins.capabilities`. Without
     /// names, grants everything a package's kage.plugin.stav declares.

@@ -147,6 +147,9 @@ pub struct InstalledPlugin {
     /// Whether it was installed from a registry.
     #[serde(default)]
     pub from_registry: bool,
+    /// Whether its directory is a link, so removing it deletes no files.
+    #[serde(default)]
+    pub linked: bool,
     /// Whether `plugins.disabled` (and the deprecated `enabled`
     /// allowlist) let it load.
     pub enabled: bool,

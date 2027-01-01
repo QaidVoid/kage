@@ -309,6 +309,7 @@ fn installed_plugins(dir: &Path, plugins: &PluginsConfig) -> Vec<InstalledPlugin
             enabled: plugins.loads(&status.name),
             version: status.version.map(|v| v.to_string()),
             from_registry: status.locked.is_some(),
+            linked: dir.join(&status.name).is_symlink(),
             name: status.name,
         })
         .collect();
@@ -1594,7 +1595,9 @@ impl Agent for CliAcpAgent {
 
     fn plugin_remove(&self, req: PluginRemoveRequest) -> Result<serde_json::Value, RpcError> {
         let dir = crate::plugins_dir().map_err(RpcError::internal)?;
-        plugin_files::remove(&dir, &req)?;
+        let config =
+            Config::default_path().ok_or_else(|| RpcError::internal("no user config directory"))?;
+        plugin_files::remove(&dir, &config, &req)?;
         self.host.news.config();
         Ok(serde_json::json!({}))
     }

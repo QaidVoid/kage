@@ -213,6 +213,8 @@ pub struct InstalledPlugin {
     pub version: Option<String>,
     /// Whether it came from the registry.
     pub from_registry: bool,
+    /// Whether its folder is a link to one elsewhere.
+    pub linked: bool,
 }
 
 /// The ACP section.

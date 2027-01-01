@@ -1459,6 +1459,7 @@ impl Store {
             }
             if let Change::Replaced { id } = change {
                 self.check_edit(id);
+                self.whole.take_if(|whole| whole.id == *id);
             }
             if let Change::Transcript { id } = change
                 && self.active.as_deref() != Some(id.as_str())
@@ -4608,6 +4609,27 @@ mod tests {
         assert!(store.loads_all_older());
         store.handshake(true);
         assert!(!store.loads_all_older(), "the page will never come");
+    }
+
+    #[test]
+    fn a_replaced_conversation_ends_the_loading_of_its_older_messages() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        store.absorb(session_update(
+            "s1",
+            serde_json::json!({"sessionUpdate": "session_info_update", "historyCursor": 10}),
+        ));
+        store.load_all_older();
+        let asked = history_asks(&mut store, "s1").remove(0);
+        store.absorb(session_update(
+            "s1",
+            serde_json::json!({"sessionUpdate": "_kage/session_replaced"}),
+        ));
+        store.absorb(Frame::Success {
+            id: asked,
+            result: serde_json::json!({"updates": []}),
+        });
+        assert!(!store.loads_all_older());
     }
 
     #[test]

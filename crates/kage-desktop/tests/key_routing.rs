@@ -112,7 +112,7 @@ fn vim_normal_mode_does_not_capture_find_text() {
         ..Prefs::default()
     });
     type_key(&mut app, "/");
-    assert!(state.find_panel_open.get());
+    assert!(state.find_open.get());
     type_key(&mut app, "i");
     assert_eq!(state.find_query.get(), "i");
     assert_eq!(state.vim_mode.get(), kage_desktop::vim::Mode::Normal);
@@ -288,7 +288,7 @@ fn ctrl_enter_in_find_does_not_send_the_draft() {
         .composer_text
         .set(TextDocument::from("still composing"));
     press(&mut app, Key::Character("f".to_owned()), control());
-    assert!(state.find_panel_open.get());
+    assert!(state.find_open.get());
     press(&mut app, Key::Enter, control());
     assert_eq!(state.composer_text.get().to_string(), "still composing");
     assert!(state.store.borrow_mut().take_outgoing().is_empty());

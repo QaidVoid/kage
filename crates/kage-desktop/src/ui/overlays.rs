@@ -283,12 +283,10 @@ pub fn parent_folder(path: &str) -> Option<String> {
 /// The find bar, with its counter and its next and previous buttons.
 #[must_use]
 pub fn find_bar(state: &AppState) -> Element<Slot> {
-    let open = state.find_panel_open.clone();
+    let open = state.find_open.clone();
     let text = state.find_query.clone();
-    let legacy_text = state.find_text.clone();
     let matches = state.find_matches.clone();
     let current = state.find_current.clone();
-    let legacy_open = state.find_open.clone();
     let (store, tick) = (Rc::clone(&state.store), state.engine_tick.clone());
 
     let when = open.clone();
@@ -299,8 +297,6 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
             let searched = text.clone();
             let matches = matches.clone();
             let current = current.clone();
-            let legacy_open = legacy_open.clone();
-            let legacy_text = legacy_text.clone();
             let counter = {
                 let matches = matches.clone();
                 let current = current.clone();
@@ -345,13 +341,9 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
                 let text = text.clone();
                 let matches = matches.clone();
                 let current = current.clone();
-                let legacy_open = legacy_open.clone();
-                let legacy_text = legacy_text.clone();
                 move || {
                     open.set(false);
-                    legacy_open.set(false);
                     text.set(String::new());
-                    legacy_text.set(String::new());
                     matches.set(Vec::new());
                     current.set(0);
                 }

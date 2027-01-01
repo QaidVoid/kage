@@ -978,12 +978,13 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
         tree = tree
             .child(spacer().height(px(10.0)))
             .child(path_bar(path, "file").child(mention));
-        if read.binary {
-            tree = tree.child(
-                label("Binary file; not shown.")
-                    .padding(px(14.0))
-                    .text_color(KAGE_FAINT),
-            );
+        let nothing_to_show = if read.binary {
+            Some("This is a binary file, so it has no preview.")
+        } else {
+            read.content.is_empty().then_some("This file is empty.")
+        };
+        if let Some(reason) = nothing_to_show {
+            tree = tree.child(label(reason).padding(px(14.0)).text_color(KAGE_FAINT));
         } else {
             tree = tree.child(
                 column()
@@ -1008,7 +1009,7 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
             );
             if read.truncated {
                 tree = tree.child(
-                    label("Truncated: the file is longer than the preview.")
+                    label("The file is longer than this preview.")
                         .font_size(12.0)
                         .text_color(KAGE_FAINT)
                         .padding_edges(insets(4.0, 14.0)),

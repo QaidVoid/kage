@@ -202,10 +202,7 @@ pub struct AppState {
     pub picker_open: RwSignal<Option<&'static str>>,
     /// The query shared by the mode and model picker search fields.
     pub picker_query: RwSignal<String>,
-    /// Whether the find bar shows.
-    pub find_open: RwSignal<bool>,
-    /// Whether the chrome's search panel shows. The Search action sets this
-    /// beside the transcript's find bar so the keycap and the panel agree.
+    /// Whether the search panel shows.
     pub search_open: RwSignal<bool>,
     /// Whether the session action menu is open. The menu widget keeps its
     /// own open signal; this handle lets the shell close it from a shortcut.
@@ -229,13 +226,10 @@ pub struct AppState {
     /// Whether the workbench pane is visible. The topbar's panel toggle sets
     /// it, and the shell swaps the split for one without the workbench.
     pub workbench_open: RwSignal<bool>,
-    /// The text the find bar filters by.
-    pub find_text: RwSignal<String>,
-    /// The query this shell's find bar searches with. Kept apart from
-    /// `find_text` so the transcript's own filter does not hide rows.
+    /// The query the find bar searches with.
     pub find_query: RwSignal<String>,
-    /// Whether this shell's find bar shows.
-    pub find_panel_open: RwSignal<bool>,
+    /// Whether the find bar shows.
+    pub find_open: RwSignal<bool>,
     /// The rows of the transcript that match the find text.
     pub find_matches: RwSignal<Vec<usize>>,
     /// The index into `find_matches` the find bar is on.
@@ -445,7 +439,6 @@ impl AppState {
             composer_text,
             picker_open: RwSignal::new(None),
             picker_query: RwSignal::new(String::new()),
-            find_open: RwSignal::new(false),
             search_open: RwSignal::new(false),
             session_menu_open: RwSignal::new(false),
             rename_open: RwSignal::new(false),
@@ -456,9 +449,8 @@ impl AppState {
             system_dark: RwSignal::new(true),
             sidebar_open: RwSignal::new(true),
             workbench_open,
-            find_text: RwSignal::new(String::new()),
             find_query: RwSignal::new(String::new()),
-            find_panel_open: RwSignal::new(false),
+            find_open: RwSignal::new(false),
             find_matches: RwSignal::new(Vec::new()),
             find_current: RwSignal::new(0),
             transcript_rows,
@@ -1311,13 +1303,9 @@ pub struct WorkbenchHandles {
 pub struct ShortcutState {
     /// The store, for the New command.
     pub store: Rc<StoreCell>,
-    /// The find bar's visibility.
+    /// Whether the find bar shows.
     pub find_open: RwSignal<bool>,
-    /// This shell's find bar visibility.
-    pub find_panel_open: RwSignal<bool>,
-    /// The find text.
-    pub find_text: RwSignal<String>,
-    /// This shell's find query.
+    /// The query the find bar searches with.
     pub find_query: RwSignal<String>,
     /// The matching rows.
     pub find_matches: RwSignal<Vec<usize>>,
@@ -1422,9 +1410,7 @@ impl AppState {
     pub fn vim_handles(&self) -> VimHandles {
         VimHandles {
             store: Rc::clone(&self.store),
-            find_panel_open: self.find_panel_open.clone(),
             find_open: self.find_open.clone(),
-            find_text: self.find_text.clone(),
             find_query: self.find_query.clone(),
             find_matches: self.find_matches.clone(),
             find_current: self.find_current.clone(),
@@ -1449,8 +1435,6 @@ impl AppState {
         ShortcutState {
             store: Rc::clone(&self.store),
             find_open: self.find_open.clone(),
-            find_panel_open: self.find_panel_open.clone(),
-            find_text: self.find_text.clone(),
             find_query: self.find_query.clone(),
             find_matches: self.find_matches.clone(),
             find_current: self.find_current.clone(),
@@ -1494,8 +1478,7 @@ impl ShortcutState {
                 self.active_session.set(None);
             }
             "find" => {
-                self.find_panel_open.set(true);
-                self.find_open.set(false);
+                self.find_open.set(true);
                 self.find_query.set(String::new());
                 self.find_matches.set(Vec::new());
                 self.find_current.set(0);
@@ -1511,8 +1494,6 @@ impl ShortcutState {
                 self.settings_open.set(false);
                 self.palette_open.set(false);
                 self.find_open.set(false);
-                self.find_panel_open.set(false);
-                self.find_text.set(String::new());
                 self.find_query.set(String::new());
                 self.find_matches.set(Vec::new());
                 self.find_current.set(0);
@@ -1528,13 +1509,9 @@ impl ShortcutState {
 pub struct VimHandles {
     /// The store, for motions that change session state.
     pub store: Rc<StoreCell>,
-    /// This shell's find bar visibility.
-    pub find_panel_open: RwSignal<bool>,
-    /// The transcript's own find bar, kept off.
+    /// Whether the find bar shows.
     pub find_open: RwSignal<bool>,
-    /// The find text.
-    pub find_text: RwSignal<String>,
-    /// This shell's find query.
+    /// The query the find bar searches with.
     pub find_query: RwSignal<String>,
     /// The matching rows.
     pub find_matches: RwSignal<Vec<usize>>,
@@ -1610,8 +1587,7 @@ impl VimHandles {
             Outcome::Insert => self.vim_mode.set(vim::Mode::Insert),
             Outcome::LeaveInsert => self.vim_mode.set(vim::Mode::Normal),
             Outcome::Find => {
-                self.find_panel_open.set(true);
-                self.find_open.set(false);
+                self.find_open.set(true);
                 self.find_query.set(String::new());
                 self.find_matches.set(Vec::new());
                 self.find_current.set(0);
@@ -1704,8 +1680,7 @@ impl VimHandles {
                 }
             }
             Command::NoHighlight => {
-                self.find_panel_open.set(false);
-                self.find_text.set(String::new());
+                self.find_open.set(false);
                 self.find_query.set(String::new());
                 self.find_matches.set(Vec::new());
                 self.find_current.set(0);

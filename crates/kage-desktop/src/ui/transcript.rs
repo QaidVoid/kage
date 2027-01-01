@@ -22,6 +22,8 @@ use kage_core::message::ShellRun;
 use kage_core::protocol::TurnField;
 use kage_core::user_text::Injected;
 use serde_json::Value;
+use smudge::core::element::FocusTarget;
+use smudge::core::input::Handled;
 use smudge::core::window::Cursor;
 use smudge::image::{ImageSource, LoadState};
 use smudge::markdown::MarkdownOptions;
@@ -78,11 +80,10 @@ pub fn linked_file(target: &str) -> Option<&str> {
     (!path.is_empty() && !path.contains(':')).then_some(path)
 }
 
-/// Builds the transcript: a find bar and the rows of the conversation.
+/// Builds the transcript: the rows of the conversation.
 ///
 /// The topbar breadcrumb is the only heading. The rows come from the
 /// transcript signal, which the bridge refreshes after each store mutation.
-/// The find bar filters rows by substring when Ctrl+F opened it.
 ///
 /// The view scrolls to the current match whenever the bar steps, even onto
 /// the row it showed last. When the matches themselves change, as a row
@@ -90,13 +91,8 @@ pub fn linked_file(target: &str) -> Option<&str> {
 /// is now another row, so a refresh never pulls the reader back.
 #[must_use]
 pub fn transcript(state: &Rc<AppState>) -> impl IntoElement + use<> {
-    let find_open = state.find_open.clone();
-    let find_text = state.find_text.clone();
     let stream_lines = state.stream_lines.clone();
-    // The detail rows and the vim cursor rail read the app's one state, so
-    // a vim outcome changes this view instead of a copy rebuilt per frame.
-    let detail = state.detail.clone();
-    let find_typing = detail.typing.clone();
+    let no_stream = stream_lines.clone();
 
     column()
         .width(pct(100.0))
@@ -112,29 +108,14 @@ pub fn transcript(state: &Rc<AppState>) -> impl IntoElement + use<> {
             width: 0.0,
             height: 8.0,
         })
-        .child(centered(show(move || find_open.get(), {
-            let value = find_text.clone();
-            let typing = find_typing.clone();
-            move || {
-                let typing = typing.clone();
-                row()
-                    .gap(Size {
-                        width: 8.0,
-                        height: 0.0,
-                    })
-                    .child(label("Find"))
-                    .child(
-                        text_input(value.clone())
-                            .grow(1.0)
-                            .on_focus_within(move |focused| typing.set(focused)),
-                    )
-            }
-        })))
         .child(rows_view(state))
-        .child(centered(label(move || {
-            let lines = stream_lines.get();
-            lines.last().cloned().unwrap_or_default()
-        })))
+        .child(
+            centered(label(move || {
+                let lines = stream_lines.get();
+                lines.last().cloned().unwrap_or_default()
+            }))
+            .hidden(move || no_stream.with(Vec::is_empty)),
+        )
 }
 
 /// The height the transcript list gives a row it has not measured yet.
@@ -299,6 +280,9 @@ fn rows_view(state: &Rc<AppState>) -> Element<Panel> {
 /// the rows without moving them.
 /// The find bar's current match and the row of the vim cursor are brought
 /// into view through the list.
+///
+/// A key that scrolls moves the keyboard to the list, as the row that held it
+/// may leave the view, and is gone then.
 fn session_rows(state: &AppState, session: Option<&str>) -> Element<Panel> {
     let rows = &state.transcript_rows;
     let detail = &state.detail;
@@ -455,6 +439,7 @@ fn session_rows(state: &AppState, session: Option<&str>) -> Element<Panel> {
         }))
     });
     keep_place(state, session, &places, &geometry, &view);
+    let focus = FocusTarget::default();
     let map = super::minimap::minimap(
         &geometry,
         places,
@@ -466,7 +451,14 @@ fn session_rows(state: &AppState, session: Option<&str>) -> Element<Panel> {
         .width(pct(100.0))
         .grow(1.0)
         .min_height(px(0.0))
-        .on_key(move |event| view.key(event))
+        .focus_target(&focus)
+        .on_key(move |event| {
+            let handled = view.key(event);
+            if handled == Handled::Yes {
+                focus.request_focus(None);
+            }
+            handled
+        })
         .child(list)
         .child(map)
 }
@@ -1766,8 +1758,8 @@ pub(super) struct RowHead {
     pub open: Option<Rc<dyn Fn() -> bool>>,
 }
 
-/// Lays out `head` on one fixed-height line. The chevron trails the meta
-/// cluster when there is one and the verb otherwise. An expanding head
+/// Lays out `head` on one fixed-height line. The chevron trails a verb that
+/// stands alone and keeps to the right edge otherwise. An expanding head
 /// takes the pointer and the hover fill; the caller adds the press.
 pub(super) fn row_head(head: RowHead) -> Element<Panel> {
     let expands = head.open.is_some();
@@ -1801,6 +1793,7 @@ pub(super) fn row_head(head: RowHead) -> Element<Panel> {
     line = line
         .child(head.lead)
         .child(label(head.verb).font_size(13.0).shrink(0.0));
+    let alone = head.target.is_none() && head.meta.is_empty();
     if let Some(target) = head.target {
         line = line.child(
             label(target)
@@ -1811,11 +1804,11 @@ pub(super) fn row_head(head: RowHead) -> Element<Panel> {
                 .shrink(1.0),
         );
     }
-    if !head.meta.is_empty() {
+    if !alone {
         line = line.child(spacer().grow(1.0));
-        for meta in head.meta {
-            line = line.child(meta_view(meta));
-        }
+    }
+    for meta in head.meta {
+        line = line.child(meta_view(meta));
     }
     if let Some(chevron) = chevron {
         line = line.child(chevron);

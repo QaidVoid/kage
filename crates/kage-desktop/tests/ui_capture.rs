@@ -539,7 +539,7 @@ fn close_all(state: &AppState) {
     state.rewind_dialog_open.set(false);
     state.settings_open.set(false);
     state.rename_open.set(false);
-    state.find_panel_open.set(false);
+    state.find_open.set(false);
     state.find_query.set(String::new());
 }
 
@@ -692,7 +692,7 @@ fn capture_all_states() {
     close_all(&state);
 
     // 22: the find bar floating at the top right of the chat.
-    state.find_panel_open.set(true);
+    state.find_open.set(true);
     state.store.borrow_mut().absorb(Frame::Notification {
         method: "session/update".to_owned(),
         params: json!({"sessionId": "drive", "update":
@@ -1368,7 +1368,7 @@ fn capture_a_long_session() {
             });
         }
     }
-    state.find_panel_open.set(true);
+    state.find_open.set(true);
     state.find_query.set("main.rs".to_owned());
     state.refresh();
     settle(&mut app);

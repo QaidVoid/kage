@@ -221,7 +221,7 @@ fn sidebar_search_opens_a_fresh_palette_and_switches_sessions() {
         state.palette_open.get(),
         "Search should open the Ctrl+K palette"
     );
-    assert!(!state.find_panel_open.get());
+    assert!(!state.find_open.get());
     for c in ["o", "t", "h", "e", "r"] {
         key(&mut app, Key::Character(c.to_owned()));
     }
@@ -1106,20 +1106,54 @@ fn a_suggestion_turns_off_what_the_one_before_it_turned_on() {
     );
 }
 
+fn say(app: &mut App, state: &AppState, kind: &str, text: &str) {
+    state.apply_event(&Event::Frame(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "first", "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text},
+        }}),
+    }));
+    app.frame();
+}
+
+fn forty_turns(app: &mut App, state: &AppState) {
+    for turn in 0..40 {
+        for kind in ["user_message_chunk", "agent_message_chunk"] {
+            say(app, state, kind, &format!("turn {turn}"));
+        }
+    }
+}
+
+#[test]
+fn the_keys_scroll_the_conversation_after_a_click_on_a_message_that_leaves_the_view() {
+    let (mut app, state) = shell();
+    forty_turns(&mut app, &state);
+    let press = |app: &mut App, pressed: Key| {
+        key(app, pressed);
+        app.frame();
+        app.frame();
+    };
+    click(&mut app, "turn 39");
+    press(&mut app, Key::Home);
+    assert!(shows(&app, "turn 0") && !shows(&app, "turn 39"));
+    press(&mut app, Key::PageDown);
+    assert!(!shows(&app, "turn 0"));
+    press(&mut app, Key::PageUp);
+    assert!(shows(&app, "turn 0"));
+    for _ in 0..30 {
+        press(&mut app, Key::ArrowDown);
+    }
+    assert!(!shows(&app, "turn 0"));
+    press(&mut app, Key::End);
+    assert!(shows(&app, "turn 39"));
+    say(&mut app, &state, "agent_message_chunk", " and more");
+    assert!(shows(&app, "turn 39 and more"), "it follows its end again");
+}
+
 #[test]
 fn a_sent_prompt_shows_though_the_user_had_scrolled_up() {
     let (mut app, state) = shell();
-    for turn in 0..40 {
-        for kind in ["user_message_chunk", "agent_message_chunk"] {
-            state.apply_event(&Event::Frame(Frame::Notification {
-                method: "session/update".to_owned(),
-                params: json!({"sessionId": "first", "update": {
-                    "sessionUpdate": kind, "content": {"type": "text", "text": format!("turn {turn}")},
-                }}),
-            }));
-        }
-        app.frame();
-    }
+    forty_turns(&mut app, &state);
     app.handle_event(InputEvent::PointerMoved {
         pointer: smudge::core::input::Pointer::MOUSE,
         position: Point { x: 600.0, y: 300.0 },
@@ -1254,7 +1288,7 @@ fn typing_goes_to_the_prompt_once_nothing_else_takes_it() {
     types_on(&mut app, "a click on a button that stays");
 
     chord(&mut app, "f");
-    assert!(state.find_panel_open.get());
+    assert!(state.find_open.get());
     key(&mut app, Key::Escape);
     types_on(&mut app, "closing Find");
 

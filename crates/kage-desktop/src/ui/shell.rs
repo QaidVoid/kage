@@ -343,12 +343,10 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
     let vim_command_open = state.vim_command_open.clone();
     let connect = state.connect.clone();
     let help_open = state.help_open.clone();
-    let find_open = state.find_panel_open.clone();
+    let find_open = state.find_open.clone();
     let find_text = state.find_query.clone();
-    let legacy_text = state.find_text.clone();
     let find_matches = state.find_matches.clone();
     let find_current = state.find_current.clone();
-    let legacy_find = state.find_open.clone();
 
     let package_dialog = state.package_dialog.clone();
     let share_offer = state.share_offer.clone();
@@ -360,7 +358,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         move || {
             state.settings_open.get()
                 || state.palette_open.get()
-                || state.find_panel_open.get()
+                || state.find_open.get()
                 || state.search_open.get()
                 || state.rename_open.get()
                 || state.help_open.get()
@@ -418,9 +416,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
 
         if escape && find_open.get() {
             find_open.set(false);
-            legacy_find.set(false);
             find_text.set(String::new());
-            legacy_text.set(String::new());
             find_matches.set(Vec::new());
             find_current.set(0);
             return Handled::Yes;

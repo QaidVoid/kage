@@ -89,7 +89,7 @@ fn todo_icon() -> impl IntoElement {
 /// A flat, borderless 14x14 fold chevron in `tint`, pointing down while
 /// `open` holds and right otherwise. It has no button chrome; the caller
 /// adds the press.
-pub(super) fn fold_icon(open: impl Fn() -> bool + 'static, tint: ColorToken) -> impl IntoElement {
+pub(super) fn fold_icon(open: impl Fn() -> bool + 'static, tint: ColorToken) -> Element<Panel> {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -905,6 +905,27 @@ fn plan_card(
     let fold_open = view.fold.clone();
     let open = move || pending || fold_open.get().is_open(index);
 
+    let mut head = row()
+        .gap(ROW_GAP)
+        .align_items(Align::Center)
+        .child(fold_icon(open.clone(), ColorToken::TEXT_MUTED).hidden(pending))
+        .child(label(title.clone()).font_weight(600))
+        .child(spacer().grow(1.0))
+        .child(
+            label(plan_state_label(pending, status)).text_color(if pending {
+                ColorToken::ACCENT
+            } else {
+                ColorToken::TEXT_MUTED
+            }),
+        );
+    if !pending {
+        head = head
+            .role(Role::Button)
+            .activate_on_keys()
+            .accessible_label("Show plan")
+            .cursor(Cursor::Pointer)
+            .on_press(move || fold.update(|state| state.toggle(index)));
+    }
     let mut card = panel()
         .column()
         .gap(CARD_GAP)
@@ -913,40 +934,23 @@ fn plan_card(
         .corner_radius(6.0)
         .border(1.0)
         .border_color(ColorToken::BORDER)
-        .child(
-            row()
-                .gap(ROW_GAP)
-                .align_items(Align::Center)
-                .child(
-                    button("")
-                        .child(fold_icon(open.clone(), ColorToken::TEXT_MUTED))
-                        .hidden(pending)
-                        .accessible_label("Show plan")
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || fold.update(|state| state.toggle(index))),
-                )
-                .child(label(title.clone()).font_weight(600))
-                .child(spacer().grow(1.0))
-                .child(
-                    label(plan_state_label(pending, status)).text_color(if pending {
-                        ColorToken::ACCENT
-                    } else {
-                        ColorToken::TEXT_MUTED
-                    }),
-                ),
-        );
+        .child(head);
 
     let doc_source = MarkdownSource::new();
     let text = doc.trim_start();
     doc_source.push(text.strip_prefix(&format!("# {title}")).unwrap_or(text));
     doc_source.finish();
-    card = card.child(show(open, move || {
-        let doc_source = doc_source.clone();
-        super::controls::ends_selection(move || {
-            markdown_blocks(&doc_source, super::transcript::markdown_options(None))
+    let shown = open.clone();
+    card = card.child(
+        show(shown, move || {
+            let doc_source = doc_source.clone();
+            super::controls::ends_selection(move || {
+                markdown_blocks(&doc_source, super::transcript::markdown_options(None))
+            })
+            .width(pct(100.0))
         })
-        .width(pct(100.0))
-    }));
+        .hidden(move || !open()),
+    );
 
     if !todos.is_empty() {
         card = card.child(todo_list(&todos));

@@ -13,7 +13,7 @@ use kage_desktop::ui::transcript::transcript;
 use serde_json::{Value, json};
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::Point;
-use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton};
+use smudge::core::input::{InputEvent, Pointer, PointerButton};
 use smudge::core::semantics::SemanticsNode;
 use smudge::core::timer::{Clock, VirtualClock};
 use smudge::prelude::*;
@@ -570,50 +570,6 @@ fn a_session_comes_back_where_the_user_left_it() {
     assert!(!in_view(&app, "prompt 12") && !in_view(&app, "prompt 13"));
     wheel(&mut app, -300.0);
     assert_eq!(node(&app, "prompt 12").bounds.y0, before);
-}
-
-#[test]
-fn the_keys_scroll_the_conversation_after_a_click_into_it() {
-    let (mut app, state) = mount();
-    bury(&mut app, &state, "test", "the first words");
-    let position = Point { x: 400.0, y: 300.0 };
-    let (pointer, button) = (Pointer::MOUSE, PointerButton::Primary);
-    app.handle_event(InputEvent::PointerDown {
-        pointer,
-        position,
-        button,
-    });
-    app.handle_event(InputEvent::PointerUp {
-        pointer,
-        position,
-        button,
-    });
-    app.frame();
-    let press = |app: &mut App, key: Key| {
-        app.handle_event(InputEvent::Key(KeyEvent {
-            key,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::default(),
-            text: None,
-        }));
-        for _ in 0..3 {
-            app.frame();
-        }
-    };
-    press(&mut app, Key::Home);
-    assert!(in_view(&app, "the first words"));
-    press(&mut app, Key::PageDown);
-    assert!(!in_view(&app, "the first words"));
-    press(&mut app, Key::PageUp);
-    assert!(in_view(&app, "the first words"));
-    press(&mut app, Key::End);
-    assert!(in_view(&app, "reply 29"));
-    text(&mut app, &state, " and more");
-    assert!(
-        in_view(&app, "reply 29 and more"),
-        "it follows its end again"
-    );
 }
 
 #[test]

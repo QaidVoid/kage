@@ -3461,7 +3461,7 @@ impl Store {
         }
         self.notes.push(Note {
             tone: NoticeTone::Info,
-            text: format!("Archived \"{title}\"; click to undo"),
+            text: format!("Archived \"{title}\""),
             stays: false,
             undo_archive: Some(id.to_owned()),
         });

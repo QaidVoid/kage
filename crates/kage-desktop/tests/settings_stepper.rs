@@ -214,6 +214,38 @@ fn typing_into_a_stepper_writes_the_engine_option() {
 }
 
 #[test]
+fn leaving_a_stepper_keeps_the_exact_number_that_was_typed() {
+    for (name, label, typed, value, shown) in [
+        ("agent_timeout", "Run timeout", "90", 90, "90 s"),
+        ("agent_budget", "Token budget", "500", 500, "500"),
+        (
+            "swarm_timeout_ms",
+            "Worker timeout",
+            "1.5 s",
+            1_500,
+            "1500 ms",
+        ),
+    ] {
+        let (mut app, state) = settings_shell();
+        let option = json!({"options": [
+            {"name": name, "toml": name, "doc": "", "kind": "int", "min": 0, "max": 86_400_000,
+             "default": 60_000, "value": 60_000, "configured": false, "live": false}
+        ]});
+        answer_options(&mut app, &state, option);
+        let field = spin_button(&app, label);
+        click_at(&mut app, center(field));
+        key(&mut app, Key::Character("a".to_owned()), true);
+        type_text(&mut app, typed);
+        key(&mut app, Key::Enter, false);
+        key(&mut app, Key::Tab, false);
+
+        let writes = set_requests(state.store.borrow_mut().take_outgoing());
+        assert_eq!(writes, [json!({"name": name, "value": value})]);
+        assert_eq!(spin_button_value(&app, label), shown);
+    }
+}
+
+#[test]
 fn a_stepper_reverts_typing_that_is_no_number() {
     let (mut app, state) = settings_shell();
     answer_options(&mut app, &state, fraction_option(0.7));

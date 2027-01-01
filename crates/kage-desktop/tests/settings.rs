@@ -294,6 +294,9 @@ fn steppers_format_step_and_write_the_engine_options() {
         "2048 tokens"
     );
     assert_eq!(stepper_display("agent_max_depth", 2.0), "2");
+    assert_eq!(stepper_display("agent_timeout", 90.0), "90 s");
+    assert_eq!(stepper_display("agent_budget", 1_500.0), "1500");
+    assert_eq!(stepper_display("compaction_threshold", 0.855), "85.5%");
     assert_eq!(
         stepper_json("agent_budget", 150_000.0),
         serde_json::json!(150_000)
@@ -311,12 +314,14 @@ fn steppers_read_typed_text_back_into_their_options() {
     assert_eq!(stepper_parse("compaction_threshold", "85%"), Some(0.85));
     // Reading a label back as text lands on the value it started from.
     assert_eq!(stepper_parse("compaction_threshold", "70%"), Some(0.7));
+    assert_eq!(stepper_parse("compaction_threshold", "85.5"), Some(0.855));
     assert_eq!(stepper_parse("agent_budget", "150k"), Some(150_000.0));
     assert_eq!(
         stepper_parse("swarm_timeout_ms", "30 min"),
         Some(1_800_000.0)
     );
     assert_eq!(stepper_parse("agent_timeout", "5min"), Some(300.0));
+    assert_eq!(stepper_parse("swarm_timeout_ms", "90"), Some(90_000.0));
     assert_eq!(
         stepper_parse("compaction_reserve_tokens", "4096 tokens"),
         Some(4096.0)
@@ -327,7 +332,7 @@ fn steppers_read_typed_text_back_into_their_options() {
     assert_eq!(stepper_parse("agent_max_depth", "5 min"), None);
     assert_eq!(stepper_parse("agent_max_depth", "5k"), None);
     assert_eq!(stepper_parse("agent_max_depth", ""), None);
-    assert_eq!(stepper_edit_text("compaction_threshold", 0.25), "0.25");
+    assert_eq!(stepper_edit_text("compaction_threshold", 0.25), "25%");
     assert_eq!(stepper_edit_text("agent_budget", 150_000.0), "150000");
     assert_eq!(stepper_edit_text("agent_max_turns", 0.0), "0");
 }

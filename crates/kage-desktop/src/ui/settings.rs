@@ -637,21 +637,51 @@ pub fn stepper_step(name: &str) -> f64 {
     }
 }
 
-/// The text the stepper of the option named `name` shows at `value`.
+/// The units the number of the option named `name` is written in, largest
+/// first, with the size of each in the option's own unit.
+fn stepper_units(name: &str) -> &'static [(&'static str, f64)] {
+    match name {
+        "compaction_threshold" => &[("%", 0.01)],
+        "compaction_reserve_tokens" => &[(" tokens", 1.0)],
+        "swarm_timeout_ms" => &[(" min", 60_000.0), (" s", 1_000.0), (" ms", 1.0)],
+        "agent_timeout" => &[(" min", 60.0), (" s", 1.0)],
+        "agent_budget" => &[("k", 1_000.0), ("", 1.0)],
+        _ => &[("", 1.0)],
+    }
+}
+
+/// The unit a number typed without one has for the option named `name`.
+fn stepper_typed_unit(name: &str) -> (&'static str, f64) {
+    match name {
+        "compaction_threshold" => ("%", 0.01),
+        "swarm_timeout_ms" => (" s", 1_000.0),
+        "agent_timeout" => (" s", 1.0),
+        _ => ("", 1.0),
+    }
+}
+
+/// `value` counted in `size`, without the noise of a division.
+fn in_units(value: f64, size: f64) -> f64 {
+    (value / size * 1_000.0).round() / 1_000.0
+}
+
+/// The text the stepper of the option named `name` shows at `value`, in the
+/// largest unit that says it exactly.
 #[must_use]
 pub fn stepper_display(name: &str, value: f64) -> String {
-    let off_or = |text: String| {
-        if value == 0.0 { "Off".to_owned() } else { text }
-    };
-    match name {
-        "compaction_threshold" => format!("{}%", (value * 100.0).round() as i64),
-        "compaction_reserve_tokens" => off_or(format!("{} tokens", value as i64)),
-        "swarm_timeout_ms" => format!("{} min", value as i64 / 60_000),
-        "agent_max_turns" => off_or((value as i64).to_string()),
-        "agent_timeout" => off_or(format!("{} min", value as i64 / 60)),
-        "agent_budget" => off_or(format!("{}k", value as i64 / 1000)),
-        _ => (value as i64).to_string(),
+    let zero_is_off = matches!(
+        name,
+        "compaction_reserve_tokens" | "agent_max_turns" | "agent_timeout" | "agent_budget"
+    );
+    if value == 0.0 && zero_is_off {
+        return "Off".to_owned();
     }
+    let units = stepper_units(name);
+    let (unit, size) = units
+        .iter()
+        .find(|(_, size)| value % size == 0.0)
+        .unwrap_or(&units[units.len() - 1]);
+    format!("{}{unit}", in_units(value, *size))
 }
 
 /// The value an engine option write carries for the option named `name`
@@ -659,62 +689,45 @@ pub fn stepper_display(name: &str, value: f64) -> String {
 #[must_use]
 pub fn stepper_json(name: &str, value: f64) -> serde_json::Value {
     if stepper_is_fraction(name) {
-        serde_json::Value::from((value * 100.0).round() / 100.0)
+        serde_json::Value::from((value * 10_000.0).round() / 10_000.0)
     } else {
         serde_json::Value::from(value as i64)
     }
 }
 
 /// The text a stepper's field shows while the option named `name` is
-/// edited at `value`: the plain number, without the label's unit, so the
-/// typed text reads back as the option's own value.
+/// edited at `value`, in the unit a number typed without one has.
 #[must_use]
 pub fn stepper_edit_text(name: &str, value: f64) -> String {
-    if stepper_is_fraction(name) {
-        format!("{value:.2}")
-    } else {
-        format!("{}", value as i64)
-    }
-}
-
-/// The scaling a unit suffix applies to a typed value for the option
-/// named `name`, or `None` when the suffix belongs to no option. The
-/// percent divides, so a label read back as text lands on the same value
-/// it started from.
-fn stepper_unit(name: &str, suffix: &str) -> Option<fn(f64) -> f64> {
-    match (name, suffix) {
-        ("compaction_threshold", "%") => Some(|value| value / 100.0),
-        ("compaction_reserve_tokens", "tokens") => Some(|value| value),
-        ("agent_timeout", "min") => Some(|value| value * 60.0),
-        ("swarm_timeout_ms", "min") => Some(|value| value * 60_000.0),
-        ("agent_budget", "k") => Some(|value| value * 1_000.0),
-        _ => None,
-    }
+    let (unit, size) = stepper_typed_unit(name);
+    format!("{}{unit}", in_units(value, size))
 }
 
 /// Reads the number a stepper's typed text carries for the option named
-/// `name`: a plain number is the option's own value, a display suffix
-/// scales as the label does, and `off` reads as zero. Text that is no
-/// number the option accepts reads as nothing.
+/// `name`. A number without a unit is in the one the field shows while it
+/// is edited, a fraction such as `0.85` stays one, and `off` reads as
+/// zero. Text that is no number the option accepts reads as nothing.
 #[must_use]
 pub fn stepper_parse(name: &str, text: &str) -> Option<f64> {
-    let text = text.trim();
-    if text.eq_ignore_ascii_case("off") {
+    let text = text.trim().to_ascii_lowercase();
+    if text == "off" {
         return Some(0.0);
     }
-    let (number, unit) = if let Some(number) = text.strip_suffix('%') {
-        (number, stepper_unit(name, "%")?)
-    } else if let Some(number) = text.strip_suffix("tokens") {
-        (number, stepper_unit(name, "tokens")?)
-    } else if let Some(number) = text.strip_suffix("min") {
-        (number, stepper_unit(name, "min")?)
-    } else if let Some(number) = text.strip_suffix('k') {
-        (number, stepper_unit(name, "k")?)
+    let digits = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(digits);
+    let number = number.parse::<f64>().ok()?;
+    let unit = unit.trim();
+    let size = if !unit.is_empty() {
+        let mut units = stepper_units(name).iter();
+        units.find(|(known, _)| known.trim() == unit)?.1
+    } else if stepper_is_fraction(name) && number <= 1.0 {
+        1.0
     } else {
-        (text, (|value| value) as fn(f64) -> f64)
+        stepper_typed_unit(name).1
     };
-    let number = number.trim().parse::<f64>().ok()?;
-    number.is_finite().then_some(unit(number))
+    Some((number * size * 10_000.0).round() / 10_000.0)
 }
 
 /// The label a choice value reads as in its segment.
@@ -2093,15 +2106,17 @@ fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Eleme
         let name = Rc::clone(&name);
         let text = text.clone();
         let value = value.clone();
-        move || match stepper_parse(&name, &text.get()) {
-            Some(number) => {
+        move || {
+            let (now, typed) = (value.get(), text.get());
+            let untouched =
+                typed == stepper_display(&name, now) || typed == stepper_edit_text(&name, now);
+            if !untouched && let Some(number) = stepper_parse(&name, &typed) {
                 let next = number.clamp(bounds.0, bounds.1);
-                if value.get() != next {
+                if now != next {
                     value.set(next);
                 }
-                text.set(stepper_display(&name, next));
             }
-            None => text.set(stepper_display(&name, value.get())),
+            text.set(stepper_display(&name, value.get()));
         }
     });
     let step_to: Rc<dyn Fn(f64)> = Rc::new({

@@ -430,7 +430,6 @@ fn agent_row(
     live: &Live,
     opener: Rc<dyn Fn(&str)>,
 ) -> Element<Panel> {
-    let (name, tint) = phase_glyph(member.phase);
     let id = member.id.clone();
     let mut text = column().grow(1.0).min_width(px(0.0)).child(
         label(title.clone())
@@ -460,7 +459,7 @@ fn agent_row(
         .accessible_label(format!("Open agent {title}, {}", member.phase.label()))
         .cursor(Cursor::Pointer)
         .on_press(move || opener(&id))
-        .child(glyph(name, tint, 14.0))
+        .child(phase_mark(member.phase))
         .child(text)
         .child(live.meta_view(&member.id))
         .child(glyph("chevron-right", KAGE_FAINT, 12.0))
@@ -469,7 +468,6 @@ fn agent_row(
 /// One member: its state glyph, number, item and latest line, and its
 /// phase, time and tokens. Pressing it opens the agent.
 fn member_row(member: &Member, live: &Live, opener: Rc<dyn Fn(&str)>) -> Element<Panel> {
-    let (name, tint) = phase_glyph(member.phase);
     let id = member.id.clone();
     let text = column()
         .grow(1.0)
@@ -505,7 +503,7 @@ fn member_row(member: &Member, live: &Live, opener: Rc<dyn Fn(&str)>) -> Element
         .accessible_label(format!("Open {}", member.item))
         .cursor(Cursor::Pointer)
         .on_press(move || opener(&id))
-        .child(glyph(name, tint, 14.0))
+        .child(phase_mark(member.phase))
         .child(
             label(format!("{:02}", member.number))
                 .font_size(11.0)
@@ -607,16 +605,27 @@ pub(super) fn glyph(name: &'static str, tint: ColorToken, size: f32) -> impl Int
         .shrink(0.0)
 }
 
-/// The glyph and tone a member's phase shows in.
-fn phase_glyph(phase: AgentPhase) -> (&'static str, ColorToken) {
-    match phase {
+/// A ring `size` pixels wide that turns while work runs. Mount it only
+/// while it does, because it draws every frame.
+pub(super) fn running_ring(size: f32) -> impl IntoElement {
+    spinner()
+        .width(px(size))
+        .height(px(size))
+        .text_color(KAGE_ACCENT)
+        .shrink(0.0)
+}
+
+/// The mark a member's phase shows in.
+fn phase_mark(phase: AgentPhase) -> AnyElement {
+    let (name, tint) = match phase {
+        AgentPhase::Running => return running_ring(14.0).into_any(),
         AgentPhase::Queued => ("circle", KAGE_GHOST),
-        AgentPhase::Running => ("loader-circle", KAGE_ACCENT),
         AgentPhase::Paused => ("circle-pause", KAGE_WARN),
         AgentPhase::Done => ("circle-check", KAGE_OK),
         AgentPhase::Failed => ("circle-x", KAGE_DANGER),
         AgentPhase::Cancelled => ("circle-slash", KAGE_FAINT),
-    }
+    };
+    glyph(name, tint, 14.0).into_any()
 }
 
 /// The tone a member's segment and star show in.

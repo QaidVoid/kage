@@ -1366,14 +1366,15 @@ fn terminal_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> 
             move || default != folds.with(|set| set.contains(&key))
         };
         let folds = state.folds.clone();
-        let (icon, ink) = if running {
-            ("loader-circle", KAGE_ACCENT)
+        let icon = |name, ink| super::controls::icon(name, 12.0, move || ink).into_any();
+        let mark = if running {
+            super::agent_card::running_ring(12.0).into_any()
         } else if line.phase == "Failed" {
-            ("x", KAGE_DANGER)
+            icon("x", KAGE_DANGER)
         } else if line.exit == Some(0) {
-            ("check", KAGE_OK)
+            icon("check", KAGE_OK)
         } else {
-            ("minus", KAGE_FAINT)
+            icon("minus", KAGE_FAINT)
         };
         let first = line.command.lines().next().unwrap_or_default().to_owned();
         let rest = line.command.lines().skip(1).collect::<Vec<_>>().join("\n");
@@ -1398,7 +1399,7 @@ fn terminal_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> 
                     }
                 })
             })
-            .child(super::controls::icon(icon, 12.0, move || ink))
+            .child(mark)
             .child(
                 label(move || {
                     if more && !head_open() {

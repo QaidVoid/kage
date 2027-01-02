@@ -156,6 +156,29 @@ fn an_agent_announced_after_its_call_opens_from_one_line() {
 }
 
 #[test]
+fn the_mark_of_a_running_agent_turns_until_it_ends() {
+    let (mut app, state) = mount();
+    update(
+        &mut app,
+        &state,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call", "title": "agent",
+            "rawInput": {"description": "Count the tests", "prompt": "count"}, "status": "pending"}),
+    );
+    let phase = |app: &mut App, phase: &str| {
+        update(
+            app,
+            &state,
+            json!({"sessionUpdate": "subagent_update", "subagentSessionId": "child",
+                "toolCallId": "call", "name": "explore", "state": phase}),
+        );
+    };
+    phase(&mut app, "running");
+    assert!(app.is_animating());
+    phase(&mut app, "completed");
+    assert!(!app.is_animating());
+}
+
+#[test]
 fn an_open_thought_shows_its_text_as_it_grows() {
     let (mut app, state) = mount();
     let think = |app: &mut App, text: &str| {

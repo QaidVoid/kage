@@ -18,6 +18,17 @@ pub fn set_version(version: &'static str) {
     let _ = VERSION.set(version);
 }
 
+/// Names the running process `name` in `ps`, `top` and `pkill`.
+///
+/// Linux names a process after the file it was started from, which is a bare
+/// number when a package runs the program from memory. Other systems keep
+/// the name they gave it, and so does Linux when it refuses the new one.
+pub fn name_process(name: &str) {
+    if cfg!(target_os = "linux") {
+        let _ = std::fs::write("/proc/self/comm", name);
+    }
+}
+
 /// The version this build reports: what the binary set, else the bare
 /// crate version.
 #[must_use]

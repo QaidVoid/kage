@@ -1338,6 +1338,7 @@ fn main() -> ExitCode {
         return print_component_reference(artifact);
     }
     kage_core::build::set_version(env!("KAGE_VERSION"));
+    kage_core::build::name_process("kage");
     let cli = Cli::parse();
 
     if let Some(code) = subcommand_print_conflict(&cli) {

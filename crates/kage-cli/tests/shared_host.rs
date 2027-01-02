@@ -953,7 +953,7 @@ fn a_config_env_override_runs_a_private_engine() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_kage_without_a_file_of_its_own_still_starts_the_shared_host() {
+fn a_kage_without_a_file_of_its_own_keeps_its_name_and_starts_the_shared_host() {
     let env = Env::new();
     let gone = env.dir.path().join("kage");
     std::fs::copy(env!("CARGO_BIN_EXE_kage"), &gone).unwrap();
@@ -964,7 +964,12 @@ fn a_kage_without_a_file_of_its_own_still_starts_the_shared_host() {
     rpc.request("initialize", json!({"protocolVersion": 1}));
     assert!(!gone.exists());
     let host = env.record().expect("a host runs")["pid"].as_u64().unwrap();
-    assert_ne!(host, u64::from(rpc.child.id()));
+    let relay = u64::from(rpc.child.id());
+    assert_ne!(host, relay);
+    for pid in [relay, host] {
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap();
+        assert_eq!(name.trim(), "kage");
+    }
     assert!(rpc.close().success());
 }
 

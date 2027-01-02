@@ -814,14 +814,20 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 let app = Rc::clone(&app);
                 move || {
                     #[cfg(not(target_arch = "wasm32"))]
-                    match crate::ui::images::pick_folder() {
-                        Ok(Some(picked)) => {
-                            app.choose_project(picked);
-                            return;
+                    crate::file_dialog::show(crate::file_dialog::Dialog::Folder, {
+                        let app = Rc::clone(&app);
+                        move |picked| match picked {
+                            Ok(Some(path)) => {
+                                app.choose_project(path.to_string_lossy().into_owned());
+                            }
+                            Ok(None) => {}
+                            Err(reason) => {
+                                crate::warn(&reason);
+                                app.open_folder_browser();
+                            }
                         }
-                        Ok(None) => return,
-                        Err(reason) => crate::warn(&reason),
-                    }
+                    });
+                    #[cfg(target_arch = "wasm32")]
                     app.open_folder_browser();
                 }
             };

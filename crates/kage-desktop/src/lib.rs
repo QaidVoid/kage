@@ -11,6 +11,8 @@ mod assets;
 pub mod clock;
 mod cost;
 mod external;
+#[cfg(not(target_arch = "wasm32"))]
+mod file_dialog;
 /// Frame-time instrumentation behind `KAGE_FRAME_TIMES`, for the
 /// streaming frame budget.
 pub mod frame_times;

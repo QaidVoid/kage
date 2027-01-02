@@ -77,19 +77,21 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 ureq = "2.10"
 # Unpacks the release archives (tar.xz, or zip on Windows).
 compak = { workspace = true, features = ["tar", "xz", "zip"] }
-# The native file dialog, through the XDG portal.
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
-# Watches for the error `rfd` logs when no folder picker answers.
-log = "0.4"
 
 [target.'cfg(target_env = "musl")'.dependencies]
 # Frames take a third of the time they take with the allocator of musl.
 mimalloc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Reads the desktop's light or dark preference from the settings
-# portal, which the windowing layer does not report on Linux.
+# Talks to the desktop portal, which shows the file dialogs and knows the
+# light or dark preference.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# The portal names the files a user picks by URL.
+url.workspace = true
+
+[target.'cfg(not(any(target_os = "linux", target_arch = "wasm32")))'.dependencies]
+# The native file dialogs.
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `rand` reaches for `getrandom`, which needs the `wasm_js` feature to

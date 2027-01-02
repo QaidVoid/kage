@@ -176,9 +176,15 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                 let browse = {
                     let path = path.clone();
                     move || {
-                        if let Some(picked) = super::images::pick_program() {
-                            path.set(picked);
-                        }
+                        let path = path.clone();
+                        crate::file_dialog::show(
+                            crate::file_dialog::Dialog::Program,
+                            move |picked| match picked {
+                                Ok(Some(picked)) => path.set(picked.to_string_lossy().into_owned()),
+                                Ok(None) => {}
+                                Err(reason) => crate::warn(&reason),
+                            },
+                        );
                     }
                 };
                 let check_again = {

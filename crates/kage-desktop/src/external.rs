@@ -45,16 +45,21 @@ pub(crate) fn open(target: &std::ffi::OsStr) {
     }
 }
 
-/// Saves `text` where the user says, offering `name`, and returns the path
-/// it went to, or `None` when the user thought better of it. On a system
-/// with no file dialog it goes to the downloads folder.
-///
-/// # Errors
-///
-/// Returns why the file could not be written.
+/// The path a text was saved to, `None` when there is none to tell, or why
+/// it was not saved.
+pub(crate) type Saved = Result<Option<String>, String>;
+
+/// Saves `text` where the user says, offering `name`, and tells `done` how
+/// it went. On a system with no file dialog it goes to the downloads folder.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn save(name: &str, text: &str) -> Result<Option<String>, String> {
-    let path = match crate::ui::images::pick_target("Save the conversation", name) {
+pub(crate) fn save(name: String, text: String, done: impl FnOnce(Saved) + 'static) {
+    let dialog = crate::file_dialog::Dialog::Save(name.clone());
+    crate::file_dialog::show(dialog, move |picked| done(write(picked, &name, &text)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write(picked: crate::file_dialog::Picked, name: &str, text: &str) -> Saved {
+    let path = match picked {
         Ok(None) => return Ok(None),
         Ok(Some(path)) => path,
         Err(_) => unused(&downloads()?, name),
@@ -82,14 +87,15 @@ fn unused(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
         .unwrap_or_else(|| dir.join(name))
 }
 
-/// Has the browser download `text` as `name`. The browser shows where it
-/// went, so no path comes back.
-///
-/// # Errors
-///
-/// Returns what the browser refused.
+/// Has the browser download `text` as `name`, and tells `done` how it went.
+/// The browser shows where the file is, so `done` gets no path.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn save(name: &str, text: &str) -> Result<Option<String>, String> {
+pub(crate) fn save(name: String, text: String, done: impl FnOnce(Saved) + 'static) {
+    done(download(&name, &text));
+}
+
+#[cfg(target_arch = "wasm32")]
+fn download(name: &str, text: &str) -> Saved {
     use wasm_bindgen::JsCast as _;
 
     let download = || -> Result<(), wasm_bindgen::JsValue> {

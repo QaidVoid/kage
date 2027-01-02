@@ -754,7 +754,7 @@ pub(crate) fn install_pump(state: &Rc<AppState>) -> RwSignal<crate::theme::Theme
         }
         let exported = store.inner.borrow_mut().take_exported();
         if let Some((name, text)) = exported {
-            save_exported(&store, &name, &text);
+            save_exported(&store, name, text);
         }
         let notes = store.inner.borrow_mut().take_notes();
         for note in notes {
@@ -767,16 +767,19 @@ pub(crate) fn install_pump(state: &Rc<AppState>) -> RwSignal<crate::theme::Theme
 }
 
 /// Saves an exported conversation as `name` and says where it went.
-fn save_exported(store: &StoreCell, name: &str, text: &str) {
-    let (tone, text) = match crate::external::save(name, text) {
-        Ok(None) => return,
-        Ok(Some(path)) => (NoticeTone::Success, format!("Saved to {path}")),
-        Err(error) => (
-            NoticeTone::Error,
-            format!("The conversation was not saved: {error}"),
-        ),
-    };
-    store.inner.borrow_mut().note(tone, text);
+fn save_exported(store: &Rc<StoreCell>, name: String, text: String) {
+    let store = Rc::clone(store);
+    crate::external::save(name, text, move |saved| {
+        let (tone, text) = match saved {
+            Ok(None) => return,
+            Ok(Some(path)) => (NoticeTone::Success, format!("Saved to {path}")),
+            Err(error) => (
+                NoticeTone::Error,
+                format!("The conversation was not saved: {error}"),
+            ),
+        };
+        store.borrow_mut().note(tone, text);
+    });
 }
 
 /// Draws the app in the theme `choice` names, following later changes.

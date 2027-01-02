@@ -582,6 +582,14 @@ impl LinkSlot {
         }
     }
 
+    /// Whether the link still waits for an engine that can run. Work that
+    /// looked for one asks this before [`Self::rearm`], because the user may
+    /// have connected another way meanwhile.
+    #[must_use]
+    pub fn refused(&self) -> bool {
+        matches!(self.store.borrow().connect(), State::Refused(_))
+    }
+
     /// Replaces the transport with `transport` and re-arms the pump.
     pub fn rearm(&self, mut transport: impl Transport + 'static) {
         let Some(sender) = self.sender.borrow().clone() else {

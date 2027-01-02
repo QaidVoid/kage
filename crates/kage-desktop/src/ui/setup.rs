@@ -2,13 +2,12 @@
 //!
 //! It probes the binary the user names before adopting it, offers the
 //! platform's file picker, downloads the newest engine release, and copies
-//! the install commands. "Check again" restarts the transport with the
+//! the install commands. "Check Again" restarts the transport with the
 //! saved path, so a corrected install reconnects without a restart.
 
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::rc::Rc;
-use std::sync::mpsc;
 
 use smudge::core::input::{Handled, Key};
 use smudge::core::window::Cursor;
@@ -22,16 +21,6 @@ use super::overlays::INSTALL_COMMANDS;
 use crate::transport::State;
 use crate::transport::stdio::StdioTransport;
 
-/// A probe's answer, or a download's path, on its way back to the UI thread.
-enum Work {
-    /// The version `program` reported.
-    Probed { program: String, version: String },
-    /// Why `program` cannot be used.
-    Refused { program: String, why: String },
-    /// The installed engine's path.
-    Downloaded(Result<std::path::PathBuf, String>),
-}
-
 /// The setup screen, when the engine refused to start.
 #[must_use]
 pub fn setup_screen(state: &AppState) -> Element<Slot> {
@@ -44,102 +33,46 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
     let error = RwSignal::new(None::<String>);
     let installing = RwSignal::new(false);
     let copied = RwSignal::new(None::<usize>);
-    let pending: std::rc::Rc<std::cell::RefCell<Option<mpsc::Receiver<Work>>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(None));
 
     // Adopts `program` only after the probe approves it, then saves it and
     // swaps the transport for one that runs it.
     let adopt = {
         let store = Rc::clone(&store);
         let error = error.clone();
-        let pending = std::rc::Rc::clone(&pending);
+        let link = link.clone();
+        let toasts = toasts.clone();
         move |program: String| {
-            let program_trimmed = program.trim().to_owned();
-            if program_trimmed.is_empty() {
+            let program = program.trim().to_owned();
+            if program.is_empty() {
                 error.set(Some("Enter the path to a kage binary.".to_owned()));
                 return;
             }
-            let (sender, receiver) = mpsc::channel();
-            *pending.borrow_mut() = Some(receiver);
-            let error = error.clone();
+            let probed = program.clone();
             let store = Rc::clone(&store);
-            std::thread::Builder::new()
-                .name("kage-setup-probe".to_owned())
-                .spawn(move || {
-                    let answer = match super::probe_engine(&program_trimmed) {
-                        Ok(version) => Work::Probed {
-                            program: program_trimmed,
-                            version,
-                        },
-                        Err(why) => Work::Refused {
-                            program: program_trimmed,
-                            why,
-                        },
-                    };
-                    let _ = sender.send(answer);
-                })
-                .expect("the probe thread starts");
-            let _ = &error;
-            let _ = &store;
-        }
-    };
-    // Each frame drains the probe's answer. A passing probe saves the path
-    // and restarts the transport; a failing one shows the reason.
-    let poll = {
-        let pending = std::rc::Rc::clone(&pending);
-        let store = Rc::clone(&store);
-        let error = error.clone();
-        let toasts = toasts.clone();
-        let installing = installing.clone();
-        let link = LinkSlot::of(state);
-        move || {
-            let answer = pending
-                .borrow()
-                .as_ref()
-                .and_then(|receiver| receiver.try_recv().ok());
-            if answer.is_none() {
-                return;
-            }
-            *pending.borrow_mut() = None;
-            match answer {
-                Some(Work::Probed { program, version }) => {
-                    error.set(None);
-                    {
-                        let mut data = store.borrow_mut();
-                        data.update_prefs(|prefs| prefs.kage_path = Some(program.clone()));
+            let error = error.clone();
+            let link = link.clone();
+            let toasts = toasts.clone();
+            crate::background::run(
+                "kage-setup-probe",
+                move || super::probe_engine(&probed),
+                move |answer| match answer {
+                    Ok(_) if !link.refused() => {}
+                    Ok(version) => {
+                        error.set(None);
+                        store
+                            .borrow_mut()
+                            .update_prefs(|prefs| prefs.kage_path = Some(program.clone()));
+                        link.rearm(StdioTransport::new(crate::transport::stdio::Config {
+                            program,
+                            args: vec!["rpc".to_owned()],
+                        }));
+                        toasts.show_toast(
+                            Toast::new(format!("Using kage {version}.")).kind(ToastKind::Success),
+                        );
                     }
-                    link.rearm(StdioTransport::new(crate::transport::stdio::Config {
-                        program,
-                        args: vec!["rpc".to_owned()],
-                    }));
-                    toasts.show_toast(
-                        Toast::new(format!("Using kage {version}.")).kind(ToastKind::Success),
-                    );
-                }
-                Some(Work::Refused { program, why }) => {
-                    error.set(Some(format!("{program}: {why}")));
-                }
-                Some(Work::Downloaded(result)) => {
-                    installing.set(false);
-                    match result {
-                        Ok(path) => {
-                            toasts.show_toast(
-                                Toast::new(format!("Installed {}", path.display()))
-                                    .kind(ToastKind::Success),
-                            );
-                            link.rearm(StdioTransport::new(
-                                crate::transport::stdio::Config::engine(Some(
-                                    &path.display().to_string(),
-                                )),
-                            ));
-                        }
-                        Err(why) => {
-                            error.set(Some(why));
-                        }
-                    }
-                }
-                None => {}
-            }
+                    Err(why) => error.set(Some(why)),
+                },
+            );
         }
     };
 
@@ -148,13 +81,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
     let when_refused = connect.clone();
     let refused = move || matches!(when_refused.get(), State::Refused(_));
     show(
-        move || {
-            let shown = matches!(when.get(), State::Refused(_));
-            if shown {
-                poll();
-            }
-            shown
-        },
+        move || matches!(when.get(), State::Refused(_)),
         {
             let path = path.clone();
             let store = Rc::clone(&store);
@@ -162,7 +89,6 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
             let adopt_enter = adopt.clone();
             let installing = installing.clone();
             let copied = copied.clone();
-            let pending = std::rc::Rc::clone(&pending);
             move || {
                 let path = path.clone();
                 let store = Rc::clone(&store);
@@ -170,19 +96,20 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                 let adopt_button = adopt_enter.clone();
                 let installing = installing.clone();
                 let copied = copied.clone();
-                let pending = std::rc::Rc::clone(&pending);
 
                 let use_path = move |value: String| adopt_button(value);
                 let browse = {
                     let path = path.clone();
+                    let error = error.clone();
                     move || {
                         let path = path.clone();
+                        let error = error.clone();
                         crate::file_dialog::show(
                             crate::file_dialog::Dialog::Program,
                             move |picked| match picked {
                                 Ok(Some(picked)) => path.set(picked.to_string_lossy().into_owned()),
                                 Ok(None) => {}
-                                Err(reason) => crate::warn(&reason),
+                                Err(reason) => error.set(Some(reason)),
                             },
                         );
                     }
@@ -201,21 +128,41 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                 };
                 let download = {
                     let installing = installing.clone();
-                    let pending = std::rc::Rc::clone(&pending);
+                    let error = error.clone();
+                    let link = link_check.clone();
+                    let toasts = toasts.clone();
                     move || {
                         if installing.get() {
                             return;
                         }
                         installing.set(true);
-                        let (sender, receiver) = mpsc::channel();
-                        *pending.borrow_mut() = Some(receiver);
-                        std::thread::Builder::new()
-                            .name("kage-engine-download".to_owned())
-                            .spawn(move || {
-                                let _ =
-                                    sender.send(Work::Downloaded(crate::update::install_latest()));
-                            })
-                            .expect("the download thread starts");
+                        let installing = installing.clone();
+                        let error = error.clone();
+                        let link = link.clone();
+                        let toasts = toasts.clone();
+                        crate::background::run(
+                            "kage-engine-download",
+                            crate::update::install_latest,
+                            move |answer| {
+                                installing.set(false);
+                                match answer {
+                                    Ok(path) => {
+                                        let path = path.display().to_string();
+                                        toasts.show_toast(
+                                            Toast::new(format!("Installed {path}"))
+                                                .kind(ToastKind::Success),
+                                        );
+                                        if link.refused() {
+                                            let engine = crate::transport::stdio::Config::engine(
+                                                Some(&path),
+                                            );
+                                            link.rearm(StdioTransport::new(engine));
+                                        }
+                                    }
+                                    Err(why) => error.set(Some(why)),
+                                }
+                            },
+                        );
                     }
                 };
 
@@ -249,7 +196,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                                     move || copied.get() == Some(index)
                                 },
                                 || {
-                                    label("copied")
+                                    label("Copied")
                                         .font_size(10.0)
                                         .text_color(ColorToken::SUCCESS)
                                 },
@@ -317,7 +264,8 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                         {
                             let error = error.clone();
                             move || {
-                                label(error.get().unwrap_or_default())
+                                let error = error.clone();
+                                label(move || error.get().unwrap_or_default())
                                     .font_size(11.0)
                                     .text_color(ColorToken::ERROR)
                             }
@@ -332,15 +280,18 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                             })
                             .align_items(Align::Center)
                             .child(
-                                label(std::env::consts::OS)
+                                label("The newest release for this system")
                                     .grow(1.0)
                                     .text_color(ColorToken::TEXT_MUTED),
                             )
                             .child(
-                                button(if installing.get() {
-                                    "Downloading\u{2026}"
-                                } else {
-                                    "Download"
+                                button(move || {
+                                    let label = if installing.get() {
+                                        "Downloading\u{2026}"
+                                    } else {
+                                        "Download"
+                                    };
+                                    label.to_owned()
                                 })
                                 .cursor(Cursor::Pointer)
                                 .on_press(download),
@@ -360,7 +311,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                                     .grow(1.0)
                                     .text_color(ColorToken::TEXT_MUTED),
                             )
-                            .child(button("Check again").cursor(Cursor::Pointer).on_press(check_again)),
+                            .child(button("Check Again").cursor(Cursor::Pointer).on_press(check_again)),
                     )
                     .child(
                         label(crate::ui::overlays::RELEASE_URL)

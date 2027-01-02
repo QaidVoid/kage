@@ -8,6 +8,8 @@
 /// settings portal.
 pub mod appearance;
 mod assets;
+#[cfg(not(target_arch = "wasm32"))]
+mod background;
 pub mod clock;
 mod cost;
 mod external;

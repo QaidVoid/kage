@@ -275,11 +275,33 @@ fn setup_keeps_the_form_at_a_readable_width_and_scrolls_to_retry() {
         "setup spans the window: {browse:?} {heading:?}"
     );
     scroll_down(&mut app, point(600.0, 220.0));
-    let retry = bounds(&app, "Check again");
+    let retry = bounds(&app, "Check Again");
     assert!(
         retry.y0 >= 0.0 && retry.y1 <= 300.0,
         "retry clipped: {retry:?}"
     );
+}
+
+#[test]
+fn setup_says_why_a_chosen_program_cannot_be_used() {
+    let state = AppState::new(Store::empty());
+    state.connect.set(State::Refused("fixture".to_owned()));
+    state.setup_path.set("/missing/kage".to_owned());
+    let (mut app, _) = mount(state, 1200.0, 800.0, |state| setup_screen(state).into_any());
+    let using = bounds(&app, "Use");
+    click(&mut app, using);
+    let told = |app: &App| {
+        app.semantics_nodes().into_iter().any(|node| {
+            node.value
+                .is_some_and(|text| text.contains("cannot run /missing/kage"))
+        })
+    };
+    let start = std::time::Instant::now();
+    while !told(&app) && start.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.frame();
+    }
+    assert!(told(&app), "the screen never heard back");
 }
 
 #[test]

@@ -34,29 +34,12 @@ impl Dialog {
 /// view that asked is gone by then.
 #[cfg(target_os = "linux")]
 pub(crate) fn show(dialog: Dialog, done: impl FnOnce(Picked) + 'static) {
-    use smudge::core::channel::channel;
-    use smudge::core::reactive::Owner;
-
-    let Some(app) = Owner::app_root() else {
-        return;
-    };
-    let mut done = Some(done);
-    let answer = app.with(|| {
-        channel(move |picked| {
-            if let Some(done) = done.take() {
-                done(picked);
-            }
-        })
-    });
     let parent = smudge::window::handle::portal_parent().unwrap_or_default();
-    std::thread::Builder::new()
-        .name("kage-file-dialog".to_owned())
-        .spawn(move || {
-            let picked = portal::ask(&dialog, &parent)
-                .map_err(|error| format!("the desktop portal shows no file dialog: {error}"));
-            let _ = answer.send(picked);
-        })
-        .expect("the file dialog thread starts");
+    let ask = move || {
+        portal::ask(&dialog, &parent)
+            .map_err(|error| format!("the desktop portal shows no file dialog: {error}"))
+    };
+    crate::background::run("kage-file-dialog", ask, done);
 }
 
 /// Shows `dialog` over the window, waits for the user and passes what they

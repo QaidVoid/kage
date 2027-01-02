@@ -313,6 +313,14 @@ impl PermissionsConfig {
         self
     }
 
+    /// The `permissions` table in `settings`, or the default one.
+    pub(crate) fn of(settings: &Map<String, Value>) -> Self {
+        settings
+            .get("permissions")
+            .and_then(|table| Self::deserialize(table).ok())
+            .unwrap_or_default()
+    }
+
     /// Changes `project`, the settings of a project, so that merging them
     /// over these permissions keeps everything these deny. The project can
     /// still allow what they only ask about.

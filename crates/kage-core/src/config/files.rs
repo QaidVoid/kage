@@ -13,8 +13,6 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use figment::Figment;
-use figment::providers::Serialized;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use stav::{
@@ -172,13 +170,6 @@ impl UserFiles {
         overlay(&mut fields, &self.managed.fields);
         fields
     }
-
-    /// Both files over the defaults.
-    pub(super) fn figment(self) -> Figment {
-        Figment::from(Serialized::defaults(Config::default()))
-            .merge(Serialized::defaults(self.user.fields))
-            .merge(Serialized::defaults(self.managed.fields))
-    }
 }
 
 /// The settings of one user while kage changes them. Every change goes
@@ -208,10 +199,7 @@ impl Edits {
     ///
     /// A value does not fit its setting.
     pub fn config(&self) -> Result<Config> {
-        Ok(Figment::from(Serialized::defaults(Config::default()))
-            .merge(Serialized::defaults(self.visible_user()))
-            .merge(Serialized::defaults(&self.managed))
-            .extract()?)
+        Config::build([self.visible_user(), self.managed.clone()], &[])
     }
 
     /// Sets the entry at `keys` to `value` as a whole, or removes it
@@ -514,7 +502,9 @@ fn remove(fields: &mut Fields, path: &[String]) {
     }
 }
 
-fn overlay(fields: &mut Fields, over: &Fields) {
+/// Puts `over` on top of `fields`. Tables merge, and anything else
+/// replaces what was there.
+pub(crate) fn overlay(fields: &mut Fields, over: &Fields) {
     for (key, value) in over {
         match (fields.get_mut(key), value) {
             (Some(Json::Object(table)), Json::Object(over)) => overlay(table, over),

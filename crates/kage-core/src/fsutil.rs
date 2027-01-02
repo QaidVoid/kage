@@ -583,12 +583,9 @@ pub fn unquote_and_trim(value: &str) -> &str {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 mod tests {
     use super::*;
+    use crate::test_support::in_home;
 
     fn entries(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
@@ -852,12 +849,9 @@ mod tests {
 
     #[test]
     fn tilde_expands_to_home_and_an_unknown_user_stays() {
-        figment::Jail::expect_with(|jail| {
-            let root = jail.directory().to_string_lossy().into_owned();
-            jail.set_env("HOME", root);
-            let home = jail.directory().to_path_buf();
-            assert_eq!(expand_tilde(Path::new("~")), home);
-            assert_eq!(expand_tilde(Path::new("~/a/b")), home.join("a/b"));
+        in_home(|root| {
+            assert_eq!(expand_tilde(Path::new("~")), root);
+            assert_eq!(expand_tilde(Path::new("~/a/b")), root.join("a/b"));
             assert_eq!(
                 expand_tilde(Path::new("~kage-no-such-user/a")),
                 PathBuf::from("~kage-no-such-user/a")
@@ -913,16 +907,13 @@ mod tests {
 
     #[test]
     fn unquote_and_trim_feeds_tilde_expansion() {
-        figment::Jail::expect_with(|jail| {
-            let root = jail.directory().to_string_lossy().into_owned();
-            jail.set_env("HOME", root);
-            let home = jail.directory().to_path_buf();
+        in_home(|root| {
             assert_eq!(unquote_and_trim(" ~/x "), "~/x");
             assert_eq!(
                 expand_tilde(Path::new(unquote_and_trim(" \"~/x\" "))),
-                home.join("x")
+                root.join("x")
             );
-            assert_eq!(expand_tilde(Path::new(unquote_and_trim("~"))), home);
+            assert_eq!(expand_tilde(Path::new(unquote_and_trim("~"))), root);
             assert_eq!(
                 expand_tilde(Path::new(unquote_and_trim("~user/x"))),
                 PathBuf::from("~user/x")

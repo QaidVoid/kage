@@ -748,20 +748,15 @@ pub enum OptionError {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 mod tests {
     use super::*;
-    use crate::test_support::process_globals;
+    use crate::test_support::in_home;
 
     fn load(toml: &str) -> Config {
-        let _globals = process_globals();
         let mut out = None;
-        figment::Jail::expect_with(|jail| {
-            jail.create_file("kage.config.stav", toml)?;
-            out = Some(Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap());
+        in_home(|root| {
+            std::fs::write(root.join("kage.config.stav"), toml)?;
+            out = Some(Config::load(&root.join("kage.config.stav")).unwrap());
             Ok(())
         });
         out.unwrap()
@@ -881,11 +876,14 @@ mod tests {
 
     #[test]
     fn env_override_wins_over_the_file() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file("kage.config.stav", "ui.theme = \"tokyo-night\"\n")?;
-            jail.set_env("KAGE_UI__THEME", "catppuccin-mocha");
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
+                "ui.theme = \"tokyo-night\"\n",
+            )?;
+            let cfg = temp_env::with_var("KAGE_UI__THEME", Some("catppuccin-mocha"), || {
+                Config::load(&root.join("kage.config.stav"))
+            })?;
             let (store, _) = OptionStore::from_config(&cfg);
             assert_eq!(
                 store.get("theme"),
@@ -1254,24 +1252,25 @@ mod tests {
 
     #[test]
     fn saved_options_load_again() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("kage.config.stav");
-        std::fs::write(&path, "ui.mouse = true\n").unwrap();
-        save_options(
-            &path,
-            &[
-                (find("mouse").unwrap(), OptionValue::Bool(false)),
-                (find("editor").unwrap(), OptionValue::Str("vim".into())),
-                (find("agent_max_depth").unwrap(), OptionValue::Int(2)),
-            ],
-        )
-        .unwrap();
-        let cfg = Config::load_raw(&path).unwrap();
-        let (store, errors) = OptionStore::from_config(&cfg);
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(store.get("editor"), Some(&OptionValue::Str("vim".into())));
-        assert_eq!(store.source("editor"), Some(OptionSource::File));
+        in_home(|root| {
+            let path = root.join("kage.config.stav");
+            std::fs::write(&path, "ui.mouse = true\n").unwrap();
+            save_options(
+                &path,
+                &[
+                    (find("mouse").unwrap(), OptionValue::Bool(false)),
+                    (find("editor").unwrap(), OptionValue::Str("vim".into())),
+                    (find("agent_max_depth").unwrap(), OptionValue::Int(2)),
+                ],
+            )
+            .unwrap();
+            let cfg = Config::load_raw(&path).unwrap();
+            let (store, errors) = OptionStore::from_config(&cfg);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(store.get("editor"), Some(&OptionValue::Str("vim".into())));
+            assert_eq!(store.source("editor"), Some(OptionSource::File));
+            Ok(())
+        });
     }
 
     #[test]

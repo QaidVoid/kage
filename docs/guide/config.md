@@ -386,7 +386,7 @@ as `KAGE_TOOLS__SHELL__TIMEOUT_MS=300000` or
 `KAGE_TOOLS__WEB_FETCH__ENABLED=false`.
 
 An MCP tool's `<server>__<tool>` table is the exception: only a file
-can set it. The environment provider splits variable names on `__`, so
+can set it. kage splits variable names on `__`, so
 `KAGE_TOOLS__GITHUB__DELETE_REPOSITORY__ENABLED=false` would arrive as
 `tools.github.delete_repository.enabled`, a table no tool reads. kage
 refuses to start on it rather than leaving the tool enabled, so write
@@ -453,6 +453,10 @@ Configuration is merged lowest-to-highest precedence:
 
 Env vars use `KAGE_` with `__` for nesting, e.g.
 `KAGE_UI__THEME=kage-shadow` overrides `ui.theme`.
+A value that is JSON counts as that value, and any other value is text.
+So `true` is a switch, `300` is a number, and a list needs its quotes:
+`KAGE_PLUGINS__DISABLED='["first", "second"]'`. To give digits as text,
+quote them for JSON too, as in `'"300"'`.
 
 A running kage follows edits to these files. Saving the user config
 reloads the providers and updates the host-authoritative TUI model

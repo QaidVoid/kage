@@ -457,15 +457,12 @@ impl ToolsConfig {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 mod tests {
     use std::fmt::Write as _;
 
     use super::*;
     use crate::config::Config;
+    use crate::test_support::in_home;
 
     fn load(toml: &str) -> Config {
         Config::parse(toml).expect("config parses")
@@ -578,17 +575,13 @@ mod tests {
 
     #[test]
     fn env_overrides_reach_tool_limits() {
-        use figment::Figment;
-        use figment::providers::{Env, Serialized};
-        let _globals = crate::test_support::process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("KAGE_TOOLS__SHELL__TIMEOUT_MS", "5000");
-            jail.set_env("KAGE_TOOLS__WEB_FETCH__ENABLED", "false");
-            jail.set_env("KAGE_TOOLS__MAX_OUTPUT_LINES", "300");
-            let cfg: Config = Figment::new()
-                .merge(Serialized::defaults(Config::default()))
-                .merge(Env::prefixed("KAGE_").split("__"))
-                .extract()?;
+        in_home(|root| {
+            let vars = [
+                ("KAGE_TOOLS__SHELL__TIMEOUT_MS", Some("5000")),
+                ("KAGE_TOOLS__WEB_FETCH__ENABLED", Some("false")),
+                ("KAGE_TOOLS__MAX_OUTPUT_LINES", Some("300")),
+            ];
+            let cfg = temp_env::with_vars(vars, || Config::load(&root.join("none.stav")))?;
             assert_eq!(cfg.tools.shell.timeout_ms, 5000);
             assert_eq!(cfg.tools.output.lines, 300);
             assert!(cfg.tools.disabled().contains("web_fetch"));

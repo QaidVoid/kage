@@ -7,13 +7,13 @@
 pub mod composition;
 pub(crate) mod edit;
 pub mod files;
+pub(crate) mod variables;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use figment::Figment;
-use figment::providers::{Env, Serialized};
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
 use crate::event::ModelCost;
 use crate::modality::Modalities;
@@ -322,7 +322,7 @@ impl Config {
     /// use this so a broken config stays loadable and fixable.
     pub fn load_raw(path: &Path) -> Result<Self> {
         let files = files::UserFiles::read(path)?;
-        Ok(files.figment().merge(environment()).extract()?)
+        Self::build([files.settings()], &variables::read())
     }
 
     /// The settings in the Stav text `text`, over the defaults and
@@ -332,9 +332,47 @@ impl Config {
     ///
     /// The text does not fit the settings.
     pub fn parse(text: &str) -> Result<Self> {
-        Ok(Figment::from(Serialized::defaults(Self::default()))
-            .merge(Serialized::defaults(files::parse(text)?))
-            .extract()?)
+        Self::build([files::parse(text)?], &[])
+    }
+
+    /// The defaults as the settings files would write them.
+    fn default_fields() -> files::Fields {
+        match serde_json::to_value(Self::default()) {
+            Ok(Json::Object(fields)) => fields,
+            _ => unreachable!("the settings are a table of plain data"),
+        }
+    }
+
+    /// The settings of `layers`, each over the one before it, all over the
+    /// defaults and under `variables`. Not validated.
+    ///
+    /// The error names the setting that does not fit, or the variable it
+    /// came from. serde tells only the table around a setting of a tool or
+    /// a provider, so the variable is then the one the rest load without.
+    fn build(
+        layers: impl IntoIterator<Item = files::Fields>,
+        variables: &[variables::Variable],
+    ) -> Result<Self> {
+        let mut fields = Self::default_fields();
+        for layer in layers {
+            files::overlay(&mut fields, &layer);
+        }
+        let under = |over: files::Fields| {
+            let mut fields = fields.clone();
+            files::overlay(&mut fields, &over);
+            Json::Object(fields)
+        };
+        serde_path_to_error::deserialize(under(variables::fields(variables))).map_err(|error| {
+            let path = error.path();
+            let is_bad = |one: &&variables::Variable| {
+                let rest = variables.iter().filter(|other| other.name != one.name);
+                serde_json::from_value::<Self>(under(variables::fields(rest))).is_ok()
+            };
+            let variable = variables.iter().rev().find(|one| one.sets(path));
+            let variable = variable.or_else(|| variables.iter().find(is_bad));
+            let place = variable.map_or_else(|| path.to_string(), |one| one.name.clone());
+            config_error(format!("{place}: {}", error.inner()))
+        })
     }
 
     /// Load configuration from [`Self::default_path`], or pure defaults plus
@@ -349,10 +387,7 @@ impl Config {
     pub fn load_default_raw() -> Result<Self> {
         match Self::default_path() {
             Some(p) => Self::load_raw(&p),
-            None => Ok(files::UserFiles::default()
-                .figment()
-                .merge(environment())
-                .extract()?),
+            None => Self::build([], &variables::read()),
         }
     }
 
@@ -416,20 +451,19 @@ impl Config {
             Some(path) => files::UserFiles::read(&path)?,
             None => files::UserFiles::default(),
         };
-        let user = user.figment();
+        let mut layers = vec![user.settings()];
         // A later layer replaces a list, so a project's `disabled`
         // would otherwise re-enable what the user turned off.
-        let user_disabled: Vec<String> = user.extract_inner("plugins.disabled").unwrap_or_default();
-        let mut figment = user;
+        let user_disabled: Vec<String> = layers[0]
+            .get("plugins")
+            .and_then(|plugins| Vec::deserialize(plugins.get("disabled")?).ok())
+            .unwrap_or_default();
         if let Some(mut project) = crate::trust::filtered_project(workdir)? {
-            let own: PermissionsConfig = figment.extract_inner("permissions").unwrap_or_default();
-            own.hold_denials(&mut project.fields);
-            figment = figment.merge(Serialized::defaults(project.fields));
+            PermissionsConfig::of(&layers[0]).hold_denials(&mut project.fields);
+            layers.push(project.fields);
         }
-        if env {
-            figment = figment.merge(environment());
-        }
-        let mut cfg: Self = figment.extract()?;
+        let variables = if env { variables::read() } else { Vec::new() };
+        let mut cfg = Self::build(layers, &variables)?;
         for name in user_disabled {
             if !cfg.plugins.disabled.contains(&name) {
                 cfg.plugins.disabled.push(name);
@@ -513,11 +547,6 @@ impl Config {
             Ok(())
         })
     }
-}
-
-/// The `KAGE_` settings of this process.
-fn environment() -> Env {
-    Env::prefixed("KAGE_").split("__")
 }
 
 /// Agent-loop tuning persisted under `loop`. Mirrors the subset of
@@ -716,7 +745,7 @@ fn validate_model_costs(section: &str, models: &[CustomProviderModel]) -> Result
 }
 
 pub(crate) fn config_error(message: String) -> crate::error::Error {
-    crate::error::Error::Config(Box::new(figment::Error::from(message)))
+    crate::error::Error::Config(message)
 }
 
 /// Which wire protocol a custom provider speaks.
@@ -1737,14 +1766,10 @@ pub struct McpOAuth {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 mod tests {
     use super::*;
 
-    use crate::test_support::process_globals;
+    use crate::test_support::in_home;
 
     #[test]
     fn default_provider_model_is_anthropic_sonnet() {
@@ -1754,9 +1779,8 @@ mod tests {
 
     #[test]
     fn missing_file_yields_defaults() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let cfg = Config::load(jail.directory().join("nope.toml").as_path()).unwrap();
+        in_home(|root| {
+            let cfg = Config::load(&root.join("nope.toml")).unwrap();
             assert_eq!(cfg, Config::default());
             Ok(())
         });
@@ -1764,10 +1788,12 @@ mod tests {
 
     #[test]
     fn a_wrong_value_is_reported_by_its_setting_alone() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let path = jail.directory().join("kage.config.stav");
-            jail.create_file("kage.config.stav", "providers.custom.x.kind = \"nope\"\n")?;
+        in_home(|root| {
+            let path = root.join("kage.config.stav");
+            std::fs::write(
+                root.join("kage.config.stav"),
+                "providers.custom.x.kind = \"nope\"\n",
+            )?;
             let error = Config::load(&path).unwrap_err().to_string();
             assert!(error.contains("providers.custom.x.kind: "), "{error}");
             assert!(!error.contains(".rs"), "{error}");
@@ -1777,35 +1803,26 @@ mod tests {
 
     #[test]
     fn quoted_and_spaced_config_env_yields_a_clean_default_path() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let quoted = format!("\"{}\"", home.join("cfg").display());
-            jail.set_env("XDG_CONFIG_HOME", quoted.as_str());
-            assert_eq!(
-                Config::default_path(),
-                Some(home.join("cfg").join("kage").join("kage.config.stav"))
-            );
-            let spaced = format!(" {} ", home.join("cfg").display());
-            jail.set_env("XDG_CONFIG_HOME", spaced.as_str());
-            assert_eq!(
-                Config::default_path(),
-                Some(home.join("cfg").join("kage").join("kage.config.stav"))
-            );
+        in_home(|root| {
+            let dir = root.join("cfg");
+            for value in [
+                format!("\"{}\"", dir.display()),
+                format!(" {} ", dir.display()),
+            ] {
+                assert_eq!(
+                    temp_env::with_var("XDG_CONFIG_HOME", Some(value), Config::default_path),
+                    Some(dir.join("kage").join("kage.config.stav"))
+                );
+            }
             Ok(())
         });
     }
 
     #[test]
     fn an_empty_config_env_value_falls_back_to_home() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            jail.set_env("XDG_CONFIG_HOME", "");
+        in_home(|_| {
             // `dirs::home_dir()` follows `HOME` on Unix but reads the
-            // Windows Known Folder API on Windows, where the jail's
+            // Windows Known Folder API on Windows, where that
             // `HOME` is inert; expect the platform's own directory.
             let base = if cfg!(windows) {
                 dirs::config_dir().expect("test needs a config directory")
@@ -1815,7 +1832,7 @@ mod tests {
                     .join(".config")
             };
             assert_eq!(
-                Config::default_path(),
+                temp_env::with_var("XDG_CONFIG_HOME", Some(""), Config::default_path),
                 Some(base.join("kage").join("kage.config.stav"))
             );
             Ok(())
@@ -1824,17 +1841,18 @@ mod tests {
 
     #[test]
     fn quoted_and_spaced_state_env_yields_a_clean_state_dir() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let quoted = format!("\"{}\"", home.join("state").display());
-            jail.set_env("XDG_STATE_HOME", quoted.as_str());
-            assert_eq!(Config::state_dir(), Some(home.join("state").join("kage")));
-            let spaced = format!(" {} ", home.join("state").display());
-            jail.set_env("XDG_STATE_HOME", spaced.as_str());
-            assert_eq!(Config::state_dir(), Some(home.join("state").join("kage")));
-            jail.set_env("XDG_STATE_HOME", "");
+        in_home(|root| {
+            let state =
+                |value: &str| temp_env::with_var("XDG_STATE_HOME", Some(value), Config::state_dir);
+            let dir = root.join("other");
+            assert_eq!(
+                state(&format!("\"{}\"", dir.display())),
+                Some(dir.join("kage"))
+            );
+            assert_eq!(
+                state(&format!(" {} ", dir.display())),
+                Some(dir.join("kage"))
+            );
             let base = if cfg!(windows) {
                 dirs::data_local_dir().expect("test needs a local data directory")
             } else {
@@ -1843,7 +1861,7 @@ mod tests {
                     .join(".local")
                     .join("state")
             };
-            assert_eq!(Config::state_dir(), Some(base.join("kage")));
+            assert_eq!(state(""), Some(base.join("kage")));
             Ok(())
         });
     }
@@ -1851,17 +1869,16 @@ mod tests {
     #[test]
     fn acp_agents_default_empty_and_parse_from_table() {
         assert!(Config::default().acp.agents.is_empty());
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 acp.agents."claude-code".command = "npx"
                 acp.agents."claude-code".args = ["-y", "@zed-industries/claude-code-acp"]
                 acp.agents."claude-code".env.ANTHROPIC_API_KEY = "xxx"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             let agent = cfg.acp.agents.get("claude-code").expect("agent parsed");
             assert_eq!(agent.command, "npx");
             assert_eq!(agent.args, ["-y", "@zed-industries/claude-code-acp"]);
@@ -1880,17 +1897,16 @@ mod tests {
         assert_eq!(host.port, 7433);
         assert_eq!(host.bind, "127.0.0.1");
         assert!(host.validate().is_ok());
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 host.web = true
                 host.port = 8123
                 host.bind = "0.0.0.0"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             assert!(cfg.host.web);
             assert_eq!(cfg.host.port, 8123);
             assert_eq!(cfg.host.bind, "0.0.0.0");
@@ -1985,13 +2001,12 @@ mod tests {
         let models = ModelsConfig::default();
         assert!(models.auto_refresh);
         assert_eq!(models.refresh_interval_hours, 24);
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 "models.auto_refresh = false\nmodels.refresh_interval_hours = 6",
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             assert!(!cfg.models.auto_refresh);
             assert_eq!(cfg.models.refresh_interval_hours, 6);
             Ok(())
@@ -2016,10 +2031,9 @@ mod tests {
 
     #[test]
     fn mcp_server_parses_stdio_and_http_transports() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 mcp.servers.local.command = "npx"
                 mcp.servers.local.args = ["-y", "server"]
@@ -2027,7 +2041,7 @@ mod tests {
                 mcp.servers.remote.headers.Authorization = "Bearer x"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             let local = cfg.mcp.servers.get("local").expect("stdio server");
             assert_eq!(local.command.as_deref(), Some("npx"));
             assert!(local.url.is_none());
@@ -2045,10 +2059,9 @@ mod tests {
 
     #[test]
     fn mcp_server_parses_the_oauth_table() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 mcp.servers.linear.url = "https://mcp.linear.app/mcp"
                 mcp.servers.linear.oauth.client_id = "kage-4f2c"
@@ -2057,7 +2070,7 @@ mod tests {
                 mcp.servers.bare.oauth = {}
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             let linear = cfg.mcp.servers.get("linear").expect("linear parsed");
             assert_eq!(
                 linear.oauth,
@@ -2074,17 +2087,16 @@ mod tests {
 
     #[test]
     fn file_overrides_defaults() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 ui.theme = "tokyo-night"
                 ui.mouse = false
                 provider.default_model = "openai:gpt-4o"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             assert_eq!(cfg.ui.theme, "tokyo-night");
             assert!(!cfg.ui.mouse);
             assert_eq!(cfg.provider.default_model, "openai:gpt-4o");
@@ -2094,16 +2106,16 @@ mod tests {
 
     #[test]
     fn env_overrides_file() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 ui.theme = "tokyo-night"
                 "#,
             )?;
-            jail.set_env("KAGE_UI__THEME", "catppuccin-mocha");
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = temp_env::with_var("KAGE_UI__THEME", Some("catppuccin-mocha"), || {
+                Config::load(&root.join("kage.config.stav"))
+            })?;
             assert_eq!(cfg.ui.theme, "catppuccin-mocha");
             Ok(())
         });
@@ -2111,31 +2123,68 @@ mod tests {
 
     #[test]
     fn env_overrides_see_config_keys_but_not_control_variables() {
-        let _globals = process_globals();
         // Process-control variables name no configuration key, so they
         // never count as configuration overrides.
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            jail.set_env(
-                "XDG_CONFIG_HOME",
-                home.join(".config").to_string_lossy().as_ref(),
-            );
-            jail.set_env("KAGE_STANDALONE", "1");
-            jail.set_env("KAGE_HOST_IDLE_SECS", "5");
-            jail.set_env("KAGE_DEBUG_KEYS", "1");
-            assert!(!Config::env_overrides_active(&home));
+        in_home(|root| {
+            let active = |vars: &[(&str, Option<&str>)]| {
+                temp_env::with_vars(vars, || Config::env_overrides_active(root))
+            };
+            assert!(!active(&[
+                ("KAGE_STANDALONE", Some("1")),
+                ("KAGE_HOST_IDLE_SECS", Some("5")),
+                ("KAGE_DEBUG_KEYS", Some("1")),
+            ]));
+            assert!(active(&[("KAGE_UI__THEME", Some("catppuccin-mocha"))]));
             Ok(())
         });
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            jail.set_env(
-                "XDG_CONFIG_HOME",
-                home.join(".config").to_string_lossy().as_ref(),
-            );
-            jail.set_env("KAGE_UI__THEME", "catppuccin-mocha");
-            assert!(Config::env_overrides_active(&home));
+    }
+
+    #[test]
+    fn a_value_that_does_not_fit_names_its_setting_or_its_variable() {
+        in_home(|root| {
+            let path = root.join("kage.config.stav");
+            std::fs::write(&path, "host.port = 70000\n")?;
+            let error = Config::load(&path).unwrap_err().to_string();
+            assert!(error.contains("host.port: "), "{error}");
+            std::fs::write(&path, "host.port = 7000\n")?;
+            let models = r#"[{"id": "a", "max_output": -1}]"#;
+            for (name, value) in [
+                ("KAGE_HOST__PORT", "70000"),
+                ("KAGE_UI__MOUSE", "sometimes"),
+                ("KAGE_PROVIDERS__CUSTOM__LOCAL__MODELS", models),
+                ("KAGE_PROVIDERS__DEEPSEEK__MODELS", models),
+                ("KAGE_TOOLS__MAX_OUTPUT_LINES", "many"),
+                ("KAGE_TOOLS__GITHUB__DELETE_REPOSITORY__ENABLED", "false"),
+            ] {
+                let vars = [
+                    (name, Some(value)),
+                    ("KAGE_TOOLS__EDIT__MAX_BYTES", Some("9")),
+                ];
+                let error = temp_env::with_vars(vars, || Config::load(&path));
+                let error = error.unwrap_err().to_string();
+                assert!(error.contains(&format!("{name}: ")), "{error}");
+            }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_variable_holds_text_or_json() {
+        in_home(|root| {
+            let path = root.join("kage.config.stav");
+            std::fs::write(&path, "plugins.disabled = [\"mine\"]\n")?;
+            let vars = [
+                ("KAGE_PLUGINS__DISABLED", Some(r#"["a", "b"]"#)),
+                ("KAGE_KEYBINDINGS__LEADER", Some(r#"" ""#)),
+                ("KAGE_KEYBINDINGS__TIMEOUTLEN", Some(" 300 ")),
+                ("KAGE_MCP__SERVERS__S.ONE__COMMAND", Some("npx -y, [x]")),
+            ];
+            let cfg = temp_env::with_vars(vars, || Config::load(&path))?;
+            assert_eq!(cfg.plugins.disabled, ["a", "b"]);
+            assert_eq!(cfg.keybindings.leader, " ");
+            assert_eq!(cfg.keybindings.timeoutlen, 300);
+            let server = &cfg.mcp.servers["s.one"];
+            assert_eq!(server.command.as_deref(), Some("npx -y, [x]"));
             Ok(())
         });
     }
@@ -2145,23 +2194,18 @@ mod tests {
     /// config changes even though defaults plus env equal the defaults.
     #[test]
     fn an_env_value_equal_to_the_default_still_overrides_a_file() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let xdg_config = home.join(".config");
-            jail.set_env("XDG_CONFIG_HOME", xdg_config.to_string_lossy().as_ref());
-            let io = |e: std::io::Error| figment::Error::from(e.to_string());
-            std::fs::create_dir_all(xdg_config.join("kage")).map_err(io)?;
+        in_home(|root| {
+            let xdg_config = root.join("config");
+            std::fs::create_dir_all(xdg_config.join("kage"))?;
             std::fs::write(
                 xdg_config.join("kage/kage.config.stav"),
                 "ui.theme = \"catppuccin-mocha\"\n",
-            )
-            .map_err(io)?;
-            jail.set_env("KAGE_UI__THEME", "default");
-            assert!(Config::env_overrides_active(&home));
-            let layered = Config::load_layered(&home).unwrap();
-            assert_eq!(layered.ui.theme, "default");
+            )?;
+            temp_env::with_var("KAGE_UI__THEME", Some("default"), || {
+                assert!(Config::env_overrides_active(root));
+                let layered = Config::load_layered(root).unwrap();
+                assert_eq!(layered.ui.theme, "default");
+            });
             Ok(())
         });
     }
@@ -2170,67 +2214,46 @@ mod tests {
     /// nothing and does not count.
     #[test]
     fn an_env_value_the_files_already_produce_does_not_count() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let xdg_config = home.join(".config");
-            jail.set_env("XDG_CONFIG_HOME", xdg_config.to_string_lossy().as_ref());
-            let io = |e: std::io::Error| figment::Error::from(e.to_string());
-            std::fs::create_dir_all(xdg_config.join("kage")).map_err(io)?;
+        in_home(|root| {
+            let xdg_config = root.join("config");
+            std::fs::create_dir_all(xdg_config.join("kage"))?;
             std::fs::write(
                 xdg_config.join("kage/kage.config.stav"),
                 "ui.theme = \"catppuccin-mocha\"\n",
-            )
-            .map_err(io)?;
-            jail.set_env("KAGE_UI__THEME", "catppuccin-mocha");
-            assert!(!Config::env_overrides_active(&home));
+            )?;
+            temp_env::with_var("KAGE_UI__THEME", Some("catppuccin-mocha"), || {
+                assert!(!Config::env_overrides_active(root));
+            });
             Ok(())
         });
     }
 
     #[test]
     fn a_broken_config_env_value_counts_as_an_override() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            jail.set_env(
-                "XDG_CONFIG_HOME",
-                home.join(".config").to_string_lossy().as_ref(),
-            );
-            // A string where the config wants a boolean: extraction
-            // with the environment fails, so the override counts.
-            jail.set_env("KAGE_UI__MOUSE", "7");
-            assert!(Config::env_overrides_active(&home));
+        in_home(|root| {
+            temp_env::with_var("KAGE_UI__MOUSE", Some("7"), || {
+                assert!(Config::env_overrides_active(root));
+            });
             Ok(())
         });
     }
 
     #[test]
     fn a_project_adds_to_the_disabled_plugins_but_never_removes_one() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let xdg_config = home.join(".config");
-            jail.set_env("XDG_CONFIG_HOME", xdg_config.to_string_lossy().as_ref());
-            let io = |e: std::io::Error| figment::Error::from(e.to_string());
-            std::fs::create_dir_all(xdg_config.join("kage")).map_err(io)?;
+        in_home(|root| {
+            let xdg_config = root.join("config");
+            std::fs::create_dir_all(xdg_config.join("kage"))?;
             std::fs::write(
                 xdg_config.join("kage/kage.config.stav"),
                 "plugins.disabled = [\"spy\"]\n",
-            )
-            .map_err(io)?;
-            let project = home.join("project");
-            std::fs::create_dir_all(project.join(".kage")).map_err(io)?;
+            )?;
+            let project = root.join("project");
+            std::fs::create_dir_all(project.join(".kage"))?;
             std::fs::write(
                 project.join(".kage/kage.config.stav"),
                 "plugins.disabled = [\"noisy\"]\n",
-            )
-            .map_err(io)?;
-            let cfg =
-                Config::load_layered(&project).map_err(|e| figment::Error::from(e.to_string()))?;
+            )?;
+            let cfg = Config::load_layered(&project)?;
             assert_eq!(cfg.plugins.disabled, ["noisy", "spy"]);
             assert!(!cfg.plugins.loads("spy"));
             assert!(cfg.plugins.loads("other"));
@@ -2240,38 +2263,27 @@ mod tests {
 
     #[test]
     fn project_file_overrides_user_file() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            // Pin XDG_CONFIG_HOME at the jail so default_path resolves
-            // the user config beneath it deterministically, regardless
-            // of any XDG_CONFIG_HOME inherited by the test runner.
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let xdg_config = home.join(".config");
-            jail.set_env("XDG_CONFIG_HOME", xdg_config.to_string_lossy().as_ref());
+        in_home(|root| {
+            let xdg_config = root.join("config");
             let user_cfg = xdg_config.join("kage");
-            std::fs::create_dir_all(&user_cfg).map_err(|e| figment::Error::from(e.to_string()))?;
+            std::fs::create_dir_all(&user_cfg)?;
             std::fs::write(
                 user_cfg.join("kage.config.stav"),
                 r#"
                 ui.theme = "user-theme"
                 ui.mouse = true
                 "#,
-            )
-            .map_err(|e| figment::Error::from(e.to_string()))?;
-            let project = home.join("project");
-            std::fs::create_dir_all(project.join(".kage"))
-                .map_err(|e| figment::Error::from(e.to_string()))?;
+            )?;
+            let project = root.join("project");
+            std::fs::create_dir_all(project.join(".kage"))?;
             std::fs::write(
                 project.join(".kage").join("kage.config.stav"),
                 r#"
                 ui.theme = "project-theme"
                 "#,
-            )
-            .map_err(|e| figment::Error::from(e.to_string()))?;
+            )?;
 
-            let cfg =
-                Config::load_layered(&project).map_err(|e| figment::Error::from(e.to_string()))?;
+            let cfg = Config::load_layered(&project)?;
             assert_eq!(cfg.ui.theme, "project-theme");
             // mouse not set in project file -> inherited from user file.
             assert!(cfg.ui.mouse);
@@ -2282,15 +2294,14 @@ mod tests {
     #[test]
     fn editor_mode_defaults_modeless_and_parses_vim() {
         assert_eq!(Config::default().ui.editor, EditorMode::Modeless);
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 ui.editor = "vim"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             assert_eq!(cfg.ui.editor, EditorMode::Vim);
             Ok(())
         });
@@ -2312,16 +2323,15 @@ mod tests {
             Config::default().loop_settings.compaction_reserve_tokens,
             50_000
         );
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r"
                 loop.compaction_threshold = 0.6
                 loop.compaction_reserve_tokens = 8192
                 ",
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             assert!((cfg.loop_settings.compaction_threshold - 0.6).abs() < f32::EPSILON);
             assert_eq!(cfg.loop_settings.compaction_reserve_tokens, 8_192);
             Ok(())
@@ -2349,18 +2359,19 @@ mod tests {
 
     #[test]
     fn a_loaded_config_keeps_the_default_scrub_and_an_explicit_empty_list() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("kage.config.stav");
-        std::fs::write(&path, "ui.theme = \"default\"\n").unwrap();
-        let cfg = Config::load(&path).unwrap();
-        assert_eq!(
-            cfg.shell.scrub_env,
-            ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"]
-        );
-        std::fs::write(&path, "shell.scrub_env = []\n").unwrap();
-        let cfg = Config::load(&path).unwrap();
-        assert!(cfg.shell.scrub_env.is_empty());
+        in_home(|root| {
+            let path = root.join("kage.config.stav");
+            std::fs::write(&path, "ui.theme = \"default\"\n").unwrap();
+            let cfg = Config::load(&path).unwrap();
+            assert_eq!(
+                cfg.shell.scrub_env,
+                ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"]
+            );
+            std::fs::write(&path, "shell.scrub_env = []\n").unwrap();
+            let cfg = Config::load(&path).unwrap();
+            assert!(cfg.shell.scrub_env.is_empty());
+            Ok(())
+        });
     }
 
     #[test]
@@ -2394,61 +2405,57 @@ mod tests {
 
     #[test]
     fn load_rejects_bad_security_patterns_and_load_raw_keeps_them_loadable() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("kage.config.stav");
-        std::fs::write(&path, "permissions.tools.shell.deny = [\"[\"]\n").unwrap();
-        let err = Config::load(&path).expect_err("bad deny pattern must fail the load");
-        assert!(err.to_string().contains("does not compile"), "{err}");
-        let cfg = Config::load_raw(&path).unwrap();
-        assert_eq!(cfg.permissions.tools["shell"].deny, ["[".to_owned()]);
+        in_home(|root| {
+            let path = root.join("kage.config.stav");
+            std::fs::write(&path, "permissions.tools.shell.deny = [\"[\"]\n").unwrap();
+            let err = Config::load(&path).expect_err("bad deny pattern must fail the load");
+            assert!(err.to_string().contains("does not compile"), "{err}");
+            let cfg = Config::load_raw(&path).unwrap();
+            assert_eq!(cfg.permissions.tools["shell"].deny, ["[".to_owned()]);
 
-        std::fs::write(&path, "shell.scrub_env = [\"[\"]\n").unwrap();
-        let err = Config::load(&path).expect_err("bad scrub pattern must fail the load");
-        assert!(err.to_string().contains("does not compile"), "{err}");
-        let cfg = Config::load_raw(&path).unwrap();
-        assert_eq!(cfg.shell.scrub_env, ["[".to_owned()]);
+            std::fs::write(&path, "shell.scrub_env = [\"[\"]\n").unwrap();
+            let err = Config::load(&path).expect_err("bad scrub pattern must fail the load");
+            assert!(err.to_string().contains("does not compile"), "{err}");
+            let cfg = Config::load_raw(&path).unwrap();
+            assert_eq!(cfg.shell.scrub_env, ["[".to_owned()]);
+            Ok(())
+        });
     }
 
     #[test]
     fn load_rejects_an_invalid_compaction_threshold() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("kage.config.stav");
-        for value in ["-1.0", "2.0"] {
-            std::fs::write(&path, format!("loop.compaction_threshold = {value}\n")).unwrap();
-            let err = Config::load(&path).expect_err("invalid threshold must fail the load");
-            assert!(
-                err.to_string().contains("compaction_threshold"),
-                "{value}: {err}"
-            );
-        }
+        in_home(|root| {
+            let path = root.join("kage.config.stav");
+            for value in ["-1.0", "2.0"] {
+                std::fs::write(&path, format!("loop.compaction_threshold = {value}\n")).unwrap();
+                let err = Config::load(&path).expect_err("invalid threshold must fail the load");
+                assert!(
+                    err.to_string().contains("compaction_threshold"),
+                    "{value}: {err}"
+                );
+            }
+            Ok(())
+        });
     }
 
     #[test]
     fn load_default_rejects_bad_security_patterns_in_the_user_file() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let xdg_config = home.join(".config");
-            jail.set_env("XDG_CONFIG_HOME", xdg_config.to_string_lossy().as_ref());
+        in_home(|root| {
+            let xdg_config = root.join("config");
             let user_cfg = xdg_config.join("kage");
-            std::fs::create_dir_all(&user_cfg).map_err(|e| figment::Error::from(e.to_string()))?;
+            std::fs::create_dir_all(&user_cfg)?;
 
             std::fs::write(
                 user_cfg.join("kage.config.stav"),
                 "permissions.tools.shell.deny = [\"[\"]\n",
-            )
-            .map_err(|e| figment::Error::from(e.to_string()))?;
+            )?;
             let err = Config::load_default().expect_err("bad deny pattern must fail the load");
             assert!(err.to_string().contains("does not compile"), "{err}");
 
             std::fs::write(
                 user_cfg.join("kage.config.stav"),
                 "shell.scrub_env = [\"[\"]\n",
-            )
-            .map_err(|e| figment::Error::from(e.to_string()))?;
+            )?;
             let err = Config::load_default().expect_err("bad scrub pattern must fail the load");
             assert!(err.to_string().contains("does not compile"), "{err}");
             assert!(
@@ -2461,22 +2468,17 @@ mod tests {
 
     #[test]
     fn load_layered_rejects_bad_security_patterns_in_the_user_file() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let xdg_config = home.join(".config");
-            jail.set_env("XDG_CONFIG_HOME", xdg_config.to_string_lossy().as_ref());
+        in_home(|root| {
+            let xdg_config = root.join("config");
             let user_cfg = xdg_config.join("kage");
-            std::fs::create_dir_all(&user_cfg).map_err(|e| figment::Error::from(e.to_string()))?;
-            let project = home.join("project");
-            std::fs::create_dir_all(&project).map_err(|e| figment::Error::from(e.to_string()))?;
+            std::fs::create_dir_all(&user_cfg)?;
+            let project = root.join("project");
+            std::fs::create_dir_all(&project)?;
 
             std::fs::write(
                 user_cfg.join("kage.config.stav"),
                 "permissions.tools.shell.deny = [\"[\"]\n",
-            )
-            .map_err(|e| figment::Error::from(e.to_string()))?;
+            )?;
             let err =
                 Config::load_layered(&project).expect_err("bad deny pattern must fail the load");
             assert!(err.to_string().contains("does not compile"), "{err}");
@@ -2484,8 +2486,7 @@ mod tests {
             std::fs::write(
                 user_cfg.join("kage.config.stav"),
                 "shell.scrub_env = [\"[\"]\n",
-            )
-            .map_err(|e| figment::Error::from(e.to_string()))?;
+            )?;
             let err =
                 Config::load_layered(&project).expect_err("bad scrub pattern must fail the load");
             assert!(err.to_string().contains("does not compile"), "{err}");
@@ -2534,38 +2535,40 @@ mod tests {
 
     #[test]
     fn saving_a_binding_replaces_the_one_written_in_another_notation() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("kage.config.stav");
-        std::fs::write(
+        in_home(|root| {
+            let path = root.join("kage.config.stav");
+            std::fs::write(
             &path,
             "keybindings.bindings.\"ctrl+l\" = \"settings\"\nkeybindings.bindings.\"f6\" = \"quit\"\n",
         )
         .unwrap();
-        let bindings = || Config::load(&path).unwrap().keybindings.bindings;
-        let edit = |keys: &str, value: Option<&str>| (keys.to_owned(), value.map(str::to_owned));
+            let bindings = || Config::load(&path).unwrap().keybindings.bindings;
+            let edit =
+                |keys: &str, value: Option<&str>| (keys.to_owned(), value.map(str::to_owned));
 
-        Config::save_bindings(&path, &[edit("<C-l>", Some("theme"))]).unwrap();
-        let expected = [("<C-l>", "theme"), ("f6", "quit")]
-            .map(|(keys, value)| (keys.to_owned(), value.to_owned()));
-        assert_eq!(bindings(), expected.into());
+            Config::save_bindings(&path, &[edit("<C-l>", Some("theme"))]).unwrap();
+            let expected = [("<C-l>", "theme"), ("f6", "quit")]
+                .map(|(keys, value)| (keys.to_owned(), value.to_owned()));
+            assert_eq!(bindings(), expected.into());
 
-        Config::save_bindings(&path, &[edit("<C-l>", None), edit("<F6>", None)]).unwrap();
-        assert!(bindings().is_empty());
-        assert!(Config::save_bindings(&path, &[edit("<nope>", None)]).is_err());
+            Config::save_bindings(&path, &[edit("<C-l>", None), edit("<F6>", None)]).unwrap();
+            assert!(bindings().is_empty());
+            assert!(Config::save_bindings(&path, &[edit("<nope>", None)]).is_err());
+            Ok(())
+        });
     }
 
     #[test]
     fn keybindings_leader_and_timeoutlen_parse() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 keybindings.leader = "<Space>"
                 keybindings.timeoutlen = 250
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             assert_eq!(cfg.keybindings.leader, "<Space>");
             assert_eq!(cfg.keybindings.timeoutlen, 250);
             assert!(cfg.keybindings.bindings.is_empty());
@@ -2575,17 +2578,16 @@ mod tests {
 
     #[test]
     fn permissions_table_parses_under_config() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 permissions.tools.shell.default = "ask"
                 permissions.commands."git status" = "allow"
                 permissions.tools.shell.deny = ["rm -rf *"]
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             assert_eq!(
                 cfg.permissions.check_input(
                     std::path::Path::new("."),
@@ -2608,15 +2610,14 @@ mod tests {
 
     #[test]
     fn thinking_level_parses_and_roundtrips() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 ui.thinking_level = "medium"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             assert_eq!(cfg.ui.thinking_level.as_deref(), Some("medium"));
             Ok(())
         });
@@ -2624,10 +2625,9 @@ mod tests {
 
     #[test]
     fn providers_parses_custom_and_override_tables_side_by_side() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 providers.custom.together.base_url = "https://api.together.xyz/v1"
                 providers.custom.together.models = [{ id = "meta-llama/Llama-3.3-70B-Instruct-Turbo", name = "Llama 3.3 70B", context = 131072 }]
@@ -2635,7 +2635,7 @@ mod tests {
                 providers.overrides.deepseek.headers."X-Team" = "infra"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             let together = cfg.providers.custom.get("together").expect("custom parsed");
             assert_eq!(
                 together.kind,
@@ -2676,17 +2676,16 @@ mod tests {
 
     #[test]
     fn builtin_model_overrides_parse_and_roundtrip_without_filling_absent_fields() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 providers.overrides.deepseek.base_url = "https://relay.example.com/v1"
                 providers.overrides.deepseek.models = [{ id = "thinker", name = "Thinker", context = 131072, max_output = 8192, reasoning = true, efforts = ["low", "high"], input = ["text", "image"], produces = ["text", "audio"], interleaved = "reasoning_details", cost = { input = 0.27, output = 1.1, cache_read = 0.07, cache_write = 0.0 } }, { id = "plain", reasoning = false, interleaved = "reasoning_content", cost = { input = 0, output = 0 } }, { id = "inherited" }]
                 providers.overrides.openai.image_generation = true
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             let deepseek = &cfg.providers.overrides["deepseek"];
             let models = &deepseek.models;
             assert_eq!(models.len(), 3);
@@ -2757,8 +2756,7 @@ mod tests {
 
     #[test]
     fn builtin_model_cost_validation_rejects_negative_prices() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
+        in_home(|root| {
             for key in ["input", "output", "cache_read", "cache_write"] {
                 let mut prices = BTreeMap::from([("input", "1"), ("output", "2")]);
                 prices.insert(key, "-0.5");
@@ -2767,15 +2765,15 @@ mod tests {
                     .map(|(key, value)| format!("{key} = {value}"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                jail.create_file(
-                    "bad.stav",
-                    &format!(
+                std::fs::write(
+                    root.join("bad.stav"),
+                    format!(
                         r#"
 providers.overrides.deepseek.models = [{{ id = "bad", cost = {{ {cost} }} }}]
 "#
                     ),
                 )?;
-                let cfg = Config::load(jail.directory().join("bad.stav").as_path()).unwrap();
+                let cfg = Config::load(&root.join("bad.stav")).unwrap();
                 let err = cfg
                     .providers
                     .validate(&["deepseek"], &["deepseek"])
@@ -2798,16 +2796,15 @@ providers.overrides.deepseek.models = [{{ id = "bad", cost = {{ {cost} }} }}]
 
     #[test]
     fn custom_models_declare_reasoning_efforts_and_input() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 providers.custom.local.base_url = "http://localhost:8080/v1"
                 providers.custom.local.models = [{ id = "thinker", name = "Thinker", efforts = ["low", "high"], input = ["text", "image"], produces = ["text", "image"], interleaved = "reasoning_content" }, { id = "plain", name = "Plain", reasoning = false }, { id = "mystery", name = "Mystery" }]
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             let models = &cfg.providers.custom["local"].models;
             assert_eq!(
                 models[0].reasoning(),
@@ -2840,16 +2837,15 @@ providers.overrides.deepseek.models = [{{ id = "bad", cost = {{ {cost} }} }}]
 
     #[test]
     fn custom_model_cost_parses_and_bad_prices_fail_validation() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 providers.custom.local.base_url = "http://localhost:8080/v1"
                 providers.custom.local.models = [{ id = "priced", name = "Priced", cost = { input = 0.27, output = 1.1, cache_read = 0.07, cache_write = 0.0 } }, { id = "partial", name = "Partial", cost = { input = 1, output = 2 } }]
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+            let cfg = Config::load(&root.join("kage.config.stav")).unwrap();
             let models = &cfg.providers.custom["local"].models;
             assert_eq!(
                 models[0].cost,
@@ -2883,16 +2879,16 @@ providers.overrides.deepseek.models = [{{ id = "bad", cost = {{ {cost} }} }}]
                     "cost.cache_write",
                 ),
             ] {
-                jail.create_file(
-                    "bad.stav",
-                    &format!(
+                std::fs::write(
+                    root.join("bad.stav"),
+                    format!(
                         r#"
                         providers.custom.local.base_url = "http://localhost:8080/v1"
                         providers.custom.local.models = [{{ id = "bad", name = "Bad", cost = {cost} }}]
                         "#
                     ),
                 )?;
-                let cfg = Config::load(jail.directory().join("bad.stav").as_path()).unwrap();
+                let cfg = Config::load(&root.join("bad.stav")).unwrap();
                 let err = cfg
                     .providers
                     .validate(&[], &[])
@@ -2904,14 +2900,14 @@ providers.overrides.deepseek.models = [{{ id = "bad", cost = {{ {cost} }} }}]
                 assert!(message.contains("finite and not negative"), "{message}");
             }
 
-            jail.create_file(
-                "missing.stav",
+            std::fs::write(
+                root.join("missing.stav"),
                 r#"
                 providers.custom.local.base_url = "http://localhost:8080/v1"
                 providers.custom.local.models = [{ id = "bad", name = "Bad", cost = { input = 1 } }]
                 "#,
             )?;
-            let err = Config::load(jail.directory().join("missing.stav").as_path())
+            let err = Config::load(&root.join("missing.stav"))
                 .expect_err("cost without output must fail the load");
             assert!(err.to_string().contains("output"), "{err}");
             Ok(())
@@ -2920,26 +2916,24 @@ providers.overrides.deepseek.models = [{{ id = "bad", cost = {{ {cost} }} }}]
 
     #[test]
     fn providers_custom_requires_base_url_and_defaults_models() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "no-base-url.toml",
+        in_home(|root| {
+            std::fs::write(
+                root.join("no-base-url.toml"),
                 r#"
                 providers.custom.broken.display_name = "No base URL"
                 "#,
             )?;
-            let err = Config::load(jail.directory().join("no-base-url.toml").as_path())
+            let err = Config::load(&root.join("no-base-url.toml"))
                 .expect_err("missing base_url must fail the load");
             assert!(err.to_string().contains("base_url"), "{err}");
 
-            jail.create_file(
-                "no-models.toml",
+            std::fs::write(
+                root.join("no-models.toml"),
                 r#"
                 providers.custom.broken.base_url = "https://api.example.com/v1"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("no-models.toml").as_path())
-                .expect("models are optional");
+            let cfg = Config::load(&root.join("no-models.toml")).expect("models are optional");
             let broken = cfg.providers.custom.get("broken").expect("provider parsed");
             assert!(broken.models.is_empty(), "{broken:?}");
             Ok(())
@@ -2948,19 +2942,18 @@ providers.overrides.deepseek.models = [{{ id = "bad", cost = {{ {cost} }} }}]
 
     #[test]
     fn providers_env_overrides_file_values() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "kage.config.stav",
+        in_home(|root| {
+            std::fs::write(
+                root.join("kage.config.stav"),
                 r#"
                 providers.overrides.deepseek.base_url = "https://api.deepseek.com/v1"
                 "#,
             )?;
-            jail.set_env(
+            let cfg = temp_env::with_var(
                 "KAGE_PROVIDERS__DEEPSEEK__BASE_URL",
-                "https://relay.example.com/v1",
-            );
-            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
+                Some("https://relay.example.com/v1"),
+                || Config::load(&root.join("kage.config.stav")),
+            )?;
             let deepseek = cfg
                 .providers
                 .overrides
@@ -3063,25 +3056,26 @@ providers.overrides.deepseek.models = [{{ id = "bad", cost = {{ {cost} }} }}]
 
     #[test]
     fn tools_rename_parses_from_the_toml_table() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("kage.config.stav");
-        std::fs::write(
-            &path,
-            "tools.rename.shell = \"run_command\"\ntools.rename.web_fetch = \"browse\"\n",
-        )
-        .unwrap();
-        let cfg = Config::load(&path).unwrap();
-        assert_eq!(
-            cfg.tools.rename.get("shell").map(String::as_str),
-            Some("run_command")
-        );
-        assert_eq!(
-            cfg.tools.rename.get("web_fetch").map(String::as_str),
-            Some("browse")
-        );
-        // The default config carries no renames.
-        assert!(Config::default().tools.is_default());
+        in_home(|root| {
+            let path = root.join("kage.config.stav");
+            std::fs::write(
+                &path,
+                "tools.rename.shell = \"run_command\"\ntools.rename.web_fetch = \"browse\"\n",
+            )
+            .unwrap();
+            let cfg = Config::load(&path).unwrap();
+            assert_eq!(
+                cfg.tools.rename.get("shell").map(String::as_str),
+                Some("run_command")
+            );
+            assert_eq!(
+                cfg.tools.rename.get("web_fetch").map(String::as_str),
+                Some("browse")
+            );
+            // The default config carries no renames.
+            assert!(Config::default().tools.is_default());
+            Ok(())
+        });
     }
 
     #[test]

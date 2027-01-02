@@ -333,8 +333,7 @@ fn explain_values(path: Option<&str>) -> Result<(), String> {
             dropped.join(", ")
         );
     }
-    let environment =
-        Environment::capture().map_err(|_| "cannot decode the KAGE_ overrides".to_owned())?;
+    let environment = Environment::capture();
     let known = crate::providers::known_providers();
     let builtin: Vec<&str> = known.iter().filter(|p| !p.custom).map(|p| p.id).collect();
     let overridable: Vec<&str> = known

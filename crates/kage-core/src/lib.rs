@@ -74,16 +74,25 @@ pub use tool_spec::ToolSpec;
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::sync::{Mutex, MutexGuard};
+    use std::error::Error;
+    use std::path::Path;
 
-    /// Serializes tests that touch figment's process-global state.
-    /// `Jail` mutates the process cwd, and `jail.set_env` mutates the
-    /// process environment, which every config load observes.
-    static PROCESS_GLOBALS: Mutex<()> = Mutex::new(());
+    /// What a test that reads and writes files returns.
+    pub(crate) type Tested<T = ()> = Result<T, Box<dyn Error>>;
 
-    pub(crate) fn process_globals() -> MutexGuard<'static, ()> {
-        PROCESS_GLOBALS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// Runs `test` with an empty home directory, which it gets the path
+    /// of. Settings are in `config` and state is in `state` there.
+    ///
+    /// Tests that change the environment take turns, here and in
+    /// [`temp_env`].
+    pub(crate) fn in_home(test: impl FnOnce(&Path) -> Tested) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let vars = [
+            ("HOME", Some(root.clone())),
+            ("XDG_CONFIG_HOME", Some(root.join("config"))),
+            ("XDG_STATE_HOME", Some(root.join("state"))),
+        ];
+        temp_env::with_vars(vars, || test(&root)).unwrap();
     }
 }

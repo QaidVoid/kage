@@ -783,7 +783,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let check = run_check_config(dir.path());
         // A workdir with no `.kage/kage.config.stav` should fall through
-        // to figment defaults; that's an OK row.
+        // to the defaults; that's an OK row.
         assert_eq!(check.status, Status::Ok);
         assert!(check.body.contains("default") || check.body.contains("kage.config.stav"));
     }

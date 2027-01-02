@@ -60,7 +60,6 @@ syntect = { version = "5.3.0", default-features = false, features = [
 chrono = { version = "0.4.45", features = ["serde"] }
 crossbeam-channel = "0.5.17"
 dirs = "7.0.0"
-figment = { version = "0.10.19", features = ["env"] }
 getrandom = "0.4.3"
 globset = "0.4.20"
 grep = "0.4.1"
@@ -85,6 +84,7 @@ sha2 = "0.11.0"
 signal-hook = "0.4.4"
 similar = "3.2.0"
 stav = { version = "=0.8.0", default-features = false }
+temp-env = "0.3.6"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 toml = "1.1.6"

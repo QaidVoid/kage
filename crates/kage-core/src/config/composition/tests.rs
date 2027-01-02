@@ -1,9 +1,7 @@
-use figment::Figment;
 use serde_json::json;
 
 use super::*;
 use crate::permissions::PermissionAction;
-use crate::test_support::process_globals;
 
 fn fields(value: Value) -> Fields {
     serde_json::from_value(value).unwrap()
@@ -15,6 +13,15 @@ fn written(text: &str) -> crate::config::files::Document {
     let path = dir.path().join("kage.config.stav");
     std::fs::write(&path, text).unwrap();
     crate::config::files::read(&path).unwrap().unwrap()
+}
+
+/// The overrides a process with `vars` in its environment reads.
+fn captured(vars: &[(&str, &str)]) -> Environment {
+    let vars: Vec<_> = vars
+        .iter()
+        .map(|(name, value)| (name, Some(value)))
+        .collect();
+    temp_env::with_vars(vars, Environment::capture)
 }
 
 fn resolve(layers: &Layers, env: Value) -> Result<Resolved, Error> {
@@ -62,10 +69,7 @@ fn supported_settings_match_the_complete_native_snapshot() {
         models.auto_refresh = false
     "#;
     let document = written(text);
-    let golden: Config = Figment::from(Serialized::defaults(Config::default()))
-        .merge(Serialized::defaults(&document.fields))
-        .extract()
-        .unwrap();
+    let golden = Config::parse(text).unwrap();
     let layers = Layers {
         user: document.fields,
         ..Layers::default()
@@ -327,46 +331,32 @@ fn model_intent_distinguishes_explicit_defaults_project_and_session() {
 }
 
 #[test]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 fn process_overrides_compare_effective_results_and_fail_conservatively() {
-    let _globals = process_globals();
-    figment::Jail::expect_with(|jail| {
-        let load =
-            |layers: &Layers| Environment::capture().and_then(|env| layers.resolve(&env, &[], &[]));
-        let mut layers = Layers::default();
-        jail.set_env("KAGE_STANDALONE", "1");
-        jail.set_env("KAGE_HOST_IDLE_SECS", "7");
-        assert!(!env_overrides_active(&load(&layers)));
-        jail.set_env("KAGE_UI__MOUSE", "true");
-        let same = load(&layers);
-        assert!(!env_overrides_active(&same));
-        assert_eq!(same.unwrap().origin(&["ui", "mouse"]), Origin::Environment);
-        layers.user = fields(json!({"ui":{"mouse":false}}));
-        let changed = load(&layers);
-        assert!(env_overrides_active(&changed));
-        assert!(changed.unwrap().config.ui.mouse);
-        jail.set_env("KAGE_UI__MOUSE", "7");
-        let broken = load(&layers);
-        assert!(env_overrides_active(&broken));
-        assert!(broken.is_err());
-        jail.set_env("KAGE_UI__MOUSE", "true");
-        layers.user = fields(json!({"agents":{"max_depth":-1}}));
-        assert!(load(&layers).is_err());
-        jail.set_env("KAGE_AGENTS__MAX_DEPTH", "2");
-        let repaired = load(&layers);
-        assert!(env_overrides_active(&repaired));
-        assert_eq!(repaired.unwrap().config.agents.max_depth, 2);
-        jail.set_env("KAGE_PLUGINS__ENABLED", "[]");
-        layers.user = fields(json!({"plugins":{"enabled":["keep"]}}));
-        assert!(matches!(
-            load(&layers),
-            Err(Error::Restriction(Origin::Environment))
-        ));
-        Ok(())
-    });
+    let load = |layers: &Layers, vars: &[(&str, &str)]| layers.resolve(&captured(vars), &[], &[]);
+    let mut layers = Layers::default();
+    let controls = [("KAGE_STANDALONE", "1"), ("KAGE_HOST_IDLE_SECS", "7")];
+    assert!(!env_overrides_active(&load(&layers, &controls)));
+    let mouse = [("KAGE_UI__MOUSE", "true")];
+    let same = load(&layers, &mouse);
+    assert!(!env_overrides_active(&same));
+    assert_eq!(same.unwrap().origin(&["ui", "mouse"]), Origin::Environment);
+    layers.user = fields(json!({"ui":{"mouse":false}}));
+    let changed = load(&layers, &mouse);
+    assert!(env_overrides_active(&changed));
+    assert!(changed.unwrap().config.ui.mouse);
+    let broken = load(&layers, &[("KAGE_UI__MOUSE", "7")]);
+    assert!(env_overrides_active(&broken));
+    assert!(broken.is_err());
+    layers.user = fields(json!({"agents":{"max_depth":-1}}));
+    assert!(load(&layers, &mouse).is_err());
+    let repaired = load(&layers, &[("KAGE_AGENTS__MAX_DEPTH", "2")]);
+    assert!(env_overrides_active(&repaired));
+    assert_eq!(repaired.unwrap().config.agents.max_depth, 2);
+    layers.user = fields(json!({"plugins":{"enabled":["keep"]}}));
+    assert!(matches!(
+        load(&layers, &[("KAGE_PLUGINS__ENABLED", "[]")]),
+        Err(Error::Restriction(Origin::Environment))
+    ));
 }
 
 #[test]
@@ -493,66 +483,66 @@ fn model_origins_follow_effective_set_indices_without_erasing_empty_fields() {
 }
 
 #[test]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 fn range_repairs_are_material_but_bad_authority_and_wrong_types_are_not_repaired() {
-    let _globals = process_globals();
-    figment::Jail::expect_with(|jail| {
-        let mut layers = Layers {
-            user: fields(json!({
-                "mcp":{"servers":{"fixture":{"url":"https://fixture.invalid","startup_timeout_secs":-1}}},
-                "tools":{"edit":{"max_bytes":-1},"web_fetch":{"max_redirects":4_294_967_296_u64}},
-                "providers":{"native":{"models":[{"id":"m","max_output":4_294_967_296_u64}]}}
-            })),
-            ..Layers::default()
-        };
-        let load = |layers: &Layers| {
-            Environment::capture().and_then(|env| layers.resolve(&env, &["native"], &["native"]))
-        };
-        assert!(load(&layers).is_err());
-        jail.set_env("KAGE_MCP__SERVERS__FIXTURE__STARTUP_TIMEOUT_SECS", "2");
-        jail.set_env("KAGE_TOOLS__EDIT__MAX_BYTES", "1200");
-        jail.set_env("KAGE_TOOLS__WEB_FETCH__MAX_REDIRECTS", "3");
-        jail.set_env(
+    let mut layers = Layers {
+        user: fields(json!({
+            "mcp":{"servers":{"fixture":{"url":"https://fixture.invalid","startup_timeout_secs":-1}}},
+            "tools":{"edit":{"max_bytes":-1},"web_fetch":{"max_redirects":4_294_967_296_u64}},
+            "providers":{"native":{"models":[{"id":"m","max_output":4_294_967_296_u64}]}}
+        })),
+        ..Layers::default()
+    };
+    let load = |layers: &Layers, vars: &[(&str, &str)]| {
+        layers.resolve(&captured(vars), &["native"], &["native"])
+    };
+    assert!(load(&layers, &[]).is_err());
+    let mut vars = vec![
+        ("KAGE_MCP__SERVERS__FIXTURE__STARTUP_TIMEOUT_SECS", "2"),
+        ("KAGE_TOOLS__WEB_FETCH__MAX_REDIRECTS", "3"),
+        (
             "KAGE_PROVIDERS__NATIVE__MODELS",
-            r#"[{id="m",max_output=2048}]"#,
-        );
-        let repaired = load(&layers).unwrap();
-        assert!(repaired.env_changes);
-        assert_eq!(
-            repaired.config.mcp.servers["fixture"].startup_timeout_secs,
-            Some(2)
-        );
-        assert_eq!(repaired.config.tools.edit.max_bytes, 1200);
-        assert_eq!(repaired.config.tools.web_fetch.max_redirects, 3);
-        assert_eq!(
-            repaired.config.providers.overrides["native"].models[0].max_output,
-            Some(2048)
-        );
-        for path in [
-            &["mcp", "servers", "fixture", "startup_timeout_secs"][..],
-            &["tools", "edit", "max_bytes"],
-            &["tools", "web_fetch", "max_redirects"],
-            &["providers", "native", "models", "0", "max_output"],
-        ] {
-            assert_eq!(repaired.origin(path), Origin::Environment);
-        }
-        jail.set_env("KAGE_TOOLS__EDIT__MAX_BYTES", "invalid");
-        assert!(env_overrides_active(&load(&layers)));
-        assert!(load(&layers).is_err());
-        jail.set_env("KAGE_TOOLS__EDIT__MAX_BYTES", "1200");
-        layers.user = fields(json!({"tools":{"edit":{"max_bytes":"1200"}}}));
-        assert!(matches!(
-            load(&layers),
-            Err(Error::Unsupported(Origin::User))
-        ));
-        layers.user = fields(json!({"permissions":{"tools":{"shell":{"deny":["[invalid"]}}}}));
-        jail.set_env("KAGE_PERMISSIONS__TOOLS__SHELL__DENY", "[]");
-        assert!(matches!(load(&layers), Err(Error::Policy(Origin::User))));
-        Ok(())
-    });
+            r#"[{"id": "m", "max_output": 2048}]"#,
+        ),
+        ("KAGE_TOOLS__EDIT__MAX_BYTES", "1200"),
+    ];
+    let repaired = load(&layers, &vars).unwrap();
+    assert!(repaired.env_changes);
+    assert_eq!(
+        repaired.config.mcp.servers["fixture"].startup_timeout_secs,
+        Some(2)
+    );
+    assert_eq!(repaired.config.tools.edit.max_bytes, 1200);
+    assert_eq!(repaired.config.tools.web_fetch.max_redirects, 3);
+    assert_eq!(
+        repaired.config.providers.overrides["native"].models[0].max_output,
+        Some(2048)
+    );
+    for path in [
+        &["mcp", "servers", "fixture", "startup_timeout_secs"][..],
+        &["tools", "edit", "max_bytes"],
+        &["tools", "web_fetch", "max_redirects"],
+        &["providers", "native", "models", "0", "max_output"],
+    ] {
+        assert_eq!(repaired.origin(path), Origin::Environment);
+    }
+    let (edit, _) = vars.pop().unwrap();
+    vars.push((edit, "invalid"));
+    let broken = load(&layers, &vars);
+    assert!(env_overrides_active(&broken));
+    assert!(broken.is_err());
+    vars.pop();
+    vars.push((edit, "1200"));
+    layers.user = fields(json!({"tools":{"edit":{"max_bytes":"1200"}}}));
+    assert!(matches!(
+        load(&layers, &vars),
+        Err(Error::Unsupported(Origin::User))
+    ));
+    layers.user = fields(json!({"permissions":{"tools":{"shell":{"deny":["[invalid"]}}}}));
+    vars.push(("KAGE_PERMISSIONS__TOOLS__SHELL__DENY", "[]"));
+    assert!(matches!(
+        load(&layers, &vars),
+        Err(Error::Policy(Origin::User))
+    ));
 }
 
 #[test]
@@ -631,46 +621,39 @@ fn a_later_layer_can_complete_partial_endpoint_records() {
 }
 
 #[test]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 fn endpoint_comparison_validates_with_and_without_real_environment() {
-    let _globals = process_globals();
-    figment::Jail::expect_with(|jail| {
-        let mut layers = Layers {
-            user: fields(json!({
-                "mcp":{"servers":{"local":{}}},
-                "acp":{"agents":{"helper":{"command":" "}}}
-            })),
-            ..Layers::default()
-        };
-        let load =
-            |layers: &Layers| Environment::capture().and_then(|env| layers.resolve(&env, &[], &[]));
-        assert!(matches!(load(&layers), Err(Error::McpTransport)));
-        jail.set_env("KAGE_MCP__SERVERS__LOCAL__URL", "https://fixture.invalid");
-        assert!(matches!(load(&layers), Err(Error::AcpCommand)));
-        jail.set_env("KAGE_ACP__AGENTS__HELPER__COMMAND", "fixture-helper");
-        let repaired = load(&layers).unwrap();
-        assert!(repaired.env_changes);
-        assert_eq!(
-            repaired.origin(&["mcp", "servers", "local", "url"]),
-            Origin::Environment
-        );
-        assert_eq!(
-            repaired.origin(&["acp", "agents", "helper", "command"]),
-            Origin::Environment
-        );
-        assert_eq!(
-            repaired.config.acp.agents["helper"].command,
-            "fixture-helper"
-        );
-        layers.user = fields(json!({"mcp":{"servers":{"local":{"command":"good"}}}}));
-        let invalid = load(&layers);
-        assert!(env_overrides_active(&invalid));
-        assert!(matches!(invalid, Err(Error::McpTransport)));
-        Ok(())
-    });
+    let mut layers = Layers {
+        user: fields(json!({
+            "mcp":{"servers":{"local":{}}},
+            "acp":{"agents":{"helper":{"command":" "}}}
+        })),
+        ..Layers::default()
+    };
+    let load = |layers: &Layers, vars: &[(&str, &str)]| layers.resolve(&captured(vars), &[], &[]);
+    let vars = [
+        ("KAGE_MCP__SERVERS__LOCAL__URL", "https://fixture.invalid"),
+        ("KAGE_ACP__AGENTS__HELPER__COMMAND", "fixture-helper"),
+    ];
+    assert!(matches!(load(&layers, &[]), Err(Error::McpTransport)));
+    assert!(matches!(load(&layers, &vars[..1]), Err(Error::AcpCommand)));
+    let repaired = load(&layers, &vars).unwrap();
+    assert!(repaired.env_changes);
+    assert_eq!(
+        repaired.origin(&["mcp", "servers", "local", "url"]),
+        Origin::Environment
+    );
+    assert_eq!(
+        repaired.origin(&["acp", "agents", "helper", "command"]),
+        Origin::Environment
+    );
+    assert_eq!(
+        repaired.config.acp.agents["helper"].command,
+        "fixture-helper"
+    );
+    layers.user = fields(json!({"mcp":{"servers":{"local":{"command":"good"}}}}));
+    let invalid = load(&layers, &vars);
+    assert!(env_overrides_active(&invalid));
+    assert!(matches!(invalid, Err(Error::McpTransport)));
 }
 
 #[test]

@@ -80,164 +80,126 @@ pub fn logo_url(id: &str) -> String {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 mod tests {
     use super::*;
 
-    use crate::test_support::process_globals;
+    /// Runs `test` with the catalog at `url`.
+    fn at(url: &str, test: impl FnOnce()) {
+        temp_env::with_var(CATALOG_URL_ENV, Some(url), test);
+    }
 
     #[test]
     fn an_http_catalog_yields_the_origin_a_page_may_fetch() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            // The test runner may itself export an override; pin it.
-            jail.set_env(CATALOG_URL_ENV, CATALOG_URL);
+        at(CATALOG_URL, || {
             assert_eq!(
                 catalog_origin(),
                 Some("https://models.kage.qaidvoid.dev".to_owned())
             );
-            Ok(())
         });
     }
 
     #[test]
     fn only_the_origin_is_allowed_and_a_subpath_is_dropped() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.set_env(CATALOG_URL_ENV, "https://example.com/feed/");
+        at("https://example.com/feed/", || {
             assert_eq!(catalog_origin(), Some("https://example.com".to_owned()));
-            jail.set_env(CATALOG_URL_ENV, "http://127.0.0.1:8787/catalog.json");
+        });
+        at("http://127.0.0.1:8787/catalog.json", || {
             assert_eq!(catalog_origin(), Some("http://127.0.0.1:8787".to_owned()));
-            Ok(())
         });
     }
 
     #[test]
     fn userinfo_is_stripped_from_the_origin() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.set_env(CATALOG_URL_ENV, "https://user:pass@example.com:8443/feed/");
+        at("https://user:pass@example.com:8443/feed/", || {
             assert_eq!(
                 catalog_origin(),
                 Some("https://example.com:8443".to_owned())
             );
-            jail.set_env(CATALOG_URL_ENV, "http://user@example.com/catalog.json");
+        });
+        at("http://user@example.com/catalog.json", || {
             assert_eq!(catalog_origin(), Some("http://example.com".to_owned()));
-            Ok(())
         });
     }
 
     #[test]
     fn a_query_or_fragment_is_not_part_of_the_origin() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            for (url, expected) in [
-                ("https://example.com#@evil", "https://example.com"),
-                ("https://example.com?next=@evil", "https://example.com"),
-                (
-                    "https://user:pass@example.com:8443/feed/?next=@evil#@evil",
-                    "https://example.com:8443",
-                ),
-            ] {
-                jail.set_env(CATALOG_URL_ENV, url);
+        for (url, expected) in [
+            ("https://example.com#@evil", "https://example.com"),
+            ("https://example.com?next=@evil", "https://example.com"),
+            (
+                "https://user:pass@example.com:8443/feed/?next=@evil#@evil",
+                "https://example.com:8443",
+            ),
+        ] {
+            at(url, || {
                 assert_eq!(catalog_origin().as_deref(), Some(expected), "{url:?}");
-            }
-            Ok(())
-        });
+            });
+        }
     }
 
     #[test]
     fn a_local_catalog_allows_no_origin() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.set_env(CATALOG_URL_ENV, "file:///tmp/catalog.json");
+        at("file:///tmp/catalog.json", || {
             assert_eq!(catalog_origin(), None);
-            Ok(())
         });
     }
 
     #[test]
     fn a_malformed_override_allows_no_origin() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            for bad in [
-                "not-a-url",
-                "https://",
-                "://example.com",
-                "ftp://example.com/x",
-            ] {
-                jail.set_env(CATALOG_URL_ENV, bad);
+        for bad in [
+            "not-a-url",
+            "https://",
+            "://example.com",
+            "ftp://example.com/x",
+        ] {
+            at(bad, || {
                 assert_eq!(catalog_origin(), None, "{bad:?} must allow nothing");
-            }
-            Ok(())
-        });
+            });
+        }
     }
 
     #[test]
     fn a_logo_sits_beside_the_catalog_on_the_same_origin() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.set_env(CATALOG_URL_ENV, CATALOG_URL);
+        at(CATALOG_URL, || {
             assert_eq!(
                 logo_url("groq"),
                 "https://models.kage.qaidvoid.dev/logos/groq.svg"
             );
             assert_eq!(catalog_url(), CATALOG_URL);
-            Ok(())
         });
     }
 
     #[test]
     fn a_trailing_slash_on_the_override_does_not_double() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.set_env(CATALOG_URL_ENV, "https://example.com/feed/");
+        at("https://example.com/feed/", || {
             assert_eq!(logo_url("groq"), "https://example.com/feed/logos/groq.svg");
-            Ok(())
         });
     }
 
     #[test]
     fn a_file_shaped_http_url_reads_the_logos_beside_the_catalog() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.set_env(CATALOG_URL_ENV, "http://127.0.0.1:8787/catalog.json");
+        at("http://127.0.0.1:8787/catalog.json", || {
             assert_eq!(logo_url("groq"), "http://127.0.0.1:8787/logos/groq.svg");
-            Ok(())
         });
     }
 
     #[test]
     fn a_file_catalog_reads_the_logos_beside_it() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            // One override pins the catalog and its logos together.
-            let path = jail.directory().join("catalog.json");
-            jail.set_env(CATALOG_URL_ENV, format!("file://{}", path.display()));
-            assert_eq!(
-                logo_url("groq"),
-                format!("file://{}/logos/groq.svg", jail.directory().display())
-            );
-            Ok(())
+        at("file:///srv/models/catalog.json", || {
+            assert_eq!(logo_url("groq"), "file:///srv/models/logos/groq.svg");
         });
     }
 
     #[test]
     fn a_blank_override_falls_back_to_the_published_catalog() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            for blank in ["", "   "] {
-                jail.set_env(CATALOG_URL_ENV, blank);
+        for blank in ["", "   "] {
+            at(blank, || {
                 assert_eq!(catalog_url(), CATALOG_URL, "blank: {blank:?}");
                 assert_eq!(
                     logo_url("groq"),
                     "https://models.kage.qaidvoid.dev/logos/groq.svg"
                 );
-            }
-            Ok(())
-        });
+            });
+        }
     }
 }

@@ -331,20 +331,8 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::result_large_err,
-        reason = "figment::Jail closures must return figment::Error"
-    )]
     fn instruction_files_enforce_trust_and_always_keep_user_instructions() {
-        figment::Jail::expect_with(|jail| {
-            let root = jail.directory().to_path_buf();
-            for (key, dir) in [
-                ("HOME", "home"),
-                ("XDG_CONFIG_HOME", "config"),
-                ("XDG_STATE_HOME", "state"),
-            ] {
-                jail.set_env(key, root.join(dir).to_string_lossy().as_ref());
-            }
+        crate::test_support::in_home(|root| {
             let user_dir = crate::config_dir().unwrap();
             std::fs::create_dir_all(&user_dir).unwrap();
             std::fs::write(user_dir.join("AGENTS.md"), "User rules.").unwrap();
@@ -396,7 +384,6 @@ mod tests {
             kage_core::trust::revoke_project(&work).unwrap();
             assert!(prompt().contains("User rules."));
             assert!(!prompt().contains("project_instructions"));
-            Ok(())
         });
     }
 

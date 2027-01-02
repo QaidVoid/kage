@@ -175,12 +175,9 @@ pub(crate) fn xdg_dir(env_var: &str, fallback_subpath: &str) -> Result<PathBuf, 
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 mod tests {
     use super::*;
+    use crate::test_support::in_home;
 
     #[test]
     fn plugin_dir_override_absolute_asis() {
@@ -204,27 +201,23 @@ mod tests {
 
     #[test]
     fn quoted_and_spaced_xdg_env_values_resolve_to_the_clean_path() {
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let quoted = format!("\"{}\"", home.join("config").display());
-            jail.set_env("XDG_CONFIG_HOME", quoted.as_str());
-            assert_eq!(config_dir().unwrap(), home.join("config").join("kage"));
-            let spaced = format!(" {} ", home.join("config").display());
-            jail.set_env("XDG_CONFIG_HOME", spaced.as_str());
-            assert_eq!(config_dir().unwrap(), home.join("config").join("kage"));
-            Ok(())
+        in_home(|home| {
+            let dir = home.join("other");
+            for value in [
+                format!("\"{}\"", dir.display()),
+                format!(" {} ", dir.display()),
+            ] {
+                let found = temp_env::with_var("XDG_CONFIG_HOME", Some(value), config_dir);
+                assert_eq!(found.unwrap(), dir.join("kage"));
+            }
         });
     }
 
     #[test]
     fn an_empty_xdg_env_value_falls_back_to_the_platform_directory() {
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            jail.set_env("XDG_CONFIG_HOME", "");
+        in_home(|_| {
             // `dirs::home_dir()` follows `HOME` on Unix but reads the
-            // Windows Known Folder API on Windows, where the jail's
+            // Windows Known Folder API on Windows, where that
             // `HOME` is inert; expect that platform directory.
             let expected = if cfg!(windows) {
                 dirs::config_dir().expect("test needs a config directory")
@@ -233,45 +226,31 @@ mod tests {
                     .expect("test needs a home directory")
                     .join(".config")
             };
-            assert_eq!(config_dir().unwrap(), expected.join("kage"));
-            Ok(())
+            let found = temp_env::with_var("XDG_CONFIG_HOME", Some(""), config_dir);
+            assert_eq!(found.unwrap(), expected.join("kage"));
         });
     }
 
     #[test]
     fn a_quoted_and_spaced_tilde_plugin_dir_still_expands() {
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            jail.set_env(
-                "XDG_CONFIG_HOME",
-                home.join(".config").to_string_lossy().as_ref(),
-            );
+        in_home(|_| {
             let expected = dirs::home_dir().expect("test needs a home directory");
             let p = resolve_plugin_dir(Path::new(" \"~/my-plugins\" "));
             assert_eq!(p, expected.join("my-plugins"));
-            Ok(())
         });
     }
 
     #[test]
     fn a_tilde_user_plugin_dir_resolves_against_the_config_dir() {
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            jail.set_env(
-                "XDG_CONFIG_HOME",
-                home.join(".config").to_string_lossy().as_ref(),
-            );
+        in_home(|home| {
             let p = resolve_plugin_dir(Path::new("~other/plugins"));
             assert_eq!(
                 p,
-                home.join(".config")
+                home.join("config")
                     .join("kage")
                     .join("~other")
                     .join("plugins")
             );
-            Ok(())
         });
     }
 }

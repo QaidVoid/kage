@@ -87,6 +87,8 @@ mod state;
 // The Stav caches and the converters an explicit migration runs.
 #[allow(dead_code)]
 mod stav_cache;
+#[cfg(test)]
+mod test_support;
 mod theme_cmd;
 mod title;
 mod trust;
@@ -1975,10 +1977,6 @@ fn run_tools(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Jail closures must return figment::Error"
-)]
 mod tests {
     use super::*;
 
@@ -2086,20 +2084,8 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::result_large_err,
-        reason = "figment's jail uses its error type"
-    )]
     fn skill_and_trust_diagnostics_use_the_ui_sink() {
-        figment::Jail::expect_with(|jail| {
-            let root = jail.directory().to_path_buf();
-            for (key, dir) in [
-                ("HOME", "home"),
-                ("XDG_CONFIG_HOME", "config"),
-                ("XDG_STATE_HOME", "state"),
-            ] {
-                jail.set_env(key, root.join(dir).to_string_lossy().as_ref());
-            }
+        crate::test_support::in_home(|root| {
             let skills = root.join("config/kage/skills");
             std::fs::create_dir_all(skills.join("valid")).unwrap();
             std::fs::create_dir_all(skills.join("broken")).unwrap();
@@ -2142,17 +2128,12 @@ mod tests {
                     .text
                     .starts_with("ignoring untrusted")
             );
-            Ok(())
         });
     }
 
     #[test]
     fn a_skill_of_mine_wins_over_one_of_a_package() {
-        figment::Jail::expect_with(|jail| {
-            let root = jail.directory().to_path_buf();
-            for (key, dir) in [("HOME", "home"), ("XDG_CONFIG_HOME", "config")] {
-                jail.set_env(key, root.join(dir).to_string_lossy().as_ref());
-            }
+        crate::test_support::in_home(|root| {
             let config = root.join("config").join("kage");
             let package = config.join("plugins").join("kit");
             for (dir, text) in [(&config, "mine"), (&package, "theirs")] {
@@ -2179,23 +2160,14 @@ mod tests {
             ] {
                 std::fs::write(config.join(file), text).unwrap();
             }
-            assert_eq!(package_dirs(&root, |found| found.skills).len(), 1);
-            assert_eq!(load_skills(&root, None)[0].body, "mine");
-            Ok(())
+            assert_eq!(package_dirs(root, |found| found.skills).len(), 1);
+            assert_eq!(load_skills(root, None)[0].body, "mine");
         });
     }
 
     #[test]
     fn project_skills_wait_for_trust_then_dot_agents_shadows_dot_kage() {
-        figment::Jail::expect_with(|jail| {
-            let root = jail.directory().to_path_buf();
-            for (key, dir) in [
-                ("HOME", "home"),
-                ("XDG_CONFIG_HOME", "config"),
-                ("XDG_STATE_HOME", "state"),
-            ] {
-                jail.set_env(key, root.join(dir).to_string_lossy().as_ref());
-            }
+        crate::test_support::in_home(|root| {
             let project = root.join("project");
             let kage_skills = project.join(".kage").join("skills").join("lint");
             let agents_skills = project.join(".agents").join("skills").join("lint");
@@ -2227,7 +2199,6 @@ mod tests {
                 .expect("lint skill");
             assert_eq!(lint.body, "Shared body.");
             assert_eq!(lint.description, "Shared lint");
-            Ok(())
         });
     }
 

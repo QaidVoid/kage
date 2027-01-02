@@ -983,18 +983,6 @@ mod tests {
     use std::io::Read as _;
     use std::process::{Child, Command, Stdio};
 
-    fn isolate_web_test(jail: &mut figment::Jail) {
-        let root = jail.directory().to_path_buf();
-        for (key, dir) in [
-            ("HOME", "home"),
-            ("XDG_CONFIG_HOME", "config"),
-            ("XDG_DATA_HOME", "data"),
-            ("XDG_STATE_HOME", "state"),
-        ] {
-            jail.set_env(key, root.join(dir).to_string_lossy().as_ref());
-        }
-    }
-
     fn ping_web_client(
         client: &mut tungstenite::WebSocket<
             tungstenite::stream::MaybeTlsStream<std::net::TcpStream>,
@@ -1017,13 +1005,8 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::result_large_err,
-        reason = "figment requires its callback error type"
-    )]
     fn rejected_web_replacement_keeps_the_endpoint_and_can_be_reapplied() {
-        figment::Jail::expect_with(|jail| {
-            isolate_web_test(jail);
+        crate::test_support::in_home(|_| {
             let host = Host::start(None, "", None).unwrap();
             let budget = Budget::new(MAX_CONNECTIONS);
             let log: Log = Arc::new(|_| {});
@@ -1062,18 +1045,12 @@ mod tests {
             newcomer.close(None).unwrap();
             replacement_client.close(None).unwrap();
             host.shutdown();
-            Ok(())
         });
     }
 
     #[test]
-    #[expect(
-        clippy::result_large_err,
-        reason = "figment requires its callback error type"
-    )]
     fn web_startup_failure_clears_stale_url_and_waits_for_reapplication() {
-        figment::Jail::expect_with(|jail| {
-            isolate_web_test(jail);
+        crate::test_support::in_home(|_| {
             let host = Host::start(None, "", None).unwrap();
             let budget = Budget::new(MAX_CONNECTIONS);
             let log: Log = Arc::new(|_| {});
@@ -1103,19 +1080,13 @@ mod tests {
             assert_eq!(endpoint.address().unwrap().port(), cfg.port);
             endpoint.stop();
             host.shutdown();
-            Ok(())
         });
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[expect(
-        clippy::result_large_err,
-        reason = "figment requires its callback error type"
-    )]
     fn overlapping_web_replacement_rolls_back_and_preserves_clients() {
-        figment::Jail::expect_with(|jail| {
-            isolate_web_test(jail);
+        crate::test_support::in_home(|_| {
             let host = Host::start(None, "", None).unwrap();
             let budget = Budget::new(MAX_CONNECTIONS);
             let log: Log = Arc::new(|_| {});
@@ -1154,7 +1125,6 @@ mod tests {
             client.close(None).unwrap();
             newcomer.close(None).unwrap();
             host.shutdown();
-            Ok(())
         });
     }
 

@@ -3,7 +3,7 @@ use std::sync::Barrier;
 use serde_json::json;
 
 use super::*;
-use crate::test_support::process_globals;
+use crate::test_support::in_home;
 
 /// A user's settings directory holding `text` in the file they write.
 fn settings(text: &str) -> (tempfile::TempDir, PathBuf) {
@@ -74,14 +74,16 @@ fn registered_providers_and_other_tools_keep_their_native_paths() {
 
 #[test]
 fn a_saved_setting_wins_and_leaves_the_written_file_alone() {
-    let _globals = process_globals();
-    let text = "# mine\nui = { theme = \"default\", mouse = false }\n";
-    let (_dir, path) = settings(text);
-    set(&path, &["ui", "theme"], Some(json!("kage-dawn")));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-    let config = Config::load_raw(&path).unwrap();
-    assert_eq!(config.ui.theme, "kage-dawn");
-    assert!(!config.ui.mouse);
+    in_home(|_| {
+        let text = "# mine\nui = { theme = \"default\", mouse = false }\n";
+        let (_dir, path) = settings(text);
+        set(&path, &["ui", "theme"], Some(json!("kage-dawn")));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let config = Config::load_raw(&path).unwrap();
+        assert_eq!(config.ui.theme, "kage-dawn");
+        assert!(!config.ui.mouse);
+        Ok(())
+    });
 }
 
 #[test]
@@ -184,14 +186,15 @@ fn two_edits_of_different_settings_both_survive() {
 
 #[test]
 fn an_unconverted_config_is_refused_instead_of_ignored() {
-    let _globals = process_globals();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(USER_FILE);
-    std::fs::write(dir.path().join(LEGACY_FILE), "[ui]\nmouse = false\n").unwrap();
-    let error = Config::load(&path).unwrap_err().to_string();
-    assert!(error.contains("kage config migrate"), "{error}");
-    std::fs::write(&path, "").unwrap();
-    assert!(Config::load(&path).is_ok());
+    in_home(|root| {
+        let path = root.join(USER_FILE);
+        std::fs::write(root.join(LEGACY_FILE), "[ui]\nmouse = false\n").unwrap();
+        let error = Config::load(&path).unwrap_err().to_string();
+        assert!(error.contains("kage config migrate"), "{error}");
+        std::fs::write(&path, "").unwrap();
+        assert!(Config::load(&path).is_ok());
+        Ok(())
+    });
 }
 
 #[cfg(unix)]

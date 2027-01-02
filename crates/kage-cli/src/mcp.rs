@@ -400,22 +400,13 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::result_large_err,
-        reason = "figment's jail uses its error type"
-    )]
     fn configuration_fallbacks_and_server_replacements_use_the_ui_sink() {
-        figment::Jail::expect_with(|jail| {
-            let root = jail.directory().to_path_buf();
-            jail.set_env(
-                "XDG_CONFIG_HOME",
-                root.join("config").to_string_lossy().as_ref(),
-            );
+        crate::test_support::in_home(|root| {
             std::fs::create_dir_all(root.join("config/kage")).unwrap();
             std::fs::write(root.join("config/kage/kage.config.stav"), "[invalid").unwrap();
             let notes = kage_tui::shared_notifications();
             let sink = kage_tui::hostlog::notification_host_log(notes.clone());
-            let mut config = super::configured_or_none(&root, &sink);
+            let mut config = super::configured_or_none(root, &sink);
             assert!(config.servers.is_empty());
             config.servers.insert("both".into(), stdio("configured"));
             merge_extra(
@@ -423,7 +414,7 @@ mod tests {
                 [("both".into(), stdio("editor"))].into(),
                 &sink,
             );
-            assert!(super::sampling_handler(&root, &Environment::inherit(), &sink).is_none());
+            assert!(super::sampling_handler(root, &Environment::inherit(), &sink).is_none());
             let notifications = kage_core::sync::lock(&notes);
             let logs = &notifications.history;
             assert_eq!(logs.len(), 3, "{logs:?}");
@@ -433,7 +424,6 @@ mod tests {
             assert!(logs[1].text.starts_with("mcp `both`:"));
             assert_eq!(logs[2].level, kage_core::protocol::NoticeLevel::Error);
             assert!(logs[2].text.starts_with("mcp sampling:"));
-            Ok(())
         });
     }
 

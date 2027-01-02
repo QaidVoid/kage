@@ -7,11 +7,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use figment::Figment;
-use figment::providers::{Env, Serialized};
 use serde_json::{Map, Value};
 
-use super::{Config, CustomProviderModel, ProvidersConfig};
+use super::files::overlay;
+use super::{Config, CustomProviderModel, ProvidersConfig, variables};
 use crate::options::OptionStore;
 use crate::permissions::PermissionsConfig;
 
@@ -335,19 +334,11 @@ impl Environment {
 
     /// Read only `KAGE_` settings. Controls such as `KAGE_STANDALONE` and
     /// `KAGE_HOST_IDLE_SECS` are not configuration sections.
-    ///
-    /// # Errors
-    ///
-    /// Refuses overrides that cannot be decoded as setting values.
-    pub fn capture() -> Result<Self, Error> {
-        let env = Env::prefixed("KAGE_").split("__").filter(|key| {
-            let first = key.as_str().split('.').next().unwrap_or_default();
-            fields::section(&first.to_ascii_lowercase())
-        });
-        Figment::from(env)
-            .extract()
-            .map(Self)
-            .map_err(|_| Error::Invalid)
+    #[must_use]
+    pub fn capture() -> Self {
+        let mut variables = variables::read();
+        variables.retain(|variable| fields::section(&variable.keys[0]));
+        Self(variables::fields(&variables))
     }
 }
 
@@ -424,11 +415,9 @@ impl Layers {
         overridable: &[&str],
     ) -> Result<Resolved, Error> {
         let env = &environment.0;
-        let own: PermissionsConfig = Figment::from(Serialized::defaults(Config::default()))
-            .merge(Serialized::defaults(&self.user))
-            .merge(Serialized::defaults(&self.managed))
-            .extract_inner("permissions")
-            .unwrap_or_default();
+        let mut own = self.user.clone();
+        overlay(&mut own, &self.managed);
+        let own = PermissionsConfig::of(&own);
         let mut project = project.clone();
         own.hold_denials(&mut project);
         let layers = [
@@ -440,7 +429,7 @@ impl Layers {
         let mut restriction: Option<&Vec<Value>> = None;
         let mut origins = Origins::default();
         let mut user_model = None;
-        let mut config = Figment::from(Serialized::defaults(Config::default()));
+        let mut config = Config::default_fields();
         for (source, fields) in layers {
             fields::check(source, fields)?;
             if let Some(enabled) = plugins(fields, "enabled") {
@@ -460,14 +449,14 @@ impl Layers {
                 user_model = Some(crate::canonical_model(model));
             }
             if source != Origin::Environment {
-                config = config.merge(Serialized::defaults(fields));
+                overlay(&mut config, fields);
             }
             let sites = |path: &[String]| self.site(source, path);
             origins.record(source, fields, &sites);
         }
 
-        let extract = |figment: &Figment| -> Result<Config, Error> {
-            let cfg: Config = figment.extract().map_err(|_| Error::Invalid)?;
+        let extract = |fields: Fields| -> Result<Config, Error> {
+            let cfg: Config = serde_json::from_value(fields.into()).map_err(|_| Error::Invalid)?;
             cfg.validate().map_err(|_| Error::Validation)?;
             validate_endpoints(&cfg)?;
             if !OptionStore::from_config(&cfg).1.is_empty() {
@@ -479,10 +468,11 @@ impl Layers {
             Ok(cfg)
         };
         let (mut effective, mut without) = if env.is_empty() {
-            (extract(&config)?, None)
+            (extract(config)?, None)
         } else {
-            let without = extract(&config).ok();
-            (extract(&config.merge(Serialized::defaults(env)))?, without)
+            let without = extract(config.clone()).ok();
+            overlay(&mut config, env);
+            (extract(config)?, without)
         };
         for (source, fields) in [(Origin::User, &self.user), (Origin::Managed, &self.managed)] {
             for name in plugins(fields, "disabled")

@@ -444,25 +444,43 @@ fn rewind_actions_stay_on_screen_with_many_changed_files() {
 }
 
 #[test]
-fn permission_buttons_wrap_inside_the_card() {
+fn every_permission_choice_has_a_line_of_its_own() {
     let mut store = connected_store();
     store.absorb(Frame::Request {
         id: RequestId::Number(17),
         method: "session/request_permission".to_owned(),
         params: json!({
             "sessionId": "s1", "toolCall": {"toolCallId": "call", "title": "Write a file"},
-            "options": (1..=10).map(|i| json!({"optionId": format!("option-{i}"), "name": format!("Choice {i}"), "kind": "allow_once"})).collect::<Vec<_>>(),
+            "options": (1..=10).map(|i| json!({"optionId": format!("option-{i}"), "name": format!("Choice {i}{}", " and more".repeat(if i == 3 { 12 } else { 0 })), "kind": "allow_once"})).collect::<Vec<_>>(),
         }),
     });
     let (app, _) = mount(AppState::new(store), 310.0, 360.0, |state| {
         approval_card(&state.store, &state.transcript_rows, &state.detail, true)
             .expect("the active permission ask draws a card")
     });
-    let first = bounds(&app, "1. Choice 1");
-    let last = bounds(&app, "Choice 10");
+    let long = format!("3. Choice 3{}", " and more".repeat(12));
+    let lines = [
+        "1. Choice 1",
+        "2. Choice 2",
+        &long,
+        "4. Choice 4",
+        "Choice 10",
+    ]
+    .map(|choice| bounds(&app, choice));
     assert!(
-        last.x1 <= 310.0 && last.y0 > first.y0,
-        "last choice clipped: {last:?}"
+        lines.is_sorted_by(|one, next| one.y1 <= next.y0),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|line| line.x0 == lines[0].x0 && line.x1 == lines[0].x1),
+        "{lines:?}"
+    );
+    assert!(lines[0].x1 <= 310.0, "{lines:?}");
+    assert!(
+        lines[2].height() > lines[1].height(),
+        "the long name is cut"
     );
 }
 

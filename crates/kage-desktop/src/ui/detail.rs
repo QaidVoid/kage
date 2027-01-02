@@ -1259,7 +1259,7 @@ pub(super) fn approval_dock(state: &AppState) -> impl IntoElement + use<> {
 /// user is at, else the oldest.
 ///
 /// Draws nothing while no ask is open. A plain ask offers its options as
-/// buttons and the number keys 1 to 9; a question offers its choices,
+/// lines and the number keys 1 to 9; a question offers its choices,
 /// an own-words field and Skip, with choices toggling on a multi-select
 /// question until Done sends them. With several asks open, the card counts
 /// them and moves between them with its buttons or the left and right keys.
@@ -1599,8 +1599,8 @@ impl OpenAsk {
     }
 }
 
-/// A plain permission ask: its subject, reason, numbered options, the
-/// field an option opens and the feedback field a reject option allows.
+/// A plain permission ask: its subject, reason, its options on a line each,
+/// the field an option opens and the feedback field a reject option allows.
 fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> AnyElement {
     let ask = &open.ask;
     let mut body = column().gap(CARD_GAP);
@@ -1627,35 +1627,33 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
         body = body.child(label(reason).text_color(ColorToken::TEXT_MUTED));
     }
 
-    // Every option draws. The first nine also carry their digit, and a
-    // reject option reads as a refusal in the danger tone.
-    let mut options = row().wrap(true).gap(CARD_GAP).align_items(Align::Center);
+    let mut options = column().width(pct(100.0));
     for (index, option) in ask.options.iter().enumerate() {
         let plan = plan_option(&option.option_id).filter(|_| is_plan(ask));
-        let text = option_label(index, plan.map_or(option.name.as_str(), |(_, words)| words));
+        let name = plan.map_or(option.name.as_str(), |(_, words)| words);
         let refuses = match plan {
             Some((choice, _)) => choice == PlanChoice::Reject,
             None => is_reject_option(option.kind),
         };
+        let digit = (index < 9).then(|| index + 1);
+        let key = digit.map_or_else(String::new, |digit| digit.to_string());
         let pressed = open.clone();
-        let button = if refuses {
-            button("").child(label(text).text_color(ColorToken::ERROR))
+        let line = option_line(key, name, move || pressed.press(index))
+            .accessible_label(option_label(index, name));
+        options = options.child(if refuses {
+            line.text_color(ColorToken::ERROR)
         } else if index == 0 {
-            button(text).primary()
+            line.background(super::kage_palette::KAGE_ACCENT_SOFT)
+                .text_color(super::kage_palette::KAGE_ACCENT)
         } else {
-            button(text)
-        }
-        .cursor(Cursor::Pointer)
-        .on_press(move || pressed.press(index));
-        options = options.child(button);
+            line
+        });
     }
     if can_edit(ask) {
         let pressed = open.clone();
-        options = options.child(
-            button("Edit the command first")
-                .cursor(Cursor::Pointer)
-                .on_press(move || pressed.edit_command()),
-        );
+        let name = "Edit the command first";
+        let line = option_line("e".to_owned(), name, move || pressed.edit_command());
+        options = options.child(line.accessible_label(name));
     }
     body = body.child(options);
 
@@ -1702,6 +1700,31 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
     }
 
     body.into_any()
+}
+
+/// One option of a permission ask, on a line of its own behind the `key`
+/// that does the same. A name too long for the line goes on below itself.
+fn option_line(key: String, name: &str, press: impl Fn() + 'static) -> Element<Panel> {
+    row()
+        .width(pct(100.0))
+        .gap(ROW_GAP)
+        .padding_xy(Size {
+            width: 8.0,
+            height: 5.0,
+        })
+        .corner_radius(4.0)
+        .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+        .role(Role::Button)
+        .activate_on_keys()
+        .cursor(Cursor::Pointer)
+        .on_press(press)
+        .child(
+            label(key)
+                .font_family(FontFamily::Monospace)
+                .width(px(12.0))
+                .shrink(0.0),
+        )
+        .child(label(name.to_owned()).min_width(px(0.0)).shrink(1.0))
 }
 
 /// The field an approval's option opened: the command to run instead, or

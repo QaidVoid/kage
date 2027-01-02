@@ -1106,15 +1106,16 @@ fn capture_a_command_approval() {
         params: json!({"sessionId": "drive",
         "toolCall": {
             "toolCallId": "shell-ask", "title": "shell", "status": "pending",
-            "rawInput": {"command": "cargo test -p kage-core && git push"},
+            "rawInput": {"command": "mkdir -p /home/me/projects/explore/mission-control/assets && touch index.html"},
             "_meta": {"kage": {"approval": {
-                "editable": true, "table": "commands", "rules": ["cargo test", "git push"]
+                "editable": true, "table": "commands", "rules": ["mkdir -p /home/me/projects/explore/mission-control/assets", "touch index.html"]
             }}},
         },
         "options": [
-            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
-            {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
-            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+            {"optionId": "allow", "name": "Allow shell", "kind": "allow_once"},
+            {"optionId": "allow_session", "name": "Allow shell for this session", "kind": "allow_always"},
+            {"optionId": "allow_always", "name": "Always allow `mkdir -p /home/me/projects/explore/mission-control/assets` and `touch index.html`", "kind": "allow_always"},
+            {"optionId": "reject", "name": "Reject shell", "kind": "reject_once"}
         ]}),
     });
     state.store.borrow_mut().absorb(Frame::Request {

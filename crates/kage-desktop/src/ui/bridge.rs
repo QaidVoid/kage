@@ -173,13 +173,16 @@ pub struct ToolRuleRow {
 /// One row of the transcript view.
 ///
 /// Assistant text is a growing Markdown document, so a reply streams as it
-/// arrives. Any other row draws its item as it is.
+/// arrives, and so does the thought the model is in. Any other row draws its
+/// item as it is.
 #[derive(Clone)]
 pub enum TranscriptRow {
     /// A row that draws the item at its place.
     Plain,
     /// Assistant text shown as Markdown.
     Markdown(Rc<Reply>),
+    /// The thought the model is in, with its text so far.
+    Thought(Rc<RwSignal<String>>),
 }
 
 /// A message shown for a moment, with its severity.
@@ -1056,7 +1059,7 @@ fn project_transcript_rows(
 
 /// The rows of `session`. A reply that `old` already shows keeps its parsed
 /// text and takes only what is new, so a word that streams in costs the same
-/// however long the session is. The rows of `old` sit `shift` places higher,
+/// however long the session is. A live thought that `old` shows grows too. The rows of `old` sit `shift` places higher,
 /// by the older pages that landed since. `paced` is whether new text appears
 /// over a few steps.
 pub(super) fn rows_of(
@@ -1071,12 +1074,22 @@ pub(super) fn rows_of(
         .checked_sub(1)
         .filter(|_| session.in_flight());
     let row = |(index, item): (usize, &TranscriptItem)| {
-        let TranscriptItem::Assistant { text } = item else {
-            return TranscriptRow::Plain;
-        };
         let live = writing == Some(index);
-        if let Some(TranscriptRow::Markdown(reply)) =
-            index.checked_sub(shift).and_then(|at| old.get(at))
+        let before = index.checked_sub(shift).and_then(|at| old.get(at));
+        let text = match item {
+            TranscriptItem::Assistant { text } => text,
+            TranscriptItem::Thinking { text, .. } if live => {
+                let Some(TranscriptRow::Thought(shown)) = before else {
+                    return TranscriptRow::Thought(Rc::new(RwSignal::new(text.clone())));
+                };
+                if shown.read(|shown| shown != text) {
+                    shown.set(text.clone());
+                }
+                return TranscriptRow::Thought(Rc::clone(shown));
+            }
+            _ => return TranscriptRow::Plain,
+        };
+        if let Some(TranscriptRow::Markdown(reply)) = before
             && reply.follow(text, live, paced)
         {
             return TranscriptRow::Markdown(Rc::clone(reply));

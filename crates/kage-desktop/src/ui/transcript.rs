@@ -799,7 +799,7 @@ fn item_row(
             ));
         } else {
             body = body.children(match item {
-                TranscriptRow::Plain => None,
+                TranscriptRow::Plain | TranscriptRow::Thought(_) => None,
                 TranscriptRow::Markdown(reply) => Some(
                     panel()
                         .width(pct(100.0))
@@ -962,23 +962,21 @@ impl RowVersions {
         let Some(item) = session.items.get(index) else {
             return 0;
         };
-        let thinking = match item {
-            TranscriptItem::Thinking { took_ms, .. } => {
-                Some(ThinkingStatus::of(session, index, *took_ms, times))
-            }
-            _ => None,
+        let shape = match (row, item) {
+            (TranscriptRow::Markdown(source), _) => RowShape::Markdown(Rc::clone(source)),
+            (TranscriptRow::Thought(text), _) => RowShape::Thought(Rc::clone(text)),
+            (TranscriptRow::Plain, TranscriptItem::Thinking { took_ms, .. }) => RowShape::Item(
+                session.items.revision(index),
+                Some(thinking_duration(*took_ms, times, index)),
+            ),
+            (TranscriptRow::Plain, _) => RowShape::Item(session.items.revision(index), None),
         };
         if let Some(Some((shown, key))) = self.items.get(index)
-            && shown.matches(row, session.items.revision(index), thinking)
+            && shown.same(&shape)
         {
             return *key;
         }
         self.next += 1;
-        let shape = match (row, thinking) {
-            (_, Some(status)) => RowShape::Thinking(status),
-            (TranscriptRow::Markdown(source), _) => RowShape::Markdown(Rc::clone(source)),
-            (TranscriptRow::Plain, _) => RowShape::Item(session.items.revision(index)),
-        };
         let entry = Some((shape, self.next));
         if let Some(slot) = self.items.get_mut(index) {
             *slot = entry;
@@ -990,25 +988,24 @@ impl RowVersions {
     }
 }
 
-/// A plain row captures its item at mount, in the revision held here. A
-/// Markdown row follows its source.
+/// A plain row captures its item at mount, in the revision held here, and a
+/// finished thought the time it took. A Markdown row and a live thought
+/// follow their source.
 enum RowShape {
-    Item(Option<u64>),
+    Item(Option<u64>, Option<Duration>),
     Markdown(Rc<Reply>),
-    Thinking(ThinkingStatus),
+    Thought(Rc<RwSignal<String>>),
 }
 
 impl RowShape {
-    fn matches(
-        &self,
-        row: &TranscriptRow,
-        revision: Option<u64>,
-        thinking: Option<ThinkingStatus>,
-    ) -> bool {
-        match (self, row) {
-            (Self::Thinking(shown), _) => Some(*shown) == thinking,
-            (Self::Markdown(shown), TranscriptRow::Markdown(next)) => Rc::ptr_eq(shown, next),
-            (Self::Item(shown), TranscriptRow::Plain) => *shown == revision,
+    /// Whether a row in this shape shows all that one in `next` would.
+    fn same(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Item(shown, took), Self::Item(next, next_took)) => {
+                shown == next && took == next_took
+            }
+            (Self::Markdown(shown), Self::Markdown(next)) => Rc::ptr_eq(shown, next),
+            (Self::Thought(shown), Self::Thought(next)) => Rc::ptr_eq(shown, next),
             _ => false,
         }
     }
@@ -1077,14 +1074,17 @@ fn row_body(
         TranscriptItem::Injected(part) => injected_row(part, index, fold, jumps),
         TranscriptItem::Assistant { .. } => match row {
             TranscriptRow::Markdown(reply) => answer(reply, jumps),
-            TranscriptRow::Plain => column().into_any(),
+            _ => column().into_any(),
         },
-        TranscriptItem::Thinking { text, took_ms } => thinking_row(
-            ThinkingStatus::of(session, index, *took_ms, times),
-            text,
-            index,
-            fold,
-        ),
+        TranscriptItem::Thinking { text, took_ms } => match row {
+            TranscriptRow::Thought(text) => live_thought(text, index, fold),
+            _ => thinking_row(
+                Some(thinking_duration(*took_ms, times, index)),
+                (!text.trim().is_empty()).then(|| RwSignal::new(text.clone())),
+                index,
+                fold,
+            ),
+        },
         TranscriptItem::ToolCall(call) => tool_card(
             call,
             times.and_then(|times| times.tool(index)),
@@ -1141,7 +1141,7 @@ fn row_body(
         TranscriptItem::Media { .. } => column().into_any(),
         TranscriptItem::Plan { .. } => match row {
             TranscriptRow::Markdown(reply) => panel().child(reply.view(jumps)).into_any(),
-            TranscriptRow::Plain => column().into_any(),
+            _ => column().into_any(),
         },
     }
 }
@@ -1895,45 +1895,46 @@ fn meta_view(meta: Meta) -> AnyElement {
     }
 }
 
-/// Only the tail thought of a running session is live.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ThinkingStatus {
-    Live,
-    Done(Duration),
-}
-
-impl ThinkingStatus {
-    fn of(
-        session: &Session,
-        index: usize,
-        took_ms: Option<u64>,
-        times: Option<&SessionTimes>,
-    ) -> Self {
-        if session.in_flight() && index + 1 == session.items.len() {
-            Self::Live
-        } else {
-            Self::Done(thinking_duration(took_ms, times, index))
-        }
-    }
-}
-
-/// A thought as a head with its icon and measured duration. A thought
-/// with text expands to show it, its state kept in the fold set.
-fn thinking_row(
-    status: ThinkingStatus,
-    text: &str,
+/// The thought the model is in. Its text grows in place, so the mark in its
+/// head keeps moving and the newest line stays in view.
+fn live_thought(
+    text: &RwSignal<String>,
     index: usize,
     fold: &RwSignal<detail::FoldState>,
 ) -> AnyElement {
-    let (lead, caption) = match status {
-        ThinkingStatus::Live => (brand::working_mark(14.0).into_any(), thinking_label(None)),
-        ThinkingStatus::Done(took) => (
-            tool_icon("lightbulb", ColorToken::TEXT_MUTED).into_any(),
-            thinking_label(Some(took)),
-        ),
+    let silent = {
+        let text = text.clone();
+        Memo::new(move || text.with(|text| text.trim().is_empty()))
     };
-    let text = text.trim().to_owned();
-    if text.is_empty() {
+    let (speaks, text, fold) = (silent.clone(), text.clone(), fold.clone());
+    column()
+        .width(pct(100.0))
+        .child(show(move || silent.get(), {
+            let fold = fold.clone();
+            move || thinking_row(None, None, index, &fold)
+        }))
+        .child(show(
+            move || !speaks.get(),
+            move || thinking_row(None, Some(text.clone()), index, &fold),
+        ))
+        .into_any()
+}
+
+/// A thought as a head with its icon and measured duration, or the working
+/// mark while it has none. A thought with text expands to show it, its state
+/// kept in the fold set.
+fn thinking_row(
+    took: Option<Duration>,
+    text: Option<RwSignal<String>>,
+    index: usize,
+    fold: &RwSignal<detail::FoldState>,
+) -> AnyElement {
+    let lead = match took {
+        None => brand::working_mark(14.0).into_any(),
+        Some(_) => tool_icon("lightbulb", ColorToken::TEXT_MUTED).into_any(),
+    };
+    let caption = thinking_label(took);
+    let Some(text) = text else {
         return row_head(RowHead {
             lead,
             verb: caption,
@@ -1942,7 +1943,7 @@ fn thinking_row(
             open: None,
         })
         .into_any();
-    }
+    };
     let open = {
         let fold = fold.clone();
         move || fold.get().is_open(index)
@@ -2084,11 +2085,57 @@ fn shell_call(run: &ShellRun) -> ToolCallItem {
     }
 }
 
+/// How long a part of an open thought is at least, in bytes.
+const PART_LEN: usize = 2048;
+
+/// Where the parts of the thought `text` start. Each but the last ends with
+/// the first line that makes it [`PART_LEN`] long, so text that arrives later
+/// changes only the last part.
+fn part_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    let mut start = 0;
+    for (at, _) in text.match_indices('\n') {
+        if at - start >= PART_LEN {
+            start = at + 1;
+            starts.push(start);
+        }
+    }
+    starts
+}
+
 /// An open thought: its text beside a rule under the head's glyph, in a
 /// scroller capped at [`tool_output::OUTPUT_MAX_H`] that keeps the newest
 /// line in view while the thought streams.
-fn thought_body(text: String) -> Element<Panel> {
+///
+/// The text is a label per part, so new text lays out only the last one. As
+/// a single label, a thought of 60 KB took half a core while it streamed.
+fn thought_body(text: RwSignal<String>) -> Element<Panel> {
     let following = RwSignal::new(true);
+    let starts = {
+        let text = text.clone();
+        Memo::new(move || text.with(|text| part_starts(text.trim())))
+    };
+    let count = starts.clone();
+    let parts = for_each(
+        move || (0..count.with(Vec::len)).collect(),
+        |index| *index,
+        move |index| {
+            let (text, starts) = (text.clone(), starts.clone());
+            let part = Memo::new(move || {
+                text.with(|text| {
+                    let text = text.trim();
+                    starts.with(|starts| {
+                        let end = starts.get(index + 1).map_or(text.len(), |next| next - 1);
+                        let part = starts.get(index).and_then(|start| text.get(*start..end));
+                        part.unwrap_or_default().to_owned()
+                    })
+                })
+            });
+            label(move || part.get())
+                .font_size(12.5)
+                .text_color(ColorToken::TEXT_MUTED)
+        },
+    );
     panel()
         .column()
         .width(pct(100.0))
@@ -2110,17 +2157,14 @@ fn thought_body(text: String) -> Element<Panel> {
                 })
                 .border_color(super::kage_palette::KAGE_SUBTLE)
                 .child(
-                    scroll(
-                        label(text)
-                            .font_size(12.5)
-                            .text_color(ColorToken::TEXT_MUTED)
-                            .padding_edges(smudge::core::style::Edges {
-                                top: 2.0,
-                                right: 12.0,
-                                bottom: 2.0,
-                                left: 14.0,
-                            }),
-                    )
+                    scroll(parts.column().width(pct(100.0)).padding_edges(
+                        smudge::core::style::Edges {
+                            top: 2.0,
+                            right: 12.0,
+                            bottom: 2.0,
+                            left: 14.0,
+                        },
+                    ))
                     .follow_end(following)
                     .max_height(px(tool_output::OUTPUT_MAX_H))
                     .width(pct(100.0)),
@@ -2494,7 +2538,22 @@ mod tests {
     use kage_client::wire::{ToolCallStatus, ToolKind};
     use kage_client::{Session, ToolCallItem, TranscriptItem};
 
-    use super::working_label;
+    use super::{PART_LEN, part_starts, working_label};
+
+    #[test]
+    fn text_that_arrives_changes_only_the_last_part_of_a_thought() {
+        let line = "a line of a thought that goes on for a while\n";
+        let text = line.repeat(3 * PART_LEN / line.len());
+        let all = part_starts(&text);
+        assert!(all.len() > 2);
+        for end in (0..text.len()).step_by(line.len() / 2) {
+            assert!(all.starts_with(&part_starts(&text[..end])));
+        }
+        assert!(
+            all.iter()
+                .all(|start| *start == 0 || text[..*start].ends_with('\n'))
+        );
+    }
 
     fn call(status: ToolCallStatus) -> TranscriptItem {
         TranscriptItem::ToolCall(ToolCallItem {

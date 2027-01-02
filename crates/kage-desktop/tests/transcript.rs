@@ -156,6 +156,27 @@ fn an_agent_announced_after_its_call_opens_from_one_line() {
 }
 
 #[test]
+fn an_open_thought_shows_its_text_as_it_grows() {
+    let (mut app, state) = mount();
+    let think = |app: &mut App, text: &str| {
+        update(
+            app,
+            &state,
+            json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}}),
+        );
+    };
+    assert!(state.store.borrow_mut().prompt("Go"));
+    think(&mut app, "\n");
+    think(&mut app, "The");
+    press(&mut app, "Thinking");
+    node(&app, "The");
+    think(&mut app, " user wants");
+    node(&app, "The user wants");
+    text(&mut app, &state, "An answer");
+    node(&app, "The user wants");
+}
+
+#[test]
 fn a_late_tool_update_redraws_the_earlier_row() {
     let (mut app, state) = mount();
     update(
